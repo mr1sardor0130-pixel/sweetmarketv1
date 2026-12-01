@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8"/>
+    <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport"/>
+    <title>Sweet Delights - Artisan Bakery</title>
+    <!-- Font Awesome Icons & Google Material Symbols -->
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet"/>
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@300..700,0..1&amp;display=swap" rel="stylesheet"/>
+    <!-- Google Fonts: Plus Jakarta Sans -->
+    <link href="https://fonts.googleapis.com" rel="preconnect"/>
+    <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet"/>
+    <style>
+      body {
+        background: radial-gradient(circle at 50% 20%, #EFE8E1 0%, #E3D9CF 100%);
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+        -webkit-tap-highlight-color: transparent;
+        user-select: none;
+        -webkit-font-smoothing: antialiased;
+      }
+      .no-scrollbar::-webkit-scrollbar {
+        display: none;
+      }
+      .no-scrollbar {
+        -ms-overflow-style: none;
+        scrollbar-width: none;
+      }
+      .ios-squircle {
+        border-radius: 20px;
+      }
+      .ios-pill {
+        border-radius: 9999px;
+      }
+      .ios-subtle-glow {
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15) inset;
+      }
+      .header-curve {
+        border-bottom-left-radius: 36px;
+        border-bottom-right-radius: 36px;
+      }
+      .banner-curved {
+        border-radius: 28px;
+      }
+      .offer-pattern-ios {
+        background: linear-gradient(135deg, #FBF4EC 0%, #F5E8DC 55%, #EDE0D1 100%);
+        position: relative;
+      }
+      .offer-pattern-ios::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background-image: radial-gradient(rgba(111, 58, 23, 0.06) 1px, transparent 1px);
+        background-size: 10px 10px;
+        pointer-events: none;
+        border-radius: 28px;
+      }
+    </style>
+  </head>
+  <body class="flex justify-center items-center min-h-screen py-0 sm:py-6 text-gray-900 antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

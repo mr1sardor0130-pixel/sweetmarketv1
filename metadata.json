@@ -1,0 +1,6 @@
+{
+  "name": "SweetMarket - Onlayn Shirinliklar Bozori",
+  "description": "O'zbekistondagi eng mazali shirinliklar, tortlar va sovg'alar bozori",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
