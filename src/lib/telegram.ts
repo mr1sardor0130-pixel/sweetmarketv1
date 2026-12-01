@@ -16,8 +16,7 @@ export function getTelegramBotUsername(): string {
 export function getTelegramWebhookSecret(): string {
   const raw = (process.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
   if (!raw) return "";
-  if (/^[A-Za-z0-9_-]{1,256}$/.test(raw)) return raw;
-  return crypto.createHash("sha256").update(raw).digest("hex");
+  return raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 256);
 }
 
 export function isTelegramConfigured(): boolean {
