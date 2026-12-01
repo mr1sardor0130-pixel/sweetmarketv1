@@ -17,6 +17,7 @@ import {
   User,
   X,
 } from "lucide-react";
+import { useAdaptiveViewport } from "./utils/useAdaptiveViewport";
 
 function ModernHeartIcon({
   active = false,
@@ -117,6 +118,7 @@ const PRODUCTS: Product[] = [
 ];
 
 export default function App() {
+  const { isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [activeTab, setActiveTab] = useState<string>("home"); // home | search | ai_cake | profile
   const [cartCount, setCartCount] = useState<number>(2);
   const [favorites, setFavorites] = useState<{ [key: string]: boolean }>({
@@ -172,9 +174,9 @@ export default function App() {
   });
 
   return (
-    <div className="flex justify-center items-center min-h-screen py-0 sm:py-6 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
-      {/* iPhone 15 Pro Flagship Enclosure */}
-      <main className="w-full max-w-[420px] bg-[#FAF8F5] min-h-[915px] h-[915px] sm:rounded-[52px] shadow-[0_25px_60px_-15px_rgba(40,20,10,0.35)] relative overflow-hidden flex flex-col justify-between border-[7px] border-[#1D1B1A]">
+    <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
+      {/* Adaptive Mobile Shell & Desktop iPhone 15 Pro Enclosure */}
+      <main className="w-full h-full max-w-full sm:max-w-[420px] sm:h-[min(915px,calc(var(--app-vh)-2rem))] bg-[#FAF8F5] rounded-none sm:rounded-[52px] shadow-[0_25px_60px_-15px_rgba(40,20,10,0.35)] relative overflow-hidden flex flex-col border-0 sm:border-[7px] sm:border-[#1D1B1A]">
         
         {/* Toast Notification */}
         {toast && (
@@ -379,89 +381,95 @@ export default function App() {
           </div>
         )}
 
-        {/* Scrollable Content Layer */}
-        <div className="flex-1 overflow-y-auto no-scrollbar pb-36">
-          
-          {/* Top Header Section */}
-          <header className="bg-[#5B2E10] text-white pt-5 px-6 pb-6 header-curve shadow-[0_12px_28px_-6px_rgba(77,36,9,0.35)] relative z-20 overflow-hidden">
-            <img
-              src="/src/assets/images/hero_sweets_market_1796101392976.jpg"
-              alt=""
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-25 mix-blend-luminosity pointer-events-none"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#4D2409]/70 via-[#5B2E10]/65 to-[#4D2409]/85 pointer-events-none"></div>
-            <div className="relative z-10 flex justify-between items-center mb-3.5">
-              <div className="flex flex-col">
-                <span className="text-[10px] tracking-wider uppercase font-semibold text-amber-200/75">Manzil</span>
-                <button
-                  onClick={() => setShowAddressModal(true)}
-                  className="flex items-center space-x-1.5 cursor-pointer mt-0.5 text-left group"
-                >
-                  <div className="w-5 h-5 rounded-full bg-amber-400/20 flex items-center justify-center">
-                    <MapPin className="w-3 h-3 text-[#F5C29A]" />
-                  </div>
-                  <span className="text-[15px] font-bold tracking-tight text-white group-hover:text-amber-100 transition">Toshkent, O'zbekiston</span>
-                </button>
-              </div>
-
-              {/* Top Icons: Buyurtmalarim & Sevimlilar */}
-              <div className="flex items-center space-x-2">
-                <button
-                  onClick={() => setShowOrdersModal(true)}
-                  aria-label="Buyurtmalarim"
-                  className="px-3 h-10 rounded-2xl bg-white/15 backdrop-blur-md hover:bg-white/25 active:scale-95 transition flex items-center space-x-1.5 text-white border border-white/10 shadow-sm cursor-pointer"
-                >
-                  <Package className="w-3.5 h-3.5 text-amber-200" />
-                  <span className="text-[11px] font-bold">Buyurtmalar</span>
-                </button>
-                <button
-                  onClick={() => setShowFavoritesModal(true)}
-                  aria-label="Sevimlilar"
-                  className="w-10 h-10 rounded-2xl bg-white/15 backdrop-blur-md hover:bg-white/25 active:scale-95 transition flex items-center justify-center text-rose-300 border border-white/10 shadow-sm cursor-pointer"
-                >
-                  <ModernHeartIcon active className="w-4.5 h-4.5" />
-                </button>
-              </div>
+        {/* Pinned Top Header Section (Always Fixed) */}
+        <header
+          className={`shrink-0 bg-[#5B2E10] text-white px-4 sm:px-6 header-curve shadow-[0_12px_28px_-6px_rgba(77,36,9,0.35)] relative z-20 overflow-hidden pt-[max(0.85rem,env(safe-area-inset-top))] sm:pt-5 ${
+            isCompactHeight ? "pb-4" : "pb-5"
+          }`}
+        >
+          <img
+            src="/src/assets/images/hero_sweets_market_1796101392976.jpg"
+            alt=""
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover opacity-25 mix-blend-luminosity pointer-events-none"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#4D2409]/70 via-[#5B2E10]/65 to-[#4D2409]/85 pointer-events-none"></div>
+          <div className="relative z-10 flex justify-between items-center gap-2 mb-3">
+            <div className="flex flex-col min-w-0">
+              <span className="text-[10px] tracking-wider uppercase font-semibold text-amber-200/75">Manzil</span>
+              <button
+                onClick={() => setShowAddressModal(true)}
+                className="flex items-center space-x-1.5 cursor-pointer mt-0.5 text-left group min-w-0"
+              >
+                <div className="w-5 h-5 rounded-full bg-amber-400/20 flex items-center justify-center shrink-0">
+                  <MapPin className="w-3 h-3 text-[#F5C29A]" />
+                </div>
+                <span className="text-[14px] sm:text-[15px] font-bold tracking-tight text-white group-hover:text-amber-100 transition truncate">
+                  Toshkent, O'zbekiston
+                </span>
+              </button>
             </div>
 
-            {/* Modern Search Bar Frame */}
-            <div className="relative z-10 mt-2">
-              <div className="w-full rounded-[22px] bg-white/95 backdrop-blur-xl p-1.5 pl-2 border border-white/75 shadow-[0_12px_28px_-6px_rgba(29,11,3,0.38)] ring-1 ring-amber-100/40 focus-within:bg-white focus-within:ring-2 focus-within:ring-amber-300/90 transition-all flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-[15px] bg-gradient-to-br from-[#6F3A17] to-[#9A5628] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Search className="w-4 h-4" />
-                </div>
-                <input
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    if (activeTab !== "search") setActiveTab("search");
-                  }}
-                  className="w-full bg-transparent border-none p-0 text-[13.5px] text-gray-900 placeholder-[#9D8F86] focus:ring-0 focus:outline-none font-medium"
-                  placeholder="Tortlar, shokolad, sovg'alar qidirish..."
-                  type="text"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    aria-label="Qidiruvni tozalash"
-                    className="w-7 h-7 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-600 flex items-center justify-center shrink-0 transition cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+            {/* Top Icons: Buyurtmalarim & Sevimlilar */}
+            <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
+              <button
+                onClick={() => setShowOrdersModal(true)}
+                aria-label="Buyurtmalarim"
+                className="px-2.5 sm:px-3 h-9 sm:h-10 rounded-2xl bg-white/15 backdrop-blur-md hover:bg-white/25 active:scale-95 transition flex items-center space-x-1.5 text-white border border-white/10 shadow-sm cursor-pointer"
+              >
+                <Package className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                <span className="text-[11px] font-bold whitespace-nowrap">Buyurtmalar</span>
+              </button>
+              <button
+                onClick={() => setShowFavoritesModal(true)}
+                aria-label="Sevimlilar"
+                className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-white/15 backdrop-blur-md hover:bg-white/25 active:scale-95 transition flex items-center justify-center text-rose-300 border border-white/10 shadow-sm cursor-pointer shrink-0"
+              >
+                <ModernHeartIcon active className="w-4.5 h-4.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Modern Search Bar Frame */}
+          <div className="relative z-10 mt-1.5">
+            <div className="w-full rounded-[22px] bg-white/95 backdrop-blur-xl p-1.5 pl-2 border border-white/75 shadow-[0_12px_28px_-6px_rgba(29,11,3,0.38)] ring-1 ring-amber-100/40 focus-within:bg-white focus-within:ring-2 focus-within:ring-amber-300/90 transition-all flex items-center gap-2">
+              <div className="w-8 h-8 rounded-[15px] bg-gradient-to-br from-[#6F3A17] to-[#9A5628] text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Search className="w-4 h-4" />
+              </div>
+              <input
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (activeTab !== "search") setActiveTab("search");
+                }}
+                className="w-full min-w-0 bg-transparent border-none p-0 text-[13.5px] text-gray-900 placeholder-[#9D8F86] focus:ring-0 focus:outline-none font-medium"
+                placeholder="Tortlar, shokolad, sovg'alar qidirish..."
+                type="text"
+              />
+              {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => setActiveTab("search")}
-                  aria-label="Katalog va filtrlar"
-                  className="w-8 h-8 rounded-[15px] bg-[#FAF4EE] hover:bg-[#F3E7DA] text-[#6F3A17] border border-[#E9D7C5] flex items-center justify-center shrink-0 transition cursor-pointer"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Qidiruvni tozalash"
+                  className="w-7 h-7 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-600 flex items-center justify-center shrink-0 transition cursor-pointer"
                 >
-                  <SlidersHorizontal className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setActiveTab("search")}
+                aria-label="Katalog va filtrlar"
+                className="w-8 h-8 rounded-[15px] bg-[#FAF4EE] hover:bg-[#F3E7DA] text-[#6F3A17] border border-[#E9D7C5] flex items-center justify-center shrink-0 transition cursor-pointer"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
             </div>
-          </header>
+          </div>
+        </header>
+
+        {/* Scrollable Middle Content Layer */}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain no-scrollbar pb-5">
 
           {/* TAB CONTENT: HOME vs SEARCH vs AI CAKE vs PROFILE */}
           {activeTab === "home" && (
@@ -520,16 +528,16 @@ export default function App() {
                         setSelectedCategory(selectedCategory === cat.name ? "Barchasi" : cat.name);
                         showToastMsg(`${cat.name} kategoriyasi tanlandi`);
                       }}
-                      className={`flex flex-col items-center group focus:outline-none cursor-pointer ${
+                      className={`flex flex-col items-center group focus:outline-none cursor-pointer min-w-0 ${
                         selectedCategory === cat.name ? "scale-105" : ""
                       }`}
                     >
-                      <div className={`w-[72px] h-[72px] rounded-2xl overflow-hidden shadow-sm group-hover:shadow-md transition-all transform group-active:scale-90 border-2 ${
+                      <div className={`w-full aspect-square max-w-[72px] rounded-2xl overflow-hidden shadow-sm group-hover:shadow-md transition-all transform group-active:scale-90 border-2 ${
                         selectedCategory === cat.name ? "border-[#6F3A17] ring-2 ring-[#6F3A17]/20" : "border-white"
                       }`}>
                         <img src={cat.img} alt={cat.name} referrerPolicy="no-referrer" className="w-full h-full object-cover group-hover:scale-110 transition duration-300" />
                       </div>
-                      <span className="mt-1.5 text-[11px] font-bold text-gray-800 tracking-tight">{cat.name}</span>
+                      <span className="mt-1.5 text-[11px] font-bold text-gray-800 tracking-tight truncate w-full text-center">{cat.name}</span>
                     </button>
                   ))}
                 </div>
@@ -865,99 +873,101 @@ export default function App() {
           )}
         </div>
 
-        {/* Bottom Navigation: Bosh sahifa | Search | Tort yaratish (AI) | Savat | Profil */}
-        <div className="absolute bottom-4 left-4 right-4 z-30">
-          <nav className="relative overflow-hidden bg-[#4D2409] p-2 rounded-[34px] border border-amber-200/40 shadow-[0_14px_35px_rgba(61,28,7,0.42)] grid grid-cols-5 items-center gap-1.5">
-            {/* Navbar Background Image & Frosted Cocoa Overlay */}
-            <img
-              src="/src/assets/images/hero_sweets_market_1796101392976.jpg"
-              alt=""
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-65 pointer-events-none"
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#3D1C07]/80 via-[#5B2E10]/65 to-[#3D1C07]/80 backdrop-blur-[2px] pointer-events-none"></div>
+        {/* Pinned Bottom Navigation: Bosh sahifa | Search | Tort yaratish (AI) | Savat | Profil */}
+        {!isKeyboardOpen && (
+          <div className="shrink-0 relative z-30 px-3 sm:px-4 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5 bg-gradient-to-t from-[#FAF8F5] via-[#FAF8F5]/95 to-transparent">
+            <nav className="relative overflow-hidden bg-[#4D2409] p-1.5 sm:p-2 rounded-[34px] border border-amber-200/40 shadow-[0_14px_35px_rgba(61,28,7,0.42)] grid grid-cols-5 items-center gap-1 sm:gap-1.5">
+              {/* Navbar Background Image & Frosted Cocoa Overlay */}
+              <img
+                src="/src/assets/images/hero_sweets_market_1796101392976.jpg"
+                alt=""
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-65 pointer-events-none"
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-[#3D1C07]/80 via-[#5B2E10]/65 to-[#3D1C07]/80 backdrop-blur-[2px] pointer-events-none"></div>
 
-            {/* 1. Bosh sahifa */}
-            <button
-              onClick={() => setActiveTab("home")}
-              aria-label="Asosiy"
-              className={`relative z-10 w-full h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
-                activeTab === "home"
-                  ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
-                  : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
-              }`}
-            >
-              <Home className="w-4 h-4 shrink-0" />
-              <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Asosiy</span>
-            </button>
+              {/* 1. Bosh sahifa */}
+              <button
+                onClick={() => setActiveTab("home")}
+                aria-label="Asosiy"
+                className={`relative z-10 w-full min-w-0 h-11 sm:h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
+                  activeTab === "home"
+                    ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
+                    : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
+                }`}
+              >
+                <Home className="w-4 h-4 shrink-0" />
+                <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Asosiy</span>
+              </button>
 
-            {/* 2. Search */}
-            <button
-              onClick={() => setActiveTab("search")}
-              aria-label="Qidirish"
-              className={`relative z-10 w-full h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
-                activeTab === "search"
-                  ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
-                  : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
-              }`}
-            >
-              <Search className="w-4 h-4 shrink-0" />
-              <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Qidirish</span>
-            </button>
+              {/* 2. Search */}
+              <button
+                onClick={() => setActiveTab("search")}
+                aria-label="Qidirish"
+                className={`relative z-10 w-full min-w-0 h-11 sm:h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
+                  activeTab === "search"
+                    ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
+                    : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
+                }`}
+              >
+                <Search className="w-4 h-4 shrink-0" />
+                <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Qidirish</span>
+              </button>
 
-            {/* 3. Tort yaratish (AI) */}
-            <button
-              onClick={() => setActiveTab("ai_cake")}
-              aria-label="AI Tort"
-              className={`relative z-10 w-full h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
-                activeTab === "ai_cake"
-                  ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
-                  : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
-              }`}
-            >
-              <BrainCircuit className="w-4 h-4 shrink-0" />
-              <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">AI Tort</span>
-            </button>
+              {/* 3. Tort yaratish (AI) */}
+              <button
+                onClick={() => setActiveTab("ai_cake")}
+                aria-label="AI Tort"
+                className={`relative z-10 w-full min-w-0 h-11 sm:h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
+                  activeTab === "ai_cake"
+                    ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
+                    : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
+                }`}
+              >
+                <BrainCircuit className="w-4 h-4 shrink-0" />
+                <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">AI Tort</span>
+              </button>
 
-            {/* 4. Savat */}
-            <button
-              onClick={() => setShowCartModal(true)}
-              aria-label="Savatcha"
-              className={`relative z-10 w-full h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
-                showCartModal
-                  ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
-                  : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
-              }`}
-            >
-              <div className="relative inline-flex items-center justify-center">
-                <ShoppingBag className="w-4 h-4 shrink-0" />
-                {cartCount > 0 && (
-                  <span className="w-4 h-4 bg-rose-500 text-white rounded-full text-[9px] font-bold flex items-center justify-center absolute -top-1.5 -right-2.5 shadow-xs tabular-nums">
-                    {cartCount}
-                  </span>
-                )}
-              </div>
-              <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Savat</span>
-            </button>
+              {/* 4. Savat */}
+              <button
+                onClick={() => setShowCartModal(true)}
+                aria-label="Savatcha"
+                className={`relative z-10 w-full min-w-0 h-11 sm:h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
+                  showCartModal
+                    ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
+                    : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
+                }`}
+              >
+                <div className="relative inline-flex items-center justify-center">
+                  <ShoppingBag className="w-4 h-4 shrink-0" />
+                  {cartCount > 0 && (
+                    <span className="w-4 h-4 bg-rose-500 text-white rounded-full text-[9px] font-bold flex items-center justify-center absolute -top-1.5 -right-2.5 shadow-xs tabular-nums">
+                      {cartCount}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Savat</span>
+              </button>
 
-            {/* 5. Profil */}
-            <button
-              onClick={() => setActiveTab("profile")}
-              aria-label="Profil"
-              className={`relative z-10 w-full h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
-                activeTab === "profile"
-                  ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
-                  : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
-              }`}
-            >
-              <User className="w-4 h-4 shrink-0" />
-              <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Profil</span>
-            </button>
-          </nav>
-        </div>
+              {/* 5. Profil */}
+              <button
+                onClick={() => setActiveTab("profile")}
+                aria-label="Profil"
+                className={`relative z-10 w-full min-w-0 h-11 sm:h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
+                  activeTab === "profile"
+                    ? "bg-white text-[#5B2E10] shadow-md shadow-black/25 border border-white"
+                    : "bg-white/20 backdrop-blur-md text-white hover:bg-white/30 border border-white/25 shadow-xs"
+                }`}
+              >
+                <User className="w-4 h-4 shrink-0" />
+                <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Profil</span>
+              </button>
+            </nav>
+          </div>
+        )}
 
-        {/* Real Apple Home Indicator Line */}
-        <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 w-36 h-[4.5px] bg-black/85 rounded-full z-40 pointer-events-none"></div>
+        {/* Desktop Frame Home Indicator Line */}
+        <div className="hidden sm:block absolute bottom-1.5 left-1/2 -translate-x-1/2 w-36 h-[4.5px] bg-black/85 rounded-full z-40 pointer-events-none"></div>
       </main>
     </div>
   );
