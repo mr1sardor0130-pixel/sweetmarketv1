@@ -1113,8 +1113,8 @@ export default function App() {
 
         {/* Pinned Top Header Section (Always Fixed) */}
         <header
-          className={`shrink-0 bg-[#5B2E10] text-white px-4 sm:px-6 header-curve shadow-[0_12px_28px_-6px_rgba(77,36,9,0.35)] relative z-20 overflow-hidden pt-[max(0.85rem,env(safe-area-inset-top))] sm:pt-5 ${
-            isCompactHeight ? "pb-4" : "pb-5"
+          className={`shrink-0 bg-[#5B2E10] text-white header-curve shadow-[0_12px_28px_-6px_rgba(77,36,9,0.35)] relative z-20 overflow-hidden ${
+            isCompactHeight ? "pb-3.5" : "pb-4"
           }`}
         >
           <img
@@ -1125,64 +1125,78 @@ export default function App() {
           />
           <div className="absolute inset-0 bg-gradient-to-b from-[#4D2409]/70 via-[#5B2E10]/65 to-[#4D2409]/85 pointer-events-none"></div>
           <div className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-amber-100/20 to-transparent pointer-events-none"></div>
-          <div className="relative z-10 flex justify-between items-center gap-2 mb-3">
-            <div className="flex flex-col min-w-0">
-              <span className="text-[10px] tracking-wider uppercase font-semibold text-amber-200/75">Manzil</span>
-              <button
-                onClick={() => setShowAddressModal(true)}
-                className="flex items-center space-x-1.5 cursor-pointer mt-0.5 text-left group min-w-0"
-              >
-                <div className="w-5 h-5 rounded-full bg-amber-400/20 flex items-center justify-center shrink-0">
-                  <MapPin className="w-3 h-3 text-[#F5C29A]" />
-                </div>
-                <span className="text-[14px] sm:text-[15px] font-bold tracking-tight text-white group-hover:text-amber-100 transition truncate">
-                  Toshkent, O'zbekiston
-                </span>
-              </button>
-            </div>
 
-            {/* Top Icons: Buyurtmalarim & Sevimlilar */}
-            <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
-              <button
-                onClick={() => setActiveTab(activeTab === "orders" ? "home" : "orders")}
-                aria-label="Buyurtmalarim"
-                className={`px-2.5 sm:px-3 h-9 sm:h-10 rounded-2xl backdrop-blur-md active:scale-95 transition flex items-center space-x-1.5 border shadow-sm cursor-pointer ${
-                  activeTab === "orders"
-                    ? "bg-white text-[#5B2E10] border-white"
-                    : "bg-white/15 hover:bg-white/25 text-white border-white/10"
-                }`}
-              >
-                <Package className={`w-3.5 h-3.5 shrink-0 ${activeTab === "orders" ? "text-[#6F3A17]" : "text-amber-200"}`} />
-                <span className="text-[11px] font-bold whitespace-nowrap">Buyurtmalar</span>
-                {ordersList.some((o) => o.status !== "Yetkazildi") && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
-                )}
-              </button>
-              <button
-                onClick={() => setActiveTab(activeTab === "favorites" ? "home" : "favorites")}
-                aria-label="Sevimlilar"
-                className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-2xl backdrop-blur-md active:scale-95 transition flex items-center justify-center border shadow-sm cursor-pointer shrink-0 ${
-                  activeTab === "favorites"
-                    ? "bg-white text-[#5B2E10] border-white"
-                    : "bg-white/15 hover:bg-white/25 text-amber-200 border-white/10"
-                }`}
-              >
-                <Bookmark
-                  className={`w-4 h-4 ${
-                    activeTab === "favorites" ? "fill-[#6F3A17] text-[#6F3A17]" : "fill-amber-300/80 text-amber-200"
-                  }`}
-                />
-                {Object.values(favorites).filter(Boolean).length > 0 && (
-                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-400 text-[#4D2409] text-[9px] font-black flex items-center justify-center shadow-xs tabular-nums">
-                    {Object.values(favorites).filter(Boolean).length}
+          {/* Top Header Content Directly Over Cocoa Background */}
+          <div className="relative z-10 px-4 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex flex-col items-start">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("home")}
+                  aria-label="SweetMarket bosh sahifa"
+                  className="active:scale-95 transition cursor-pointer shrink-0 flex items-center"
+                >
+                  <img
+                    src="/assets/aistudio/sweetmarket_logo_navbar.png"
+                    alt="SweetMarket - Shirinliklar dunyosi"
+                    referrerPolicy="no-referrer"
+                    className="h-9 sm:h-10 w-auto max-w-[185px] sm:max-w-[215px] object-contain drop-shadow-[0_2px_8px_rgba(0,0,0,0.45)]"
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddressModal(true)}
+                  className="mt-1 inline-flex items-center gap-1 text-left hover:opacity-85 transition cursor-pointer max-w-full"
+                >
+                  <MapPin className="w-3 h-3 text-[#F5C29A] shrink-0" />
+                  <span className="text-[11px] font-semibold text-amber-100/90 truncate">
+                    {userAddress}
                   </span>
-                )}
-              </button>
-            </div>
-          </div>
+                </button>
+              </div>
 
-          {/* Modern Search Bar Frame */}
-          <div className="relative z-10 mt-1.5">
+              {/* Top Icons: Buyurtmalarim & Sevimlilar */}
+              <div className="flex items-center space-x-1.5 shrink-0 pt-0.5">
+                <button
+                  onClick={() => setActiveTab(activeTab === "orders" ? "home" : "orders")}
+                  aria-label="Buyurtmalarim"
+                  className={`px-2.5 sm:px-3 h-9 rounded-2xl active:scale-95 transition flex items-center space-x-1.5 backdrop-blur-md border shadow-xs cursor-pointer ${
+                    activeTab === "orders"
+                      ? "bg-white text-[#5B2E10] border-white"
+                      : "bg-white/15 hover:bg-white/25 text-white border-white/15"
+                  }`}
+                >
+                  <Package className={`w-3.5 h-3.5 shrink-0 ${activeTab === "orders" ? "text-[#5B2E10]" : "text-amber-200"}`} />
+                  <span className="text-[11px] font-bold whitespace-nowrap">Buyurtmalar</span>
+                  {ordersList.some((o) => o.status !== "Yetkazildi") && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-300 shrink-0" />
+                  )}
+                </button>
+                <button
+                  onClick={() => setActiveTab(activeTab === "favorites" ? "home" : "favorites")}
+                  aria-label="Sevimlilar"
+                  className={`relative w-9 h-9 rounded-2xl active:scale-95 transition flex items-center justify-center backdrop-blur-md border shadow-xs cursor-pointer shrink-0 ${
+                    activeTab === "favorites"
+                      ? "bg-white text-[#5B2E10] border-white"
+                      : "bg-white/15 hover:bg-white/25 text-white border-white/15"
+                  }`}
+                >
+                  <Bookmark
+                    className={`w-4 h-4 ${
+                      activeTab === "favorites" ? "fill-[#5B2E10] text-[#5B2E10]" : "fill-amber-200/90 text-amber-200"
+                    }`}
+                  />
+                  {Object.values(favorites).filter(Boolean).length > 0 && (
+                    <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-400 text-[#4D2409] text-[9px] font-black flex items-center justify-center shadow-xs tabular-nums">
+                      {Object.values(favorites).filter(Boolean).length}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Modern Search Bar Frame */}
+            <div className="relative z-10 mt-2.5">
             <div className="w-full rounded-[22px] bg-white/95 backdrop-blur-xl p-1.5 pl-2 border border-white/75 shadow-[0_12px_28px_-6px_rgba(29,11,3,0.38)] ring-1 ring-amber-100/40 focus-within:bg-white focus-within:ring-2 focus-within:ring-amber-300/90 transition-all flex items-center gap-2">
               <div className="w-8 h-8 rounded-[15px] bg-gradient-to-br from-[#6F3A17] to-[#9A5628] text-white flex items-center justify-center shrink-0 shadow-xs">
                 <Search className="w-4 h-4" />
@@ -1216,6 +1230,7 @@ export default function App() {
                 <SlidersHorizontal className="w-4 h-4" />
               </button>
             </div>
+          </div>
           </div>
         </header>
 
@@ -2773,6 +2788,18 @@ export default function App() {
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>200,000 so'mdan yuqori buyurtmalarda Toshkent bo'ylab yetkazib berish bepul</span>
                 </div>
+
+                <div className="bg-[#FFFDF9] rounded-2xl p-3 border border-[#EADBC9] flex flex-col items-center text-center">
+                  <img
+                    src="/assets/aistudio/sweetmarket_logo_trimmed.png"
+                    alt="SweetMarket - Shirinliklar dunyosi"
+                    referrerPolicy="no-referrer"
+                    className="h-11 w-auto object-contain"
+                  />
+                  <span className="text-[10px] font-semibold text-[#6F3A17]/80 mt-1.5">
+                    Rasmiy qandolat va shirinliklar bozori
+                  </span>
+                </div>
               </div>
 
               {/* Logout button */}
@@ -2794,8 +2821,8 @@ export default function App() {
 
         {/* Pinned Bottom Navigation: Bosh sahifa | Search | Tort yaratish (AI) | Savat | Profil */}
         {!isKeyboardOpen && (
-          <div className="shrink-0 relative z-30 px-3 sm:px-4 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5 bg-gradient-to-t from-[#FAF8F5] via-[#FAF8F5]/95 to-transparent">
-            <nav className="relative overflow-hidden bg-[#4D2409] p-1.5 sm:p-2 rounded-[34px] border border-amber-200/55 ring-1 ring-white/25 shadow-[0_14px_35px_rgba(61,28,7,0.45)] grid grid-cols-5 items-center gap-1 sm:gap-1.5">
+          <div className="shrink-0 relative z-30 px-3 sm:px-4 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5 bg-gradient-to-t from-[#FAF8F5] via-[#FAF8F5]/95 to-transparent">
+            <nav className="relative z-10 overflow-hidden bg-[#4D2409] px-1.5 sm:px-2 pt-1.5 pb-1.5 sm:pb-2 rounded-[30px] border border-amber-200/55 ring-1 ring-white/25 shadow-[0_14px_35px_rgba(61,28,7,0.45)] flex flex-col gap-1.5">
               {/* Navbar Background Image, Frosted Cocoa Overlay & Stationary Glossy Sheen */}
               <img
                 src="/src/assets/images/hero_sweets_market_1796101392976.jpg"
@@ -2806,6 +2833,23 @@ export default function App() {
               <div className="absolute inset-0 bg-gradient-to-r from-[#3D1C07]/80 via-[#5B2E10]/65 to-[#3D1C07]/80 backdrop-blur-[2px] pointer-events-none"></div>
               <div className="absolute inset-x-5 top-0.5 h-2 rounded-full bg-gradient-to-b from-white/35 to-transparent pointer-events-none"></div>
               <div className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-amber-100/40 to-transparent pointer-events-none"></div>
+
+              {/* Trimmed Transparent Brand Mark Directly Over Glossy Cocoa Background */}
+              <button
+                type="button"
+                onClick={() => setActiveTab("home")}
+                aria-label="SweetMarket bosh sahifa"
+                className="relative z-10 mx-auto pt-0.5 flex items-center justify-center active:scale-95 transition cursor-pointer"
+              >
+                <img
+                  src="/assets/aistudio/sweetmarket_logo_navbar.png"
+                  alt="SweetMarket"
+                  referrerPolicy="no-referrer"
+                  className="h-4.5 w-auto object-contain opacity-95 drop-shadow-[0_1px_4px_rgba(0,0,0,0.55)]"
+                />
+              </button>
+
+              <div className="relative z-10 grid grid-cols-5 items-center gap-1 sm:gap-1.5">
 
               {/* 1. Bosh sahifa */}
               <button
@@ -2883,6 +2927,7 @@ export default function App() {
                 <User className="w-4 h-4 shrink-0" />
                 <span className="text-[9px] font-bold leading-none mt-1 whitespace-nowrap">Profil</span>
               </button>
+              </div>
             </nav>
           </div>
         )}
