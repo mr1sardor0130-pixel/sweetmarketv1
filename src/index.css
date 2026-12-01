@@ -9,3 +9,98 @@
   }
 }
 
+@keyframes droplet-live-wobble {
+  0%,
+  100% {
+    border-radius: 22px 30px 24px 28px / 24px 22px 30px 24px;
+    transform: translate3d(0, 0, 0) scale(1, 1) rotate(0deg);
+  }
+  18% {
+    border-radius: 30px 18px 28px 20px / 20px 30px 20px 28px;
+    transform: translate3d(1.5px, -2.5px, 0) scale(1.022, 0.975) rotate(-0.85deg);
+  }
+  36% {
+    border-radius: 18px 32px 20px 30px / 30px 18px 28px 22px;
+    transform: translate3d(-1.5px, 1.5px, 0) scale(0.982, 1.025) rotate(0.95deg);
+  }
+  54% {
+    border-radius: 28px 20px 32px 18px / 22px 28px 18px 30px;
+    transform: translate3d(1px, -1.5px, 0) scale(1.018, 0.982) rotate(-0.65deg);
+  }
+  72% {
+    border-radius: 20px 28px 18px 30px / 28px 20px 32px 20px;
+    transform: translate3d(-1px, 1px, 0) scale(0.988, 1.018) rotate(0.75deg);
+  }
+  86% {
+    border-radius: 26px 22px 28px 22px / 22px 26px 22px 28px;
+    transform: translate3d(0.5px, -1px, 0) scale(1.01, 0.992) rotate(-0.35deg);
+  }
+}
+
+@keyframes droplet-sheen {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.45;
+  }
+  50% {
+    transform: translateX(180%) skewX(-18deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(180%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.animate-droplet-live {
+  animation: droplet-live-wobble 3.1s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+  will-change: transform, border-radius;
+}
+
+.animate-droplet-sheen {
+  animation: droplet-sheen 4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.22s ease-out both;
+}
+
+.animate-slideUp {
+  animation: slideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+
+
