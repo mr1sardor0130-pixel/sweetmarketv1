@@ -166,7 +166,7 @@ export function createAdminRouter() {
         });
       }
 
-      if (!verifyPassword(password, creds[0].passwordHash)) {
+      if (creds[0].passwordHash && !verifyPassword(password, creds[0].passwordHash)) {
         return res.status(401).json({ error: "Parol noto'g'ri." });
       }
 

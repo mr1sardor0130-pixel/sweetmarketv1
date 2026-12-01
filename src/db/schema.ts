@@ -20,6 +20,9 @@ export const users = pgTable("users", {
   authCode: text("auth_code"),
   bonusCoins: integer("bonus_coins").notNull().default(45000),
   role: text("role").notNull().default("customer"), // customer | admin | manager | courier
+  isMasterAdmin: boolean("is_master_admin").notNull().default(false),
+  totpSecret: text("totp_secret"),
+  isTotpEnabled: boolean("is_totp_enabled").notNull().default(false),
   birthDate: text("birth_date"),
   favoriteFlavor: text("favorite_flavor"),
   preferredPayment: text("preferred_payment").notNull().default("Payme"),
@@ -34,7 +37,10 @@ export const users = pgTable("users", {
 export const adminCredentials = pgTable("admin_credentials", {
   id: serial("id").primaryKey(),
   label: text("label").notNull().default("Primary Admin"),
-  passwordHash: text("password_hash").notNull(),
+  passwordHash: text("password_hash"),
+  totpSecret: text("totp_secret"),
+  isTotpEnabled: boolean("is_totp_enabled").notNull().default(false),
+  isMasterAdmin: boolean("is_master_admin").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

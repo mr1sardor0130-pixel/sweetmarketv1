@@ -3086,25 +3086,6 @@ export default function App() {
                 </button>
               )}
 
-              {/* Web Browser Admin Console Entry */}
-              <button
-                type="button"
-                onClick={openAdminPanel}
-                className="w-full p-3.5 rounded-2xl bg-[#111827] hover:bg-[#1F2937] text-white shadow-md flex items-center justify-between cursor-pointer transition"
-              >
-                <div className="flex items-center gap-3 text-left">
-                  <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
-                    <Shield className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-extrabold">Admin Panel (Web Brauzer)</h4>
-                    <p className="text-[10px] text-slate-300">Neon DB, Buyurtmalar CRM, AI va Blob boshqaruvi</p>
-                  </div>
-                </div>
-                <span className="text-[10px] font-extrabold bg-white text-slate-900 px-3 py-1 rounded-full shrink-0">
-                  Ochish
-                </span>
-              </button>
 
               {botUsername && (
                 <a
