@@ -107,16 +107,27 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_promos BOOLEAN NOT NULL DEFAULT TRUE`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT FALSE`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS notes TEXT`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS admin_credentials (
         id SERIAL PRIMARY KEY,
         label TEXT NOT NULL DEFAULT 'Primary Admin',
-        password_hash TEXT NOT NULL,
+        password_hash TEXT,
+        totp_secret TEXT,
+        is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+        is_master_admin BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS password_hash TEXT`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT TRUE`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS telegram_auth_sessions (
