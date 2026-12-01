@@ -1,0 +1,2441 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  BarChart3,
+  Bot,
+  Check,
+  CheckCircle2,
+  ChefHat,
+  Copy,
+  Database,
+  Edit3,
+  ExternalLink,
+  FolderOpen,
+  HardDrive,
+  ImagePlus,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  Megaphone,
+  Menu,
+  Package,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  Shield,
+  ShoppingBag,
+  Sparkles,
+  Tag,
+  Trash2,
+  Truck,
+  Users,
+  X,
+} from "lucide-react";
+
+type AdminSection =
+  | "overview"
+  | "orders"
+  | "products"
+  | "customers"
+  | "ai_cakes"
+  | "marketing"
+  | "media"
+  | "settings";
+
+interface AdminPanelProps {
+  onExitAdmin: () => void;
+  initialToken?: string | null;
+}
+
+const ORDER_STATUS_META: Record<
+  string,
+  { label: string; colorClass: string }
+> = {
+  pending: { label: "Kutilmoqda", colorClass: "text-amber-700 bg-amber-50 border-amber-200" },
+  preparing: { label: "Tayyorlanmoqda", colorClass: "text-blue-700 bg-blue-50 border-blue-200" },
+  delivering: { label: "Yetkazilmoqda", colorClass: "text-indigo-700 bg-indigo-50 border-indigo-200" },
+  completed: { label: "Yetkazildi", colorClass: "text-emerald-700 bg-emerald-50 border-emerald-200" },
+  cancelled: { label: "Bekor qilingan", colorClass: "text-rose-700 bg-rose-50 border-rose-200" },
+};
+
+const SECTION_TITLES: Record<AdminSection, string> = {
+  overview: "Boshqaruv Markazi",
+  orders: "Buyurtmalar CRM",
+  products: "Mahsulotlar va Kategoriyalar",
+  customers: "Mijozlar Bazasi",
+  ai_cakes: "AI Tortlar Studiyasi",
+  marketing: "Promokodlar va Bannerlar",
+  media: "Vercel Blob Media",
+  settings: "Telegram Bot va Sozlamalar",
+};
+
+export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPanelProps) {
+  const [adminToken, setAdminToken] = useState<string | null>(initialToken);
+  const [authStatus, setAuthStatus] = useState<{
+    loading: boolean;
+    needsSetup: boolean;
+    envPasscodeActive: boolean;
+    dbConnected: boolean;
+  }>({
+    loading: true,
+    needsSetup: false,
+    envPasscodeActive: false,
+    dbConnected: true,
+  });
+  const [passwordInput, setPasswordInput] = useState("");
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
+
+  const [section, setSection] = useState<AdminSection>("overview");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Real Neon Data State
+  const [dashboard, setDashboard] = useState<any>(null);
+  const [orders, setOrders] = useState<any[]>([]);
+  const [products, setProducts] = useState<any[]>([]);
+  const [categories, setCategories] = useState<any[]>([]);
+  const [customers, setCustomers] = useState<any[]>([]);
+  const [aiCakes, setAiCakes] = useState<any[]>([]);
+  const [promos, setPromos] = useState<any[]>([]);
+  const [banners, setBanners] = useState<any[]>([]);
+  const [mediaFiles, setMediaFiles] = useState<any[]>([]);
+  const [settings, setSettings] = useState<any>(null);
+
+  // Filters & Selection
+  const [orderSearch, setOrderSearch] = useState("");
+  const [orderStatusFilter, setOrderStatusFilter] = useState("all");
+  const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
+  const [orderEditStatus, setOrderEditStatus] = useState("pending");
+  const [orderEditPaymentStatus, setOrderEditPaymentStatus] = useState("pending");
+  const [orderEditCourier, setOrderEditCourier] = useState("");
+  const [orderEditNote, setOrderEditNote] = useState("");
+
+  const [productSearch, setProductSearch] = useState("");
+  const [productCategoryFilter, setProductCategoryFilter] = useState("Barchasi");
+  const [showProductModal, setShowProductModal] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<any | null>(null);
+  const [prodForm, setProdForm] = useState({
+    name: "",
+    category: "Tortlar",
+    price: "185000",
+    weight: "1.5 kg",
+    prepTime: "45 daqiqa",
+    seller: "SweetMarket Lab",
+    stock: "25",
+    rating: "4.9",
+    imageUrl: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+    description: "",
+    tagsText: "Halol, Yangi pishirilgan",
+    isSpecialOffer: false,
+    isActive: true,
+  });
+
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [selectedCustomer, setSelectedCustomer] = useState<any | null>(null);
+  const [custBonusInput, setCustBonusInput] = useState("0");
+  const [custRoleInput, setCustRoleInput] = useState("customer");
+  const [custBlockedInput, setCustBlockedInput] = useState(false);
+  const [custNotesInput, setCustNotesInput] = useState("");
+
+  const [promoForm, setPromoForm] = useState({
+    code: "",
+    title: "",
+    discountType: "bonus_coins",
+    value: "25000",
+    minOrderAmount: "0",
+    maxUses: "200",
+  });
+  const [bannerForm, setBannerForm] = useState({
+    title: "",
+    subtitle: "",
+    discountLabel: "20% Chegirma",
+    ctaText: "Ko'rish",
+    promoCode: "",
+    imageUrl: "/src/assets/images/product_chocolates_1796101392911.jpg",
+  });
+
+  const [mediaFilter, setMediaFilter] = useState("all");
+  const [isUploadingBlob, setIsUploadingBlob] = useState(false);
+  const [telegramBroadcastText, setTelegramBroadcastText] = useState("");
+  const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
+  const [isSettingUpWebhook, setIsSettingUpWebhook] = useState(false);
+
+  const productFileRef = useRef<HTMLInputElement | null>(null);
+  const bannerFileRef = useRef<HTMLInputElement | null>(null);
+  const mediaFileRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2800);
+  };
+
+  const apiFetch = async (url: string, options: RequestInit = {}) => {
+    const headers: Record<string, string> = {
+      ...(options.headers as Record<string, string>),
+    };
+    if (adminToken) {
+      headers.Authorization = `Bearer ${adminToken}`;
+    }
+    if (options.body && !headers["Content-Type"]) {
+      headers["Content-Type"] = "application/json";
+    }
+    const res = await fetch(url, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      setAdminToken(null);
+      throw new Error(data.error || "Admin sessiyasi tugagan. Qayta kiring.");
+    }
+    if (!res.ok) {
+      throw new Error(data.error || "So'rovda xatolik yuz berdi.");
+    }
+    return data;
+  };
+
+  useEffect(() => {
+    const checkStatus = async () => {
+      try {
+        const res = await fetch("/api/admin/auth/status");
+        const data = await res.json();
+        setAuthStatus({
+          loading: false,
+          needsSetup: Boolean(data.needsSetup),
+          envPasscodeActive: Boolean(data.envPasscodeActive),
+          dbConnected: Boolean(data.dbConnected),
+        });
+      } catch {
+        setAuthStatus((prev) => ({ ...prev, loading: false }));
+      }
+    };
+    checkStatus();
+  }, []);
+
+  const loadAllAdminData = async (targetSection = section) => {
+    if (!adminToken) return;
+    setLoading(true);
+    try {
+      if (targetSection === "overview") {
+        const data = await apiFetch("/api/admin/dashboard");
+        setDashboard(data);
+        setSettings(data.settings);
+      } else if (targetSection === "orders") {
+        const data = await apiFetch("/api/admin/orders");
+        setOrders(data.orders || []);
+      } else if (targetSection === "products") {
+        const data = await apiFetch("/api/admin/products");
+        setProducts(data.products || []);
+        setCategories(data.categories || []);
+      } else if (targetSection === "customers") {
+        const data = await apiFetch("/api/admin/customers");
+        setCustomers(data.customers || []);
+      } else if (targetSection === "ai_cakes") {
+        const data = await apiFetch("/api/admin/ai-cakes");
+        setAiCakes(data.aiCakes || []);
+      } else if (targetSection === "marketing") {
+        const [pData, bData] = await Promise.all([
+          apiFetch("/api/admin/promos"),
+          apiFetch("/api/admin/banners"),
+        ]);
+        setPromos(pData.promos || []);
+        setBanners(bData.banners || []);
+      } else if (targetSection === "media") {
+        const data = await apiFetch("/api/admin/media");
+        setMediaFiles(data.files || []);
+      } else if (targetSection === "settings") {
+        const [dData, sData] = await Promise.all([
+          apiFetch("/api/admin/dashboard"),
+          apiFetch("/api/admin/settings"),
+        ]);
+        setDashboard(dData);
+        setSettings(sData.settings);
+      }
+    } catch (err: any) {
+      showToast(err.message || "Ma'lumotlarni yuklab bo'lmadi");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (adminToken) {
+      loadAllAdminData(section);
+    }
+  }, [adminToken, section]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    if (authStatus.needsSetup) {
+      if (passwordInput.length < 6) {
+        setAuthError("Parol kamida 6 ta belgidan iborat bo'lishi kerak.");
+        return;
+      }
+      if (passwordInput !== confirmPasswordInput) {
+        setAuthError("Parollar mos kelmadi.");
+        return;
+      }
+    }
+    setIsAuthenticating(true);
+    try {
+      const endpoint = authStatus.needsSetup ? "/api/admin/auth/setup" : "/api/admin/auth/login";
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || "Kirish rad etildi.");
+        return;
+      }
+      setAdminToken(data.token);
+      setPasswordInput("");
+      setConfirmPasswordInput("");
+      showToast("Admin panelga muvaffaqiyatli kirdingiz!");
+    } catch {
+      setAuthError("Server bilan aloqa o'rnatib bo'lmadi.");
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  const uploadBlobFile = async (
+    file: File,
+    purpose: "product" | "banner" | "general"
+  ): Promise<string | null> => {
+    if (!file.type.startsWith("image/")) {
+      showToast("Faqat rasm fayli tanlang");
+      return null;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast("Rasm hajmi 5 MB dan oshmasligi kerak");
+      return null;
+    }
+    setIsUploadingBlob(true);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Faylni o'qib bo'lmadi"));
+        reader.readAsDataURL(file);
+      });
+
+      const data = await apiFetch("/api/blob/upload", {
+        method: "POST",
+        body: JSON.stringify({
+          dataBase64,
+          contentType: file.type,
+          originalName: file.name,
+          purpose,
+        }),
+      });
+      showToast("Rasm Vercel Blob bazasiga yuklandi!");
+      if (section === "media") loadAllAdminData("media");
+      return data.url;
+    } catch (err: any) {
+      showToast(err.message || "Blob yuklashda xatolik");
+      return null;
+    } finally {
+      setIsUploadingBlob(false);
+    }
+  };
+
+  const openNewProductModal = () => {
+    setEditingProduct(null);
+    setProdForm({
+      name: "",
+      category: categories[0]?.name || "Tortlar",
+      price: "185000",
+      weight: "1.5 kg",
+      prepTime: "45 daqiqa",
+      seller: "SweetMarket Lab",
+      stock: "20",
+      rating: "4.9",
+      imageUrl: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+      description: "",
+      tagsText: "Halol, Yangi pishirilgan",
+      isSpecialOffer: false,
+      isActive: true,
+    });
+    setShowProductModal(true);
+  };
+
+  const openEditProductModal = (prod: any) => {
+    setEditingProduct(prod);
+    setProdForm({
+      name: prod.name || "",
+      category: prod.category || "Tortlar",
+      price: String(prod.price || 150000),
+      weight: prod.weight || "1.0 kg",
+      prepTime: prod.prepTime || "40 daqiqa",
+      seller: prod.seller || "SweetMarket Lab",
+      stock: String(prod.stock ?? 20),
+      rating: String(prod.rating || "4.9"),
+      imageUrl: prod.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+      description: prod.description || "",
+      tagsText: Array.isArray(prod.tags) ? prod.tags.join(", ") : "",
+      isSpecialOffer: Boolean(prod.isSpecialOffer),
+      isActive: prod.isActive !== false,
+    });
+    setShowProductModal(true);
+  };
+
+  const saveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const payload = {
+        name: prodForm.name,
+        category: prodForm.category,
+        price: Number(prodForm.price),
+        weight: prodForm.weight,
+        prepTime: prodForm.prepTime,
+        seller: prodForm.seller,
+        stock: Number(prodForm.stock),
+        rating: prodForm.rating,
+        imageUrl: prodForm.imageUrl,
+        description: prodForm.description,
+        tags: prodForm.tagsText
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean),
+        isSpecialOffer: prodForm.isSpecialOffer,
+        isActive: prodForm.isActive,
+      };
+      if (editingProduct) {
+        await apiFetch(`/api/admin/products/${editingProduct.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        showToast("Mahsulot yangilandi!");
+      } else {
+        await apiFetch("/api/admin/products", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        showToast("Yangi mahsulot qo'shildi!");
+      }
+      setShowProductModal(false);
+      loadAllAdminData("products");
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  };
+
+  const deleteProduct = async (id: number) => {
+    try {
+      await apiFetch(`/api/admin/products/${id}`, { method: "DELETE" });
+      showToast("Mahsulot o'chirildi");
+      loadAllAdminData("products");
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  };
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter((o) => {
+      const matchesStatus = orderStatusFilter === "all" || o.status === orderStatusFilter;
+      const q = orderSearch.toLowerCase().trim();
+      const matchesQuery =
+        !q ||
+        String(o.orderNumber || "").toLowerCase().includes(q) ||
+        String(o.customerName || "").toLowerCase().includes(q) ||
+        String(o.phone || "").toLowerCase().includes(q) ||
+        String(o.deliveryAddress || "").toLowerCase().includes(q);
+      return matchesStatus && matchesQuery;
+    });
+  }, [orders, orderStatusFilter, orderSearch]);
+
+  const filteredProducts = useMemo(() => {
+    return products.filter((p) => {
+      const matchesCat =
+        productCategoryFilter === "Barchasi" || p.category === productCategoryFilter;
+      const q = productSearch.toLowerCase().trim();
+      const matchesQuery =
+        !q ||
+        String(p.name || "").toLowerCase().includes(q) ||
+        String(p.seller || "").toLowerCase().includes(q);
+      return matchesCat && matchesQuery;
+    });
+  }, [products, productCategoryFilter, productSearch]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.toLowerCase().trim();
+    return customers.filter(
+      (c) =>
+        !q ||
+        String(c.firstName || "").toLowerCase().includes(q) ||
+        String(c.telegramUsername || "").toLowerCase().includes(q) ||
+        String(c.phone || "").toLowerCase().includes(q) ||
+        String(c.address || "").toLowerCase().includes(q)
+    );
+  }, [customers, customerSearch]);
+
+  // Auth Gate Screen
+  if (!adminToken) {
+    return (
+      <div className="min-h-screen w-full bg-[#F8FAFC] text-slate-900 flex flex-col justify-between p-6">
+        <div className="max-w-7xl w-full mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <img
+              src="/assets/aistudio/sweetmarket_logo_trimmed.png"
+              alt="SweetMarket"
+              referrerPolicy="no-referrer"
+              className="h-9 w-auto object-contain"
+            />
+            <span className="text-sm font-semibold text-slate-500 border-l border-slate-200 pl-3">
+              Boshqaruv Konsoli
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition cursor-pointer inline-flex items-center gap-2 whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Do'konga qaytish</span>
+          </button>
+        </div>
+
+        <div className="max-w-md w-full mx-auto bg-white border border-slate-200 rounded-2xl p-8 shadow-sm my-auto">
+          <div className="flex items-center gap-3 mb-5">
+            <div className="w-11 h-11 rounded-xl bg-[#5B2E10] text-amber-200 flex items-center justify-center shrink-0">
+              <Shield className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">
+                {authStatus.needsSetup
+                  ? "Admin Parolini O'rnatish"
+                  : "Admin Panelga Kirish"}
+              </h1>
+              <p className="text-xs text-slate-500">
+                {authStatus.needsSetup
+                  ? "Birinchi ishga tushirish: xavfsiz administrator parolini yarating."
+                  : "Neon bazasi va do'kon boshqaruv tizimiga kirish."}
+              </p>
+            </div>
+          </div>
+
+          {authStatus.loading ? (
+            <div className="py-8 text-center text-xs text-slate-500">Tekshirilmoqda...</div>
+          ) : (
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  {authStatus.needsSetup ? "Yangi Admin Paroli (kamida 6 belgi)" : "Admin Paroli"}
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17] focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              {authStatus.needsSetup && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Parolni Tasdiqlang
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      required
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17] focus:bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {authError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-700">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isAuthenticating}
+                className="w-full py-2.5 px-4 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-sm font-semibold rounded-lg transition cursor-pointer disabled:opacity-60"
+              >
+                {isAuthenticating
+                  ? "Tekshirilmoqda..."
+                  : authStatus.needsSetup
+                  ? "Parolni Saqlash va Kirish"
+                  : "Tizimga Kirish"}
+              </button>
+            </form>
+          )}
+        </div>
+
+        <div className="text-center text-xs text-slate-400">
+          SweetMarket Do'kon Boshqaruv Tizimi · Neon PostgreSQL & Vercel Blob
+        </div>
+      </div>
+    );
+  }
+
+  // Chart calculations for Overview
+  const series = dashboard?.revenueSeries || [];
+  const maxRevenue = Math.max(1, ...series.map((d: any) => Number(d.revenue || 0)));
+
+  return (
+    <div className="h-screen w-full overflow-hidden bg-[#F8FAFC] text-slate-900 flex">
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed top-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium flex items-center gap-2 border border-slate-700">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* Hidden File Inputs for Blob Upload */}
+      <input
+        ref={productFileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            const url = await uploadBlobFile(f, "product");
+            if (url) setProdForm((p) => ({ ...p, imageUrl: url }));
+          }
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={bannerFileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            const url = await uploadBlobFile(f, "banner");
+            if (url) setBannerForm((b) => ({ ...b, imageUrl: url }));
+          }
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={mediaFileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            await uploadBlobFile(f, "general");
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 bg-slate-900/40 z-30 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {/* Left Workspace Sidebar (260px) */}
+      <aside
+        className={`fixed lg:static inset-y-0 left-0 z-40 w-[260px] shrink-0 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 ${
+          sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+        }`}
+      >
+        <div>
+          <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
+            <img
+              src="/assets/aistudio/sweetmarket_logo_trimmed.png"
+              alt="SweetMarket"
+              referrerPolicy="no-referrer"
+              className="h-8 w-auto object-contain"
+            />
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Yopish"
+              className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <nav className="p-3 space-y-1">
+            {[
+              { id: "overview", label: "Boshqaruv Markazi", icon: LayoutDashboard },
+              { id: "orders", label: "Buyurtmalar", icon: ShoppingBag },
+              { id: "products", label: "Mahsulotlar", icon: Package },
+              { id: "customers", label: "Mijozlar CRM", icon: Users },
+              { id: "ai_cakes", label: "AI Tortlar Studiyasi", icon: Sparkles },
+              { id: "marketing", label: "Marketing & Promolar", icon: Tag },
+              { id: "media", label: "Blob Media Kutubxona", icon: FolderOpen },
+              { id: "settings", label: "Bot va Sozlamalar", icon: Settings },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setSection(item.id as AdminSection);
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full px-3 py-2.5 rounded-lg text-[13px] font-medium flex items-center gap-3 transition cursor-pointer whitespace-nowrap ${
+                    active
+                      ? "bg-[#5B2E10] text-white"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="p-4 border-t border-slate-200 space-y-2">
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Mijozlar Do'koniga O'tish</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminToken(null)}
+            className="w-full px-3 py-2 rounded-lg text-rose-600 hover:bg-rose-50 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Admin Chiqish</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Workspace Area */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        {/* Top Bar Contract: Breadcrumb — Primary Actions */}
+        <header className="h-16 shrink-0 bg-white border-b border-slate-200 px-5 sm:px-8 flex items-center justify-between gap-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Menyu"
+              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-600"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-2 text-sm truncate">
+              <span className="text-slate-400 font-medium hidden sm:inline">SweetMarket Admin</span>
+              <span className="text-slate-300 hidden sm:inline">/</span>
+              <h1 className="font-bold text-slate-900 truncate">{SECTION_TITLES[section]}</h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => loadAllAdminData(section)}
+              className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              <span className="hidden sm:inline">Yangilash</span>
+            </button>
+            {section === "products" && (
+              <button
+                type="button"
+                onClick={openNewProductModal}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Yangi Mahsulot</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Scrollable Viewport */}
+        <main className="flex-1 overflow-y-auto p-5 sm:p-8 space-y-6">
+          {/* 1. OVERVIEW SECTION */}
+          {section === "overview" && (
+            <>
+              {/* Top KPI Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+                {[
+                  {
+                    label: "Jami Daromad",
+                    val: `${Number(dashboard?.kpis?.totalRevenue || 0).toLocaleString()} so'm`,
+                    sub: `${dashboard?.kpis?.completedOrdersCount || 0} ta yetkazilgan`,
+                  },
+                  {
+                    label: "Jami Buyurtmalar",
+                    val: String(dashboard?.kpis?.totalOrdersCount || 0),
+                    sub: `${dashboard?.kpis?.activeOrdersCount || 0} ta faol jarayonda`,
+                  },
+                  {
+                    label: "O'rtacha Chek",
+                    val: `${Number(dashboard?.kpis?.avgOrderValue || 0).toLocaleString()} so'm`,
+                    sub: "Har bir buyurtma uchun",
+                  },
+                  {
+                    label: "Mijozlar Bazasi",
+                    val: String(dashboard?.kpis?.totalCustomers || 0),
+                    sub: `${dashboard?.kpis?.telegramCustomers || 0} ta Telegram ulangan`,
+                  },
+                  {
+                    label: "AI Tortlar & Media",
+                    val: `${dashboard?.kpis?.aiCakesCount || 0} / ${dashboard?.kpis?.mediaCount || 0}`,
+                    sub: `${Math.round((dashboard?.kpis?.totalMediaBytes || 0) / 1024)} KB Blob`,
+                  },
+                ].map((kpi) => (
+                  <div
+                    key={kpi.label}
+                    className="bg-white border border-slate-200 rounded-xl p-4"
+                  >
+                    <p className="text-xs font-medium text-slate-500">{kpi.label}</p>
+                    <p className="text-xl font-bold text-slate-900 mt-1.5 tabular-nums">
+                      {kpi.val}
+                    </p>
+                    <p className="text-xs text-slate-400 mt-1 tabular-nums">{kpi.sub}</p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Revenue Trend & Status Pipeline */}
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                <div className="xl:col-span-2 bg-white border border-slate-200 rounded-xl p-5">
+                  <div className="flex items-center justify-between mb-4">
+                    <div>
+                      <h2 className="text-sm font-bold text-slate-900">
+                        So'nggi 14 Kunlik Savdo Dinamikasi
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Neon PostgreSQL buyurtmalari bo'yicha real daromad grafigi
+                      </p>
+                    </div>
+                    <BarChart3 className="w-4 h-4 text-slate-400" />
+                  </div>
+
+                  <div className="h-52 flex items-end gap-2 pt-4 border-t border-slate-100">
+                    {series.length === 0 ? (
+                      <div className="w-full h-full flex items-center justify-center text-xs text-slate-400">
+                        Ma'lumotlar yuklanmoqda...
+                      </div>
+                    ) : (
+                      series.map((pt: any) => {
+                        const pct = Math.max(4, Math.round((pt.revenue / maxRevenue) * 100));
+                        return (
+                          <div
+                            key={pt.date}
+                            className="flex-1 h-full flex flex-col items-center justify-end gap-1.5 group"
+                            title={`${pt.label}: ${Number(pt.revenue).toLocaleString()} so'm (${pt.orders} ta)`}
+                          >
+                            <span className="text-[10px] font-mono text-slate-500 opacity-0 group-hover:opacity-100 transition tabular-nums">
+                              {pt.orders}
+                            </span>
+                            <div
+                              style={{ height: `${pct}%` }}
+                              className="w-full max-w-[32px] bg-[#6F3A17] hover:bg-[#5B2E10] rounded-t-md transition-all"
+                            />
+                            <span className="text-[10px] text-slate-400 truncate max-w-full tabular-nums">
+                              {pt.label.split(" ")[0]}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Order Status Pipeline */}
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                  <h2 className="text-sm font-bold text-slate-900">Buyurtma Holatlari</h2>
+                  <div className="space-y-3">
+                    {Object.entries(ORDER_STATUS_META).map(([key, meta]) => {
+                      const count = Number(dashboard?.statusCounts?.[key] || 0);
+                      const total = Math.max(1, Number(dashboard?.kpis?.totalOrdersCount || 1));
+                      const pct = Math.round((count / total) * 100);
+                      return (
+                        <div key={key} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-slate-700">{meta.label}</span>
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              {count} ({pct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              style={{ width: `${pct}%` }}
+                              className="h-full bg-[#6F3A17] rounded-full"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Recent Orders & Audit Trail */}
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+                <div className="xl:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-slate-900">So'nggi Buyurtmalar</h2>
+                    <button
+                      type="button"
+                      onClick={() => setSection("orders")}
+                      className="text-xs font-semibold text-[#6F3A17] hover:underline cursor-pointer"
+                    >
+                      Barchasini ko'rish
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                        <tr>
+                          <th className="px-4 py-2.5">Raqam</th>
+                          <th className="px-4 py-2.5">Manzil</th>
+                          <th className="px-4 py-2.5">Holat</th>
+                          <th className="px-4 py-2.5 text-right">Summa</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {(dashboard?.recentOrders || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="px-4 py-8 text-center text-slate-400">
+                              Hozircha buyurtmalar yo'q
+                            </td>
+                          </tr>
+                        ) : (
+                          (dashboard?.recentOrders || []).map((ord: any) => {
+                            const st = ORDER_STATUS_META[ord.status] || ORDER_STATUS_META.pending;
+                            return (
+                              <tr
+                                key={ord.id}
+                                onClick={() => {
+                                  setSection("orders");
+                                }}
+                                className="hover:bg-slate-50 cursor-pointer"
+                              >
+                                <td className="px-4 py-2.5 font-mono font-semibold text-slate-900 tabular-nums">
+                                  {ord.orderNumber}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-600 max-w-[240px] truncate">
+                                  {ord.deliveryAddress}
+                                </td>
+                                <td className="px-4 py-2.5">
+                                  <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${st.colorClass}`}>
+                                    {st.label}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                                  {Number(ord.totalAmount).toLocaleString()} so'm
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Real Audit Log */}
+                <div className="bg-white border border-slate-200 rounded-xl p-5">
+                  <h2 className="text-sm font-bold text-slate-900 mb-3">Tizim Harakatlari Jurnali</h2>
+                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                    {(dashboard?.auditLogs || []).length === 0 ? (
+                      <p className="text-xs text-slate-400 py-4 text-center">Yozuvlar yo'q</p>
+                    ) : (
+                      (dashboard?.auditLogs || []).map((log: any) => (
+                        <div
+                          key={log.id}
+                          className="pb-2.5 border-b border-slate-100 last:border-b-0 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800">{log.action}</span>
+                            <span className="text-[11px] text-slate-400 tabular-nums">
+                              {new Date(log.createdAt).toLocaleTimeString("uz-UZ", {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </div>
+                          <p className="text-slate-500 mt-0.5 truncate">
+                            {log.actor} · {log.details || log.entityType}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 2. ORDERS CRM SECTION */}
+          {section === "orders" && (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    placeholder="Buyurtma raqami, mijoz, telefon..."
+                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17]"
+                  />
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+                  {[
+                    { id: "all", label: "Barchasi" },
+                    { id: "pending", label: "Kutilmoqda" },
+                    { id: "preparing", label: "Tayyorlanmoqda" },
+                    { id: "delivering", label: "Yetkazilmoqda" },
+                    { id: "completed", label: "Yetkazildi" },
+                    { id: "cancelled", label: "Bekor qilingan" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setOrderStatusFilter(tab.id)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap cursor-pointer ${
+                        orderStatusFilter === tab.id
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <tr>
+                        <th className="px-4 py-3">Buyurtma</th>
+                        <th className="px-4 py-3">Mijoz</th>
+                        <th className="px-4 py-3">Tarkibi</th>
+                        <th className="px-4 py-3">To'lov</th>
+                        <th className="px-4 py-3">Holat</th>
+                        <th className="px-4 py-3 text-right">Summa</th>
+                        <th className="px-4 py-3 text-right">Amal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredOrders.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                            Mos buyurtmalar topilmadi
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredOrders.map((ord) => {
+                          const st = ORDER_STATUS_META[ord.status] || ORDER_STATUS_META.pending;
+                          return (
+                            <tr key={ord.id} className="hover:bg-slate-50">
+                              <td className="px-4 py-3">
+                                <div className="font-mono font-bold text-slate-900 tabular-nums">
+                                  {ord.orderNumber}
+                                </div>
+                                <div className="text-[11px] text-slate-400 tabular-nums">
+                                  {new Date(ord.createdAt).toLocaleString("uz-UZ")}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-semibold text-slate-800">{ord.customerName}</div>
+                                <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                                  {ord.phone || ord.deliveryAddress}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 max-w-[240px]">
+                                <div className="truncate text-slate-700">
+                                  {Array.isArray(ord.itemsJson)
+                                    ? ord.itemsJson.map((i: any) => `${i.name} ×${i.quantity}`).join(", ")
+                                    : "-"}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className="text-slate-700 font-medium">{ord.paymentMethod}</span>
+                                <span className="text-slate-400"> · {ord.paymentStatus}</span>
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${st.colorClass}`}>
+                                  {st.label}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 tabular-nums">
+                                {Number(ord.totalAmount).toLocaleString()} so'm
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedOrder(ord);
+                                    setOrderEditStatus(ord.status);
+                                    setOrderEditPaymentStatus(ord.paymentStatus || "pending");
+                                    setOrderEditCourier(ord.courierName || "");
+                                    setOrderEditNote(ord.adminNote || "");
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                                >
+                                  Boshqarish
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3. PRODUCTS & CATEGORIES SECTION */}
+          {section === "products" && (
+            <div className="space-y-6">
+              {/* Categories Inline Manager */}
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-slate-700 mr-1">Kategoriyalar:</span>
+                  {categories.map((cat) => (
+                    <div
+                      key={cat.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-700"
+                    >
+                      <span>{cat.name}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiFetch(`/api/admin/categories/${cat.id}`, { method: "DELETE" });
+                          showToast("Kategoriya o'chirildi");
+                          loadAllAdminData("products");
+                        }}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        aria-label="O'chirish"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newCategoryName.trim()) return;
+                    await apiFetch("/api/admin/categories", {
+                      method: "POST",
+                      body: JSON.stringify({ name: newCategoryName.trim() }),
+                    });
+                    setNewCategoryName("");
+                    showToast("Kategoriya qo'shildi");
+                    loadAllAdminData("products");
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    placeholder="Yangi kategoriya..."
+                    className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-lg cursor-pointer"
+                  >
+                    Qo'shish
+                  </button>
+                </form>
+              </div>
+
+              {/* Filter Bar */}
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder="Mahsulot yoki sotuvchi qidirish..."
+                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+                  {["Barchasi", ...categories.map((c) => c.name)].map((catName) => (
+                    <button
+                      key={catName}
+                      type="button"
+                      onClick={() => setProductCategoryFilter(catName)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap cursor-pointer ${
+                        productCategoryFilter === catName
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {catName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Products Table */}
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <tr>
+                        <th className="px-4 py-3">Mahsulot</th>
+                        <th className="px-4 py-3">Kategoriya</th>
+                        <th className="px-4 py-3">Sotuvchi</th>
+                        <th className="px-4 py-3 text-right">Narx</th>
+                        <th className="px-4 py-3 text-right">Ombor / Sotuv</th>
+                        <th className="px-4 py-3">Holat</th>
+                        <th className="px-4 py-3 text-right">Amallar</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredProducts.map((p) => (
+                        <tr key={p.id} className="hover:bg-slate-50">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <img
+                                src={p.imageUrl}
+                                alt={p.name}
+                                referrerPolicy="no-referrer"
+                                className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 truncate max-w-[220px]">
+                                  {p.name}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  {p.weight} · {p.prepTime}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-slate-700">{p.category}</td>
+                          <td className="px-4 py-3 text-slate-600">{p.seller}</td>
+                          <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 tabular-nums">
+                            {Number(p.price).toLocaleString()} so'm
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-slate-700 tabular-nums">
+                            {p.stock} ta · {p.salesCount} sotildi
+                          </td>
+                          <td className="px-4 py-3">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiFetch(`/api/admin/products/${p.id}`, {
+                                  method: "PATCH",
+                                  body: JSON.stringify({ isActive: !p.isActive }),
+                                });
+                                loadAllAdminData("products");
+                              }}
+                              className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                p.isActive
+                                  ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                                  : "text-slate-500 bg-slate-100 border-slate-200"
+                              }`}
+                            >
+                              {p.isActive ? "Faol" : "Yashirin"}
+                            </button>
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openEditProductModal(p)}
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                              aria-label="Tahrirlash"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteProduct(p.id)}
+                              className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              aria-label="O'chirish"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. CUSTOMERS CRM SECTION */}
+          {section === "customers" && (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3">
+                <div className="relative flex-1 max-w-sm">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    placeholder="Ism, @username, telefon qidirish..."
+                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  Jami: {filteredCustomers.length} ta mijoz
+                </span>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <tr>
+                        <th className="px-4 py-3">Mijoz</th>
+                        <th className="px-4 py-3">Telegram / Telefon</th>
+                        <th className="px-4 py-3">Rol</th>
+                        <th className="px-4 py-3 text-right">Buyurtmalar</th>
+                        <th className="px-4 py-3 text-right">Jami Xarid</th>
+                        <th className="px-4 py-3 text-right">Bonuslar</th>
+                        <th className="px-4 py-3 text-right">Amal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredCustomers.map((c) => (
+                        <tr key={c.id} className="hover:bg-slate-50">
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-slate-900">
+                              {c.firstName} {c.lastName || ""}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate max-w-[220px]">
+                              {c.address}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="text-slate-700">
+                              {c.telegramUsername ? `@${c.telegramUsername}` : "Veb mijoz"}
+                            </div>
+                            <div className="text-[11px] text-slate-500 tabular-nums">
+                              {c.phone || "Telefon kiritilmagan"}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="text-slate-700 font-medium">{c.role}</span>
+                            {c.isBlocked && (
+                              <span className="ml-1.5 text-rose-600 font-semibold">· Bloklangan</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {c.ordersCount}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
+                            {Number(c.totalSpent || 0).toLocaleString()} so'm
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold text-amber-700 tabular-nums">
+                            {Number(c.bonusCoins || 0).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCustomer(c);
+                                setCustBonusInput(String(c.bonusCoins || 0));
+                                setCustRoleInput(c.role || "customer");
+                                setCustBlockedInput(Boolean(c.isBlocked));
+                                setCustNotesInput(c.notes || "");
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                            >
+                              Tahrirlash
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 5. AI CAKES STUDIO SECTION */}
+          {section === "ai_cakes" && (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              {aiCakes.length === 0 ? (
+                <div className="col-span-full bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-400">
+                  Hozircha AI tort dizaynlari yaratilmagan.
+                </div>
+              ) : (
+                aiCakes.map((cake) => (
+                  <div
+                    key={cake.id}
+                    className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+                  >
+                    <div className="h-52 bg-slate-100 relative overflow-hidden">
+                      {cake.imageUrl ? (
+                        <img
+                          src={cake.imageUrl}
+                          alt={cake.flavor}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-slate-400 text-xs">
+                          Rasm saqlanmagan
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-slate-900">
+                            {cake.flavor} · {cake.size}
+                          </h3>
+                          <span className="text-xs font-mono font-bold text-[#6F3A17] tabular-nums">
+                            {Number(cake.price).toLocaleString()} so'm
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Bezak: {cake.topping} · Model: {cake.aiModel}
+                        </p>
+                        {cake.prompt && (
+                          <p className="text-xs text-slate-600 mt-2 line-clamp-2">{cake.prompt}</p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                        <span className="text-[11px] text-slate-400">
+                          {cake.creatorName} · {cake.status}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await apiFetch(`/api/admin/ai-cakes/${cake.id}/publish`, {
+                                method: "POST",
+                                body: JSON.stringify({}),
+                              });
+                              showToast("AI tort asosiy katalogga chiqarildi!");
+                              loadAllAdminData("ai_cakes");
+                            } catch (err: any) {
+                              showToast(err.message);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#5B2E10] hover:bg-[#4D2409] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Katalogga chiqarish
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* 6. MARKETING (PROMOS & BANNERS) SECTION */}
+          {section === "marketing" && (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+              {/* Promo Codes Card */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <h2 className="text-sm font-bold text-slate-900">Promokodlar Boshqaruvi</h2>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await apiFetch("/api/admin/promos", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          code: promoForm.code,
+                          title: promoForm.title,
+                          discountType: promoForm.discountType,
+                          value: Number(promoForm.value),
+                          minOrderAmount: Number(promoForm.minOrderAmount),
+                          maxUses: Number(promoForm.maxUses),
+                        }),
+                      });
+                      setPromoForm({
+                        code: "",
+                        title: "",
+                        discountType: "bonus_coins",
+                        value: "25000",
+                        minOrderAmount: "0",
+                        maxUses: "200",
+                      });
+                      showToast("Promokod yaratildi!");
+                      loadAllAdminData("marketing");
+                    } catch (err: any) {
+                      showToast(err.message);
+                    }
+                  }}
+                  className="grid grid-cols-2 gap-2.5 pb-4 border-b border-slate-200"
+                >
+                  <input
+                    required
+                    value={promoForm.code}
+                    onChange={(e) => setPromoForm((p) => ({ ...p, code: e.target.value.toUpperCase() }))}
+                    placeholder="Kod (masalan: SWEET30)"
+                    className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                  />
+                  <input
+                    required
+                    value={promoForm.title}
+                    onChange={(e) => setPromoForm((p) => ({ ...p, title: e.target.value }))}
+                    placeholder="Tavsifi"
+                    className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                  <select
+                    value={promoForm.discountType}
+                    onChange={(e) => setPromoForm((p) => ({ ...p, discountType: e.target.value }))}
+                    className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                  >
+                    <option value="bonus_coins">Bonus tanga (so'm)</option>
+                    <option value="percent">Foiz chegirma (%)</option>
+                    <option value="fixed">Qat'iy chegirma (so'm)</option>
+                  </select>
+                  <input
+                    required
+                    type="number"
+                    value={promoForm.value}
+                    onChange={(e) => setPromoForm((p) => ({ ...p, value: e.target.value }))}
+                    placeholder="Qiymati"
+                    className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                  />
+                  <input
+                    type="number"
+                    value={promoForm.minOrderAmount}
+                    onChange={(e) => setPromoForm((p) => ({ ...p, minOrderAmount: e.target.value }))}
+                    placeholder="Min buyurtma"
+                    className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 bg-[#5B2E10] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                  >
+                    + Promokod Yaratish
+                  </button>
+                </form>
+
+                <div className="space-y-2.5">
+                  {promos.map((pr) => (
+                    <div
+                      key={pr.id}
+                      className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <div className="font-mono font-bold text-slate-900">
+                          {pr.code}{" "}
+                          <span className="font-sans font-normal text-slate-500">
+                            · {pr.title}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                          {pr.discountType === "percent"
+                            ? `${pr.value}% chegirma`
+                            : `${Number(pr.value).toLocaleString()} so'm`}{" "}
+                          · Ishlatildi: {pr.usedCount}/{pr.maxUses}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/api/admin/promos/${pr.id}`, {
+                              method: "PATCH",
+                              body: JSON.stringify({ isActive: !pr.isActive }),
+                            });
+                            loadAllAdminData("marketing");
+                          }}
+                          className={`px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                            pr.isActive
+                              ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                              : "text-slate-500 bg-white border-slate-200"
+                          }`}
+                        >
+                          {pr.isActive ? "Faol" : "O'chiq"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/api/admin/promos/${pr.id}`, { method: "DELETE" });
+                            loadAllAdminData("marketing");
+                          }}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                          aria-label="O'chirish"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Home Screen Banners Card */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <h2 className="text-sm font-bold text-slate-900">Bosh Sahifa Taklif Bannerlari</h2>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await apiFetch("/api/admin/banners", {
+                        method: "POST",
+                        body: JSON.stringify(bannerForm),
+                      });
+                      setBannerForm({
+                        title: "",
+                        subtitle: "",
+                        discountLabel: "20% Chegirma",
+                        ctaText: "Ko'rish",
+                        promoCode: "",
+                        imageUrl: "/src/assets/images/product_chocolates_1796101392911.jpg",
+                      });
+                      showToast("Banner qo'shildi!");
+                      loadAllAdminData("marketing");
+                    } catch (err: any) {
+                      showToast(err.message);
+                    }
+                  }}
+                  className="space-y-2.5 pb-4 border-b border-slate-200"
+                >
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      required
+                      value={bannerForm.title}
+                      onChange={(e) => setBannerForm((b) => ({ ...b, title: e.target.value }))}
+                      placeholder="Banner sarlavhasi"
+                      className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                    <input
+                      required
+                      value={bannerForm.discountLabel}
+                      onChange={(e) =>
+                        setBannerForm((b) => ({ ...b, discountLabel: e.target.value }))
+                      }
+                      placeholder="Aksiya belgisi (masalan: 25% Chegirma)"
+                      className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <input
+                    required
+                    value={bannerForm.subtitle}
+                    onChange={(e) => setBannerForm((b) => ({ ...b, subtitle: e.target.value }))}
+                    placeholder="Qisqa tavsif matni"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={bannerForm.imageUrl}
+                      onChange={(e) => setBannerForm((b) => ({ ...b, imageUrl: e.target.value }))}
+                      placeholder="Rasm URL"
+                      className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => bannerFileRef.current?.click()}
+                      className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>Blob</span>
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 bg-[#5B2E10] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      + Qo'shish
+                    </button>
+                  </div>
+                </form>
+
+                <div className="space-y-2.5">
+                  {banners.map((bn) => (
+                    <div
+                      key={bn.id}
+                      className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={bn.imageUrl}
+                          alt={bn.title}
+                          referrerPolicy="no-referrer"
+                          className="w-12 h-10 rounded object-cover border border-slate-200 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">{bn.title}</div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {bn.discountLabel} · {bn.subtitle}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiFetch(`/api/admin/banners/${bn.id}`, { method: "DELETE" });
+                          loadAllAdminData("marketing");
+                        }}
+                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer shrink-0"
+                        aria-label="O'chirish"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 7. VERCEL BLOB MEDIA SECTION */}
+          {section === "media" && (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  {["all", "product", "custom_cake", "avatar", "banner", "general"].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setMediaFilter(p)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition cursor-pointer ${
+                        mediaFilter === p
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {p === "all" ? "Barchasi" : p}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isUploadingBlob}
+                  onClick={() => mediaFileRef.current?.click()}
+                  className="px-4 py-2 bg-[#5B2E10] text-white text-xs font-semibold rounded-lg flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                  <span>{isUploadingBlob ? "Yuklanmoqda..." : "Blob ga Rasm Yuklash"}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+                {mediaFiles
+                  .filter((m) => mediaFilter === "all" || m.purpose === mediaFilter)
+                  .map((file) => (
+                    <div
+                      key={file.id}
+                      className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+                    >
+                      <img
+                        src={file.blobUrl}
+                        alt={file.fileName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-36 object-cover bg-slate-100"
+                      />
+                      <div className="p-3 text-xs space-y-2 flex-1 flex flex-col justify-between">
+                        <div>
+                          <div className="font-semibold text-slate-800 truncate">{file.fileName}</div>
+                          <div className="text-[11px] text-slate-400 tabular-nums">
+                            {file.purpose} · {Math.round((file.sizeBytes || 0) / 1024)} KB
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(file.blobUrl);
+                              showToast("URL nusxalandi");
+                            }}
+                            className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Nusxa</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/admin/media/${file.id}`, { method: "DELETE" });
+                              showToast("Blob fayli o'chirildi");
+                              loadAllAdminData("media");
+                            }}
+                            className="text-rose-600 hover:text-rose-700 cursor-pointer"
+                            aria-label="O'chirish"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          {/* 8. SETTINGS & TELEGRAM BOT SECTION */}
+          {section === "settings" && (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+              {/* Store Settings Form */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <h2 className="text-sm font-bold text-slate-900">Do'kon va Yetkazib Berish Sozlamalari</h2>
+                {settings && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      try {
+                        const res = await apiFetch("/api/admin/settings", {
+                          method: "PATCH",
+                          body: JSON.stringify(settings),
+                        });
+                        setSettings(res.settings);
+                        showToast("Sozlamalar saqlandi!");
+                      } catch (err: any) {
+                        showToast(err.message);
+                      }
+                    }}
+                    className="space-y-3 text-xs"
+                  >
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">Do'kon nomi</label>
+                        <input
+                          value={settings.storeName || ""}
+                          onChange={(e) => setSettings({ ...settings, storeName: e.target.value })}
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">Qo'llab-quvvatlash telefoni</label>
+                        <input
+                          value={settings.supportPhone || ""}
+                          onChange={(e) =>
+                            setSettings({ ...settings, supportPhone: e.target.value })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">Ish vaqti</label>
+                        <input
+                          value={settings.workingHours || ""}
+                          onChange={(e) =>
+                            setSettings({ ...settings, workingHours: e.target.value })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">AI Rasm Modeli</label>
+                        <select
+                          value={settings.aiImageModel || "black-forest-labs/FLUX.1-schnell"}
+                          onChange={(e) =>
+                            setSettings({ ...settings, aiImageModel: e.target.value })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                        >
+                          <option value="black-forest-labs/FLUX.1-schnell">
+                            FLUX.1 Schnell (Tezkor, Hugging Face / fal.ai)
+                          </option>
+                          <option value="black-forest-labs/FLUX.1-dev">
+                            FLUX.1 Dev (Fotorealistik Studio)
+                          </option>
+                          <option value="gpt-image-2.5-flare">
+                            OpenAI GPT Image 2.5
+                          </option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          Bepul yetkazish chegarasi
+                        </label>
+                        <input
+                          type="number"
+                          value={settings.freeDeliveryThreshold ?? 200000}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              freeDeliveryThreshold: Number(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          Yetkazish narxi
+                        </label>
+                        <input
+                          type="number"
+                          value={settings.deliveryFee ?? 15000}
+                          onChange={(e) =>
+                            setSettings({ ...settings, deliveryFee: Number(e.target.value) })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">Keshbek (%)</label>
+                        <input
+                          type="number"
+                          value={settings.cashbackPercent ?? 5}
+                          onChange={(e) =>
+                            setSettings({ ...settings, cashbackPercent: Number(e.target.value) })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 bg-[#5B2E10] text-white font-semibold rounded-lg cursor-pointer"
+                    >
+                      Sozlamalarni Saqlash
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              {/* Telegram Bot Webhook & Broadcast */}
+              <div className="space-y-6">
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-slate-900">Telegram Bot & Webhook</h2>
+                    <button
+                      type="button"
+                      disabled={isSettingUpWebhook}
+                      onClick={async () => {
+                        setIsSettingUpWebhook(true);
+                        try {
+                          const data = await apiFetch("/api/telegram/webhook/setup", {
+                            method: "POST",
+                            body: JSON.stringify({}),
+                          });
+                          showToast(`Webhook sozlandi: ${data.webhookUrl || "OK"}`);
+                          loadAllAdminData("settings");
+                        } catch (err: any) {
+                          showToast(err.message);
+                        } finally {
+                          setIsSettingUpWebhook(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg cursor-pointer"
+                    >
+                      {isSettingUpWebhook ? "Sozlanmoqda..." : "Webhookni Qayta Ulash"}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                    <div>
+                      <span className="text-slate-400">Bot username:</span>{" "}
+                      <span className="font-semibold text-slate-800">
+                        {dashboard?.services?.botUsername
+                          ? `@${dashboard.services.botUsername}`
+                          : "Kiritilmagan"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Rasm AI Provayder:</span>{" "}
+                      <span className="font-semibold text-slate-800">
+                        {dashboard?.services?.imageAiConfigured
+                          ? dashboard?.services?.imageProvider || "Ulangan"
+                          : "HF_TOKEN / FAL_KEY / OPENAI kerak"}
+                      </span>
+                    </div>
+                    <div className="col-span-2 truncate">
+                      <span className="text-slate-400">Webhook URL:</span>{" "}
+                      <span className="font-mono text-slate-700">
+                        {dashboard?.services?.webhookInfo?.url || "Sozlanmagan"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Telegram Broadcast */}
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    <Megaphone className="w-4 h-4 text-[#6F3A17]" />
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Telegram Mijozlarga Xabarnoma Yuborish
+                    </h2>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={telegramBroadcastText}
+                    onChange={(e) => setTelegramBroadcastText(e.target.value)}
+                    placeholder="Barcha Telegram orqali kirgan mijozlarga yangi aksiya yoki xabar yozing (HTML teglar qo'llab-quvvatlanadi)..."
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17]"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSendingBroadcast || !telegramBroadcastText.trim()}
+                    onClick={async () => {
+                      setIsSendingBroadcast(true);
+                      try {
+                        const res = await apiFetch("/api/admin/telegram/broadcast", {
+                          method: "POST",
+                          body: JSON.stringify({ message: telegramBroadcastText }),
+                        });
+                        showToast(
+                          `${res.sentCount} / ${res.totalTargeted} ta mijozga yuborildi!`
+                        );
+                        setTelegramBroadcastText("");
+                      } catch (err: any) {
+                        showToast(err.message);
+                      } finally {
+                        setIsSendingBroadcast(false);
+                      }
+                    }}
+                    className="px-4 py-2 bg-[#5B2E10] text-white font-semibold rounded-lg inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{isSendingBroadcast ? "Yuborilmoqda..." : "Telegramda Tarqatish"}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* ORDER INSPECTOR MODAL */}
+      {selectedOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 font-mono">
+                  {selectedOrder.orderNumber}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {selectedOrder.customerName} · {selectedOrder.phone || "Telefon yo'q"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOrder(null)}
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <p className="font-semibold text-slate-700">Buyurtma tarkibi:</p>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5">
+                {(selectedOrder.itemsJson || []).map((it: any, idx: number) => (
+                  <div key={idx} className="flex justify-between">
+                    <span>
+                      {it.name} × {it.quantity}
+                    </span>
+                    <span className="font-mono font-semibold tabular-nums">
+                      {(Number(it.unitPrice) * Number(it.quantity)).toLocaleString()} so'm
+                    </span>
+                  </div>
+                ))}
+                <div className="border-t border-slate-200 pt-1.5 flex justify-between font-bold text-slate-900">
+                  <span>Jami ({selectedOrder.paymentMethod})</span>
+                  <span className="font-mono tabular-nums">
+                    {Number(selectedOrder.totalAmount).toLocaleString()} so'm
+                  </span>
+                </div>
+              </div>
+              <p className="text-slate-600">
+                <span className="font-semibold">Manzil:</span> {selectedOrder.deliveryAddress}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Buyurtma holati</label>
+                <select
+                  value={orderEditStatus}
+                  onChange={(e) => setOrderEditStatus(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                >
+                  {Object.entries(ORDER_STATUS_META).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">To'lov holati</label>
+                <select
+                  value={orderEditPaymentStatus}
+                  onChange={(e) => setOrderEditPaymentStatus(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                >
+                  <option value="pending">Kutilmoqda</option>
+                  <option value="paid">To'langan</option>
+                  <option value="refunded">Qaytarilgan</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Kuryer ismi</label>
+                <input
+                  value={orderEditCourier}
+                  onChange={(e) => setOrderEditCourier(e.target.value)}
+                  placeholder="Masalan: Jasur (Matiz)"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Admin izohi</label>
+                <input
+                  value={orderEditNote}
+                  onChange={(e) => setOrderEditNote(e.target.value)}
+                  placeholder="Ichki izoh..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setSelectedOrder(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await apiFetch(`/api/admin/orders/${selectedOrder.id}`, {
+                      method: "PATCH",
+                      body: JSON.stringify({
+                        status: orderEditStatus,
+                        paymentStatus: orderEditPaymentStatus,
+                        courierName: orderEditCourier,
+                        adminNote: orderEditNote,
+                      }),
+                    });
+                    setSelectedOrder(null);
+                    showToast(
+                      res.telegramNotified
+                        ? "Saqlandi va mijozga Telegramda xabar yuborildi!"
+                        : "Buyurtma holati yangilandi!"
+                    );
+                    loadAllAdminData("orders");
+                  } catch (err: any) {
+                    showToast(err.message);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] rounded-lg cursor-pointer"
+              >
+                Saqlash & Mijozni Xabardor Qilish
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PRODUCT CREATE/EDIT MODAL */}
+      {showProductModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={saveProduct}
+            className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingProduct ? "Mahsulotni Tahrirlash" : "Yangi Mahsulot Qo'shish"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowProductModal(false)}
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nomi</label>
+                <input
+                  required
+                  value={prodForm.name}
+                  onChange={(e) => setProdForm((p) => ({ ...p, name: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Kategoriya</label>
+                <select
+                  value={prodForm.category}
+                  onChange={(e) => setProdForm((p) => ({ ...p, category: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                >
+                  {(categories.length
+                    ? categories.map((c) => c.name)
+                    : ["Tortlar", "Shokolad", "Milliy", "Sovg'alar"]
+                  ).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Narx (so'm)</label>
+                <input
+                  required
+                  type="number"
+                  value={prodForm.price}
+                  onChange={(e) => setProdForm((p) => ({ ...p, price: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Og'irligi</label>
+                <input
+                  value={prodForm.weight}
+                  onChange={(e) => setProdForm((p) => ({ ...p, weight: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ombor (dona)</label>
+                <input
+                  type="number"
+                  value={prodForm.stock}
+                  onChange={(e) => setProdForm((p) => ({ ...p, stock: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Sotuvchi / Do'kon</label>
+                <input
+                  value={prodForm.seller}
+                  onChange={(e) => setProdForm((p) => ({ ...p, seller: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tayyorlash vaqti</label>
+                <input
+                  value={prodForm.prepTime}
+                  onChange={(e) => setProdForm((p) => ({ ...p, prepTime: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Rasm URL (Vercel Blob)</label>
+              <div className="flex items-center gap-2">
+                <input
+                  value={prodForm.imageUrl}
+                  onChange={(e) => setProdForm((p) => ({ ...p, imageUrl: e.target.value }))}
+                  className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+                <button
+                  type="button"
+                  disabled={isUploadingBlob}
+                  onClick={() => productFileRef.current?.click()}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>{isUploadingBlob ? "..." : "Yuklash"}</span>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tavsif</label>
+              <textarea
+                rows={2}
+                value={prodForm.description}
+                onChange={(e) => setProdForm((p) => ({ ...p, description: e.target.value }))}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center gap-5 pt-1">
+              <label className="inline-flex items-center gap-2 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  checked={prodForm.isActive}
+                  onChange={(e) => setProdForm((p) => ({ ...p, isActive: e.target.checked }))}
+                />
+                <span>Katalogda faol</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  checked={prodForm.isSpecialOffer}
+                  onChange={(e) =>
+                    setProdForm((p) => ({ ...p, isSpecialOffer: e.target.checked }))
+                  }
+                />
+                <span>Maxsus taklif</span>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowProductModal(false)}
+                className="px-4 py-2 font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 font-semibold text-white bg-[#5B2E10] rounded-lg cursor-pointer"
+              >
+                Saqlash
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* CUSTOMER EDIT MODAL */}
+      {selectedCustomer && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {selectedCustomer.firstName} {selectedCustomer.lastName || ""}
+                </h3>
+                <p className="text-slate-500">
+                  {selectedCustomer.telegramUsername
+                    ? `@${selectedCustomer.telegramUsername}`
+                    : selectedCustomer.phone || "Veb mijoz"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCustomer(null)}
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Bonuslar (so'm)</label>
+                <input
+                  type="number"
+                  value={custBonusInput}
+                  onChange={(e) => setCustBonusInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Rol</label>
+                <select
+                  value={custRoleInput}
+                  onChange={(e) => setCustRoleInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                >
+                  <option value="customer">Mijoz</option>
+                  <option value="courier">Kuryer</option>
+                  <option value="manager">Menejer</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">CRM Izoh</label>
+              <textarea
+                rows={2}
+                value={custNotesInput}
+                onChange={(e) => setCustNotesInput(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-rose-600">
+              <input
+                type="checkbox"
+                checked={custBlockedInput}
+                onChange={(e) => setCustBlockedInput(e.target.checked)}
+              />
+              <span>Hisobni bloklash</span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setSelectedCustomer(null)}
+                className="px-4 py-2 font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Yopish
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/admin/customers/${selectedCustomer.id}`, {
+                      method: "PATCH",
+                      body: JSON.stringify({
+                        bonusCoins: Number(custBonusInput),
+                        role: custRoleInput,
+                        isBlocked: custBlockedInput,
+                        notes: custNotesInput,
+                      }),
+                    });
+                    setSelectedCustomer(null);
+                    showToast("Mijoz ma'lumotlari saqlandi!");
+                    loadAllAdminData("customers");
+                  } catch (err: any) {
+                    showToast(err.message);
+                  }
+                }}
+                className="px-4 py-2 font-semibold text-white bg-[#5B2E10] rounded-lg cursor-pointer"
+              >
+                Saqlash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

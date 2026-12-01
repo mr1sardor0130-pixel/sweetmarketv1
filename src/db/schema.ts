@@ -19,7 +19,22 @@ export const users = pgTable("users", {
   photoUrl: text("photo_url"),
   authCode: text("auth_code"),
   bonusCoins: integer("bonus_coins").notNull().default(45000),
-  role: text("role").notNull().default("customer"),
+  role: text("role").notNull().default("customer"), // customer | admin | manager | courier
+  birthDate: text("birth_date"),
+  favoriteFlavor: text("favorite_flavor"),
+  preferredPayment: text("preferred_payment").notNull().default("Payme"),
+  notifyOrders: boolean("notify_orders").notNull().default(true),
+  notifyPromos: boolean("notify_promos").notNull().default(true),
+  isBlocked: boolean("is_blocked").notNull().default(false),
+  notes: text("notes"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const adminCredentials = pgTable("admin_credentials", {
+  id: serial("id").primaryKey(),
+  label: text("label").notNull().default("Primary Admin"),
+  passwordHash: text("password_hash").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -38,6 +53,16 @@ export const telegramAuthSessions = pgTable("telegram_auth_sessions", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+export const categories = pgTable("categories", {
+  id: serial("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  description: text("description"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
 export const products = pgTable("products", {
   id: serial("id").primaryKey(),
   slug: text("slug").notNull().unique(),
@@ -48,6 +73,12 @@ export const products = pgTable("products", {
   imageUrl: text("image_url").notNull(),
   seller: text("seller").notNull(),
   description: text("description"),
+  weight: text("weight").notNull().default("1.0 kg"),
+  prepTime: text("prep_time").notNull().default("40 daqiqa"),
+  tags: jsonb("tags").$type<string[]>().notNull().default([]),
+  stock: integer("stock").notNull().default(25),
+  salesCount: integer("sales_count").notNull().default(0),
+  isActive: boolean("is_active").notNull().default(true),
   isSpecialOffer: boolean("is_special_offer").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
@@ -60,6 +91,7 @@ export const favorites = pgTable("favorites", {
   productId: integer("product_id")
     .references(() => products.id, { onDelete: "cascade" })
     .notNull(),
+  occasionTag: text("occasion_tag").notNull().default("Tantana"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -72,6 +104,7 @@ export const cartItems = pgTable("cart_items", {
     onDelete: "set null",
   }),
   customTitle: text("custom_title"),
+  imageUrl: text("image_url"),
   unitPrice: integer("unit_price").notNull(),
   quantity: integer("quantity").notNull().default(1),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -81,6 +114,7 @@ export interface OrderItemSnapshot {
   name: string;
   quantity: number;
   unitPrice: number;
+  image?: string;
 }
 
 export const orders = pgTable("orders", {
@@ -90,12 +124,23 @@ export const orders = pgTable("orders", {
     .references(() => users.id, { onDelete: "cascade" })
     .notNull(),
   itemsJson: jsonb("items_json").$type<OrderItemSnapshot[]>().notNull(),
+  subtotalAmount: integer("subtotal_amount").notNull().default(0),
+  deliveryFee: integer("delivery_fee").notNull().default(0),
+  bonusUsed: integer("bonus_used").notNull().default(0),
+  promoCode: text("promo_code"),
+  promoDiscount: integer("promo_discount").notNull().default(0),
   totalAmount: integer("total_amount").notNull(),
-  status: text("status").notNull().default("delivering"), // pending | preparing | delivering | completed
+  status: text("status").notNull().default("pending"), // pending | preparing | delivering | completed | cancelled
+  paymentMethod: text("payment_method").notNull().default("Payme"),
+  paymentStatus: text("payment_status").notNull().default("pending"), // pending | paid | refunded
   deliveryAddress: text("delivery_address").notNull(),
   phone: text("phone"),
+  courierName: text("courier_name"),
+  customerNote: text("customer_note"),
+  adminNote: text("admin_note"),
   telegramNotified: boolean("telegram_notified").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
 export const aiCakes = pgTable("ai_cakes", {
@@ -106,9 +151,65 @@ export const aiCakes = pgTable("ai_cakes", {
   flavor: text("flavor").notNull(),
   size: text("size").notNull(),
   topping: text("topping").notNull(),
+  prompt: text("prompt"),
+  occasion: text("occasion"),
+  aiModel: text("ai_model").notNull().default("black-forest-labs/FLUX.1-schnell"),
+  aiDescription: text("ai_description"),
   imageUrl: text("image_url"),
   price: integer("price").notNull().default(210000),
+  status: text("status").notNull().default("generated"), // generated | ordered | featured
   createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const promoCodes = pgTable("promo_codes", {
+  id: serial("id").primaryKey(),
+  code: text("code").notNull().unique(),
+  title: text("title").notNull(),
+  discountType: text("discount_type").notNull().default("bonus_coins"), // bonus_coins | percent | fixed
+  value: integer("value").notNull(),
+  minOrderAmount: integer("min_order_amount").notNull().default(0),
+  maxUses: integer("max_uses").notNull().default(100),
+  usedCount: integer("used_count").notNull().default(0),
+  isActive: boolean("is_active").notNull().default(true),
+  expiresAt: timestamp("expires_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const promoRedemptions = pgTable("promo_redemptions", {
+  id: serial("id").primaryKey(),
+  promoId: integer("promo_id")
+    .references(() => promoCodes.id, { onDelete: "cascade" })
+    .notNull(),
+  userId: integer("user_id")
+    .references(() => users.id, { onDelete: "cascade" })
+    .notNull(),
+  redeemedAt: timestamp("redeemed_at").defaultNow().notNull(),
+});
+
+export const banners = pgTable("banners", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull(),
+  subtitle: text("subtitle").notNull(),
+  discountLabel: text("discount_label").notNull(),
+  ctaText: text("cta_text").notNull().default("Katalogga o'tish"),
+  promoCode: text("promo_code"),
+  imageUrl: text("image_url").notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const storeSettings = pgTable("store_settings", {
+  id: serial("id").primaryKey(),
+  storeName: text("store_name").notNull().default("SweetMarket"),
+  tagline: text("tagline").notNull().default("Shirinliklar dunyosi"),
+  supportPhone: text("support_phone").notNull().default("+998 71 200 45 45"),
+  workingHours: text("working_hours").notNull().default("Har kuni 08:00 – 23:00"),
+  freeDeliveryThreshold: integer("free_delivery_threshold").notNull().default(200000),
+  deliveryFee: integer("delivery_fee").notNull().default(15000),
+  cashbackPercent: integer("cashback_percent").notNull().default(5),
+  aiImageModel: text("ai_image_model").notNull().default("black-forest-labs/FLUX.1-schnell"),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
 export const mediaFiles = pgTable("media_files", {
@@ -122,5 +223,15 @@ export const mediaFiles = pgTable("media_files", {
   blobUrl: text("blob_url").notNull(),
   blobPathname: text("blob_pathname").notNull(),
   purpose: text("purpose").notNull().default("general"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const auditLogs = pgTable("audit_logs", {
+  id: serial("id").primaryKey(),
+  actor: text("actor").notNull(),
+  action: text("action").notNull(),
+  entityType: text("entity_type").notNull(),
+  entityId: text("entity_id"),
+  details: text("details"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });

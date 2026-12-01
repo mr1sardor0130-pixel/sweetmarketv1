@@ -14,6 +14,32 @@ function getSessionSecret(): string {
   return cachedEphemeralSecret;
 }
 
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  try {
+    const [salt, expectedHex] = storedHash.split(":");
+    if (!salt || !expectedHex) return false;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, "hex");
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function timingSafeStringMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export interface SessionPayload {
   userId: number;
   telegramId?: string | null;
@@ -25,7 +51,10 @@ export interface AuthenticatedRequest extends Request {
   auth?: SessionPayload;
 }
 
-export function createSessionToken(payload: Omit<SessionPayload, "exp">, ttlSeconds = 60 * 60 * 24 * 7): string {
+export function createSessionToken(
+  payload: Omit<SessionPayload, "exp">,
+  ttlSeconds = 60 * 60 * 24 * 7
+): string {
   const fullPayload: SessionPayload = {
     ...payload,
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
@@ -91,6 +120,22 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   const payload = verifySessionToken(token);
   if (!payload) {
     return res.status(401).json({ error: "Sessiya muddati tugagan yoki yaroqsiz." });
+  }
+  req.auth = payload;
+  next();
+}
+
+export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const token = extractBearerToken(req);
+  if (!token) {
+    return res.status(401).json({ error: "Admin avtorizatsiyasi talab qilinadi." });
+  }
+  const payload = verifySessionToken(token);
+  if (!payload) {
+    return res.status(401).json({ error: "Admin sessiyasi yaroqsiz yoki muddati tugagan." });
+  }
+  if (payload.role !== "admin" && payload.role !== "manager") {
+    return res.status(403).json({ error: "Bu bo'lim faqat administratorlar uchun." });
   }
   req.auth = payload;
   next();

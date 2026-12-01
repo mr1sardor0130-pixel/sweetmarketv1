@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { put } from "@vercel/blob";
+import { del, put } from "@vercel/blob";
 
 const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -9,7 +9,14 @@ const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   "image/gif": "gif",
 };
 
-const ALLOWED_PURPOSES = new Set(["avatar", "product", "custom_cake", "receipt", "general"]);
+const ALLOWED_PURPOSES = new Set([
+  "avatar",
+  "product",
+  "custom_cake",
+  "banner",
+  "receipt",
+  "general",
+]);
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export function getBlobToken(): string {
@@ -47,7 +54,6 @@ export async function uploadImageToBlob(input: BlobUploadInput) {
     throw new Error("Faqat JPG, PNG, WEBP yoki GIF rasm yuklash mumkin.");
   }
 
-  // Strip optional data URL prefix safely
   const rawBase64 = input.dataBase64.includes(",")
     ? input.dataBase64.split(",")[1] || ""
     : input.dataBase64;
@@ -80,6 +86,18 @@ export async function uploadImageToBlob(input: BlobUploadInput) {
     contentType: normalizedType,
     sizeBytes: buffer.length,
     purpose: safePurpose,
-    safeOriginalName: `${safeId}.${ext}`,
+    safeOriginalName: input.originalName
+      ? `${input.originalName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 60)}`
+      : `${safeId}.${ext}`,
   };
+}
+
+export async function deleteBlobByUrl(url: string) {
+  const token = getBlobToken();
+  if (!token || !url) return;
+  try {
+    await del(url, { token });
+  } catch (err) {
+    console.warn("Blob delete warning:", err);
+  }
 }

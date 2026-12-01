@@ -88,6 +88,31 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         auth_code TEXT,
         bonus_coins INTEGER NOT NULL DEFAULT 45000,
         role TEXT NOT NULL DEFAULT 'customer',
+        birth_date TEXT,
+        favorite_flavor TEXT,
+        preferred_payment TEXT NOT NULL DEFAULT 'Payme',
+        notify_orders BOOLEAN NOT NULL DEFAULT TRUE,
+        notify_promos BOOLEAN NOT NULL DEFAULT TRUE,
+        is_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+        notes TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date TEXT`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS favorite_flavor TEXT`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS preferred_payment TEXT NOT NULL DEFAULT 'Payme'`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_orders BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_promos BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS notes TEXT`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS admin_credentials (
+        id SERIAL PRIMARY KEY,
+        label TEXT NOT NULL DEFAULT 'Primary Admin',
+        password_hash TEXT NOT NULL,
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
@@ -110,6 +135,18 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     `;
 
     await sql`
+      CREATE TABLE IF NOT EXISTS categories (
+        id SERIAL PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
       CREATE TABLE IF NOT EXISTS products (
         id SERIAL PRIMARY KEY,
         slug TEXT NOT NULL UNIQUE,
@@ -120,20 +157,35 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         image_url TEXT NOT NULL,
         seller TEXT NOT NULL,
         description TEXT,
+        weight TEXT NOT NULL DEFAULT '1.0 kg',
+        prep_time TEXT NOT NULL DEFAULT '40 daqiqa',
+        tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+        stock INTEGER NOT NULL DEFAULT 25,
+        sales_count INTEGER NOT NULL DEFAULT 0,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
         is_special_offer BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS weight TEXT NOT NULL DEFAULT '1.0 kg'`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS prep_time TEXT NOT NULL DEFAULT '40 daqiqa'`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS stock INTEGER NOT NULL DEFAULT 25`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS sales_count INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS favorites (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        occasion_tag TEXT NOT NULL DEFAULT 'Tantana',
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         UNIQUE(user_id, product_id)
       )
     `;
+    await sql`ALTER TABLE favorites ADD COLUMN IF NOT EXISTS occasion_tag TEXT NOT NULL DEFAULT 'Tantana'`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS cart_items (
@@ -141,11 +193,13 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
         custom_title TEXT,
+        image_url TEXT,
         unit_price INTEGER NOT NULL,
         quantity INTEGER NOT NULL DEFAULT 1,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE cart_items ADD COLUMN IF NOT EXISTS image_url TEXT`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS orders (
@@ -153,14 +207,36 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         order_number TEXT NOT NULL UNIQUE,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         items_json JSONB NOT NULL,
+        subtotal_amount INTEGER NOT NULL DEFAULT 0,
+        delivery_fee INTEGER NOT NULL DEFAULT 0,
+        bonus_used INTEGER NOT NULL DEFAULT 0,
+        promo_code TEXT,
+        promo_discount INTEGER NOT NULL DEFAULT 0,
         total_amount INTEGER NOT NULL,
-        status TEXT NOT NULL DEFAULT 'delivering',
+        status TEXT NOT NULL DEFAULT 'pending',
+        payment_method TEXT NOT NULL DEFAULT 'Payme',
+        payment_status TEXT NOT NULL DEFAULT 'pending',
         delivery_address TEXT NOT NULL,
         phone TEXT,
+        courier_name TEXT,
+        customer_note TEXT,
+        admin_note TEXT,
         telegram_notified BOOLEAN NOT NULL DEFAULT FALSE,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS subtotal_amount INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_fee INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS bonus_used INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_code TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_discount INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'Payme'`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'pending'`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS courier_name TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_note TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_note TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS ai_cakes (
@@ -169,9 +245,75 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         flavor TEXT NOT NULL,
         size TEXT NOT NULL,
         topping TEXT NOT NULL,
+        prompt TEXT,
+        occasion TEXT,
+        ai_model TEXT NOT NULL DEFAULT 'black-forest-labs/FLUX.1-schnell',
+        ai_description TEXT,
         image_url TEXT,
         price INTEGER NOT NULL DEFAULT 210000,
+        status TEXT NOT NULL DEFAULT 'generated',
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS prompt TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS occasion TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS ai_model TEXT NOT NULL DEFAULT 'black-forest-labs/FLUX.1-schnell'`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS ai_description TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'generated'`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS promo_codes (
+        id SERIAL PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        discount_type TEXT NOT NULL DEFAULT 'bonus_coins',
+        value INTEGER NOT NULL,
+        min_order_amount INTEGER NOT NULL DEFAULT 0,
+        max_uses INTEGER NOT NULL DEFAULT 100,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        expires_at TIMESTAMP,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS promo_redemptions (
+        id SERIAL PRIMARY KEY,
+        promo_id INTEGER NOT NULL REFERENCES promo_codes(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        redeemed_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        UNIQUE(promo_id, user_id)
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS banners (
+        id SERIAL PRIMARY KEY,
+        title TEXT NOT NULL,
+        subtitle TEXT NOT NULL,
+        discount_label TEXT NOT NULL,
+        cta_text TEXT NOT NULL DEFAULT 'Katalogga o''tish',
+        promo_code TEXT,
+        image_url TEXT NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS store_settings (
+        id SERIAL PRIMARY KEY,
+        store_name TEXT NOT NULL DEFAULT 'SweetMarket',
+        tagline TEXT NOT NULL DEFAULT 'Shirinliklar dunyosi',
+        support_phone TEXT NOT NULL DEFAULT '+998 71 200 45 45',
+        working_hours TEXT NOT NULL DEFAULT 'Har kuni 08:00 – 23:00',
+        free_delivery_threshold INTEGER NOT NULL DEFAULT 200000,
+        delivery_fee INTEGER NOT NULL DEFAULT 15000,
+        cashback_percent INTEGER NOT NULL DEFAULT 5,
+        ai_image_model TEXT NOT NULL DEFAULT 'black-forest-labs/FLUX.1-schnell',
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
 
@@ -189,18 +331,87 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       )
     `;
 
+    await sql`
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id SERIAL PRIMARY KEY,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT,
+        details TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    // Seed categories if empty
+    const catCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM categories`;
+    if (Number((catCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
+      await sql`
+        INSERT INTO categories (slug, name, description, sort_order)
+        VALUES
+          ('tortlar', 'Tortlar', 'Bayram va tug''ilgan kun tortlari', 1),
+          ('shokolad', 'Shokolad', 'Belgiya va qo''l mehnati shokoladlari', 2),
+          ('milliy', 'Milliy', 'An''anaviy o''zbek paxlava va pishiriqlari', 3),
+          ('sovgalar', 'Sovg''alar', 'Premium sovg''a savatlari va boks to''plamlar', 4)
+        ON CONFLICT (slug) DO NOTHING
+      `;
+    }
+
+    // Seed initial real products if empty
     const existing = await sql`SELECT COUNT(*)::int AS cnt FROM products`;
     const count = Number((existing as Array<{ cnt: number }>)[0]?.cnt ?? 0);
 
     if (count === 0) {
       await sql`
-        INSERT INTO products (slug, name, category, price, rating, image_url, seller, description, is_special_offer)
+        INSERT INTO products (slug, name, category, price, rating, image_url, seller, description, weight, prep_time, tags, stock, is_special_offer)
         VALUES
-          ('qirollik-tugilgan-kun-torti', 'Qirollik Tug''ilgan Kun Torti', 'Tortlar', 185000, '4.9', '/src/assets/images/product_cake_birthday_1796101392891.jpg', 'Zira Pastry', 'Maxsus bayramona bezakli shokoladli tort', FALSE),
-          ('eksklyuziv-shokolad-toplami', 'Eksklyuziv Shokolad To''plami', 'Shokolad', 145000, '4.8', '/src/assets/images/product_chocolates_1796101392911.jpg', 'Belgian Choco', 'Tabiiy Belgiya shokoladidan tayyorlangan to''plam', TRUE),
-          ('milliy-paxlava-va-pishiriqlar', 'Milliy Paxlava va Pishiriqlar', 'Milliy', 95000, '5.0', '/src/assets/images/product_traditional_baklava_1796101393499.jpg', 'Samarqand Qandolat', 'Asalli va yong''oqli an''anaviy milliy paxlava', FALSE),
-          ('bayramona-sovga-savati', 'Bayramona Sovg''a Savati', 'Sovg''alar', 350000, '4.9', '/src/assets/images/product_gift_basket_1796101393052.jpg', 'SweetMarket Lab', 'Yaqinlar uchun hashamatli shirinliklar savati', FALSE)
+          ('qirollik-tugilgan-kun-torti', 'Qirollik Tug''ilgan Kun Torti', 'Tortlar', 185000, '4.9', '/src/assets/images/product_cake_birthday_1796101392891.jpg', 'Zira Pastry', 'Mayin shokoladli biskvit, tabiiy qaymoqli krem va yangi rezavorlar uyg''unligi.', '1.5 kg', '45 daqiqa', '["Halol","Yangi pishirilgan","Tantana uchun"]'::jsonb, 18, FALSE),
+          ('eksklyuziv-shokolad-toplami', 'Eksklyuziv Shokolad To''plami', 'Shokolad', 145000, '4.8', '/src/assets/images/product_chocolates_1796101392911.jpg', 'Belgian Choco', 'Belgiya qora va sutli shokoladidan tayyorlangan qo''l mehnati praline to''plami.', '420 gr', '25 daqiqa', '["Belgiya kakaosi","Sovg''abop","Premium"]'::jsonb, 32, TRUE),
+          ('milliy-paxlava-va-pishiriqlar', 'Milliy Paxlava va Pishiriqlar', 'Milliy', 95000, '5.0', '/src/assets/images/product_traditional_baklava_1796101393499.jpg', 'Samarqand Qandolat', 'Tabiiy tog'' asali, xandon pista va yong''oq bilan qat-qat pishirilgan klassik paxlava.', '800 gr', '30 daqiqa', '["Tabiiy asal","Xandon pista","Milliy ta''m"]'::jsonb, 40, FALSE),
+          ('bayramona-sovga-savati', 'Bayramona Sovg''a Savati', 'Sovg''alar', 350000, '4.9', '/src/assets/images/product_gift_basket_1796101393052.jpg', 'SweetMarket Lab', 'Shokolad, makaronlar, asal va maxsus tabrik otkritkasi bilan bezatilgan VIP savat.', '2.2 kg', '50 daqiqa', '["VIP qadoq","Bepul yetkazish","Top tanlov"]'::jsonb, 12, FALSE)
         ON CONFLICT (slug) DO NOTHING
+      `;
+    } else {
+      // Backfill rich metadata if starter rows were created before the migration
+      await sql`
+        UPDATE products SET
+          weight = COALESCE(NULLIF(weight, ''), '1.5 kg'),
+          prep_time = COALESCE(NULLIF(prep_time, ''), '45 daqiqa'),
+          tags = CASE WHEN jsonb_array_length(tags) = 0 THEN '["Halol","Yangi pishirilgan"]'::jsonb ELSE tags END
+        WHERE jsonb_array_length(tags) = 0
+      `;
+    }
+
+    // Seed default promo codes if empty
+    const promoCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM promo_codes`;
+    if (Number((promoCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
+      await sql`
+        INSERT INTO promo_codes (code, title, discount_type, value, min_order_amount, max_uses, is_active)
+        VALUES
+          ('SWEET20', '20,000 so''m bonus tangalar', 'bonus_coins', 20000, 0, 500, TRUE),
+          ('VIP50', '50,000 so''m bayram bonusi', 'bonus_coins', 50000, 150000, 200, TRUE),
+          ('BAHOR15', '15% buyurtma chegirmasi', 'percent', 15, 100000, 300, TRUE)
+        ON CONFLICT (code) DO NOTHING
+      `;
+    }
+
+    // Seed default home banners if empty
+    const bannerCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM banners`;
+    if (Number((bannerCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
+      await sql`
+        INSERT INTO banners (title, subtitle, discount_label, cta_text, promo_code, image_url, sort_order)
+        VALUES
+          ('Belgiya Shokoladi va Premium To''plamlar', 'Birinchi buyurtma uchun bepul shirinlik qutisi va maxsus chegirma!', '25% Chegirma', 'To''plamlarni ko''rish', 'SWEET20', '/src/assets/images/product_chocolates_1796101392911.jpg', 1),
+          ('AI Tort Dizayn Studiyasi', 'O''z orzuyingizdagi tortni sun''iy intellekt yordamida yarating', 'Yangi Xizmat', 'AI Dizayner', NULL, '/src/assets/images/product_cake_birthday_1796101392891.jpg', 2)
+      `;
+    }
+
+    // Seed default store settings singleton row
+    const settingsRes = await sql`SELECT COUNT(*)::int AS cnt FROM store_settings`;
+    if (Number((settingsRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
+      await sql`
+        INSERT INTO store_settings (store_name, tagline, support_phone, working_hours, free_delivery_threshold, delivery_fee, cashback_percent, ai_image_model)
+        VALUES ('SweetMarket', 'Shirinliklar dunyosi', '+998 71 200 45 45', 'Har kuni 08:00 – 23:00', 200000, 15000, 5, 'black-forest-labs/FLUX.1-schnell')
       `;
     }
 

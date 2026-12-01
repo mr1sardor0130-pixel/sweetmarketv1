@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   ArrowUpDown,
@@ -21,6 +22,7 @@ import {
   Home,
   ImagePlus,
   Layers,
+  Loader2,
   LogOut,
   MapPin,
   Minus,
@@ -32,6 +34,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Shield,
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
@@ -43,8 +46,10 @@ import {
   Truck,
   User,
   Wallet,
+  Wand2,
   X,
 } from "lucide-react";
+import AdminPanel from "./components/AdminPanel";
 import { useAdaptiveViewport } from "./utils/useAdaptiveViewport";
 
 declare global {
@@ -80,62 +85,58 @@ interface Product {
   prepTime?: string;
   description?: string;
   tags?: string[];
+  stock?: number;
+  isSpecialOffer?: boolean;
 }
 
-const PRODUCTS: Product[] = [
-  {
-    id: "1",
-    name: "Qirollik Tug'ilgan Kun Torti",
-    category: "Tortlar",
-    price: 185000,
-    rating: 4.9,
-    image: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
-    seller: "Zira Pastry",
-    weight: "1.5 kg",
-    prepTime: "45 daqiqa",
-    description: "Mayin shokoladli biskvit, tabiiy qaymoqli krem va yangi rezavorlar uyg'unligi.",
-    tags: ["Halol", "Yangi pishirilgan", "Tantana uchun"],
-  },
-  {
-    id: "2",
-    name: "Eksklyuziv Shokolad To'plami",
-    category: "Shokolad",
-    price: 145000,
-    rating: 4.8,
-    image: "/src/assets/images/product_chocolates_1796101392911.jpg",
-    seller: "Belgian Choco",
-    weight: "420 gr",
-    prepTime: "25 daqiqa",
-    description: "Belgiya qora va sutli shokoladidan tayyorlangan qo'l mehnati praline to'plami.",
-    tags: ["Belgiya kakaosi", "Sovg'abop", "Premium"],
-  },
-  {
-    id: "3",
-    name: "Milliy Paxlava va Pishiriqlar",
-    category: "Milliy",
-    price: 95000,
-    rating: 5.0,
-    image: "/src/assets/images/product_traditional_baklava_1796101393499.jpg",
-    seller: "Samarqand Qandolat",
-    weight: "800 gr",
-    prepTime: "30 daqiqa",
-    description: "Tabiiy tog' asali, xandon pista va yong'oq bilan qat-qat pishirilgan klassik paxlava.",
-    tags: ["Tabiiy asal", "Xandon pista", "Milliy ta'm"],
-  },
-  {
-    id: "4",
-    name: "Bayramona Sovg'a Savati",
-    category: "Sovg'alar",
-    price: 350000,
-    rating: 4.9,
-    image: "/src/assets/images/product_gift_basket_1796101393052.jpg",
-    seller: "SweetMarket Lab",
-    weight: "2.2 kg",
-    prepTime: "50 daqiqa",
-    description: "Shokolad, makaronlar, asal va maxsus tabrik otkritkasi bilan bezatilgan VIP savat.",
-    tags: ["VIP qadoq", "Bepul yetkazish", "Top tanlov"],
-  },
-];
+interface CategoryItem {
+  id: number;
+  slug: string;
+  name: string;
+  description?: string | null;
+}
+
+interface BannerItem {
+  id: number;
+  title: string;
+  subtitle?: string | null;
+  discountLabel?: string | null;
+  ctaText?: string | null;
+  promoCode?: string | null;
+  imageUrl?: string | null;
+}
+
+interface StoreSettingsData {
+  storeName: string;
+  tagline: string;
+  supportPhone: string;
+  workingHours: string;
+  freeDeliveryThreshold: number;
+  deliveryFee: number;
+  cashbackPercent: number;
+  aiImageModel: string;
+}
+
+interface AiCakeRecord {
+  id?: number;
+  flavor: string;
+  size: string;
+  topping: string;
+  occasion?: string;
+  aiModel?: string;
+  aiDescription?: string;
+  imageUrl?: string | null;
+  price: number;
+  createdAt?: string;
+}
+
+interface ActiveCheckoutPromo {
+  code: string;
+  title: string;
+  discountType: "percent" | "fixed";
+  value: number;
+  minOrderAmount: number;
+}
 
 interface CartEntry {
   id: string;
@@ -152,6 +153,7 @@ interface OrderEntry {
   summary: string;
   totalAmount: number;
   status: string;
+  rawStatus: string;
   dateLabel: string;
   image: string;
   deliveryAddress: string;
@@ -166,77 +168,76 @@ interface TelegramAuthSessionUI {
   botUsername: string | null;
 }
 
+const DEFAULT_FOOD_IMAGE = "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+
+const CATEGORY_DEFAULT_IMAGES: Record<string, string> = {
+  Tortlar: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+  Shokolad: "/src/assets/images/product_chocolates_1796101392911.jpg",
+  Milliy: "/src/assets/images/product_traditional_baklava_1796101393499.jpg",
+  "Sovg'alar": "/src/assets/images/product_gift_basket_1796101393052.jpg",
+};
+
+const CAKE_SIZE_PRICES: Record<string, number> = {
+  "1 kg": 160000,
+  "1.5 kg": 210000,
+  "2.5 kg": 320000,
+  "3 Qavatli VIP": 550000,
+};
+
+function mapOrderStatusLabel(rawStatus: string): string {
+  switch (rawStatus) {
+    case "pending":
+      return "Kutilmoqda";
+    case "preparing":
+      return "Tayyorlanmoqda";
+    case "delivering":
+      return "Yetkazilmoqda";
+    case "completed":
+    case "delivered":
+      return "Yetkazildi";
+    case "cancelled":
+      return "Bekor qilingan";
+    default:
+      return rawStatus || "Kutilmoqda";
+  }
+}
+
+function isAdminLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.location.pathname.startsWith("/admin") ||
+    new URLSearchParams(window.location.search).get("admin") === "1"
+  );
+}
+
 export default function App() {
   const { isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
-  const [activeTab, setActiveTab] = useState<string>("home"); // home | search | ai_cake | cart | orders | profile
-  const [productsList, setProductsList] = useState<Product[]>(PRODUCTS);
-  const [cartItemsList, setCartItemsList] = useState<CartEntry[]>([
-    {
-      id: "init-1",
-      productId: 1,
-      name: "Qirollik Tug'ilgan Kun Torti",
-      image: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
-      unitPrice: 185000,
-      quantity: 1,
-    },
-  ]);
-  const [ordersList, setOrdersList] = useState<OrderEntry[]>([
-    {
-      id: "init-ord-1",
-      orderNumber: "#SW-92814",
-      summary: "Qirollik Tug'ilgan Kun Torti (1 dona)",
-      totalAmount: 185000,
-      status: "Yetkazilmoqda",
-      dateLabel: "Bugun, 14:30",
-      image: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
-      deliveryAddress: "Toshkent sh., Amir Temur ko'chasi 15-uy",
-      paymentMethod: "Payme",
-      items: [
-        {
-          name: "Qirollik Tug'ilgan Kun Torti",
-          quantity: 1,
-          unitPrice: 185000,
-          image: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
-        },
-      ],
-    },
-    {
-      id: "init-ord-2",
-      orderNumber: "#SW-91402",
-      summary: "Eksklyuziv Shokolad To'plami (1 dona), Milliy Paxlava (1 dona)",
-      totalAmount: 240000,
-      status: "Yetkazildi",
-      dateLabel: "Kecha, 18:15",
-      image: "/src/assets/images/product_chocolates_1796101392911.jpg",
-      deliveryAddress: "Toshkent sh., Amir Temur ko'chasi 15-uy",
-      paymentMethod: "Uzcard / Humo",
-      items: [
-        {
-          name: "Eksklyuziv Shokolad To'plami",
-          quantity: 1,
-          unitPrice: 145000,
-          image: "/src/assets/images/product_chocolates_1796101392911.jpg",
-        },
-        {
-          name: "Milliy Paxlava va Pishiriqlar",
-          quantity: 1,
-          unitPrice: 95000,
-          image: "/src/assets/images/product_traditional_baklava_1796101393499.jpg",
-        },
-      ],
-    },
-  ]);
-  const [favorites, setFavorites] = useState<{ [key: string]: boolean }>({
-    "1": true,
-    "4": true,
+  const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
+  const [activeTab, setActiveTab] = useState<string>("home");
+  const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
+  const [dbConnected, setDbConnected] = useState<boolean>(true);
+
+  const [productsList, setProductsList] = useState<Product[]>([]);
+  const [categoriesList, setCategoriesList] = useState<CategoryItem[]>([]);
+  const [bannersList, setBannersList] = useState<BannerItem[]>([]);
+  const [storeSettings, setStoreSettings] = useState<StoreSettingsData>({
+    storeName: "SweetMarket",
+    tagline: "Shirinliklar dunyosi",
+    supportPhone: "+998 71 200 00 00",
+    workingHours: "Har kuni 09:00 – 23:00",
+    freeDeliveryThreshold: 200000,
+    deliveryFee: 15000,
+    cashbackPercent: 5,
+    aiImageModel: "black-forest-labs/FLUX.1-schnell",
   });
+
+  const [cartItemsList, setCartItemsList] = useState<CartEntry[]>([]);
+  const [ordersList, setOrdersList] = useState<OrderEntry[]>([]);
+  const [favorites, setFavorites] = useState<{ [key: string]: boolean }>({});
   const [favCategory, setFavCategory] = useState<string>("Barchasi");
   const [favSort, setFavSort] = useState<"default" | "price_asc" | "price_desc" | "rating">("default");
-  const [favOccasionTags, setFavOccasionTags] = useState<{ [key: string]: string }>({
-    "1": "Tug'ilgan kun",
-    "4": "VIP sovg'a",
-  });
-  const [expandedFavId, setExpandedFavId] = useState<string | null>("1");
+  const [favOccasionTags, setFavOccasionTags] = useState<{ [key: string]: string }>({});
+  const [expandedFavId, setExpandedFavId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedCategory, setSelectedCategory] = useState<string>("Barchasi");
   const [orderFilter, setOrderFilter] = useState<"all" | "active" | "done">("all");
@@ -246,8 +247,11 @@ export default function App() {
   const [showEditProfileModal, setShowEditProfileModal] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Auth & Profile state (session token stored only in React memory)
+  // Auth & Profile state (session token stored strictly in React memory)
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const authTokenRef = useRef<string | null>(null);
+  const guestSessionPromiseRef = useRef<Promise<string | null> | null>(null);
+
   const [isTelegramVerified, setIsTelegramVerified] = useState<boolean>(false);
   const [telegramUsername, setTelegramUsername] = useState<string | null>(null);
   const [botUsername, setBotUsername] = useState<string | null>(null);
@@ -255,84 +259,206 @@ export default function App() {
   const [telegramAuthPhoneInput, setTelegramAuthPhoneInput] = useState<string>("");
   const [isCreatingAuthCode, setIsCreatingAuthCode] = useState<boolean>(false);
 
-  const [userName, setUserName] = useState<string>("Sardorbek");
-  const [userPhone, setUserPhone] = useState<string>("+998 90 123 45 67");
+  const [userName, setUserName] = useState<string>("Mehmon");
+  const [userPhone, setUserPhone] = useState<string>("Kiritilmagan");
   const [userAddress, setUserAddress] = useState<string>("Toshkent sh., Amir Temur ko'chasi 15-uy");
-  const [userBirthDate, setUserBirthDate] = useState<string>("14-May");
-  const [favoriteFlavor, setFavoriteFlavor] = useState<string>("Belgiya shokoladi & Qulupnay");
+  const [userBirthDate, setUserBirthDate] = useState<string>("");
+  const [favoriteFlavor, setFavoriteFlavor] = useState<string>("Belgiya shokoladi");
   const [paymentMethod, setPaymentMethod] = useState<string>("Payme");
   const [notifyOrders, setNotifyOrders] = useState<boolean>(true);
   const [notifyPromos, setNotifyPromos] = useState<boolean>(true);
   const [useBonusInCart, setUseBonusInCart] = useState<boolean>(false);
-  const [userAvatar, setUserAvatar] = useState<string>("/src/assets/images/product_cake_birthday_1796101392891.jpg");
-  const [bonusCoins, setBonusCoins] = useState<number>(45000);
+  const [customerNote, setCustomerNote] = useState<string>("");
+  const [isPlacingOrder, setIsPlacingOrder] = useState<boolean>(false);
+  const [userAvatar, setUserAvatar] = useState<string>(DEFAULT_FOOD_IMAGE);
+  const [bonusCoins, setBonusCoins] = useState<number>(0);
   const [promoCodeInput, setPromoCodeInput] = useState<string>("");
+  const [isRedeemingPromo, setIsRedeemingPromo] = useState<boolean>(false);
+  const [activeCheckoutPromo, setActiveCheckoutPromo] = useState<ActiveCheckoutPromo | null>(null);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState<boolean>(false);
 
-  const [editNameInput, setEditNameInput] = useState<string>("Sardorbek");
-  const [editPhoneInput, setEditPhoneInput] = useState<string>("+998 90 123 45 67");
-  const [editAddressInput, setEditAddressInput] = useState<string>("Toshkent sh., Amir Temur ko'chasi 15-uy");
-  const [editBirthInput, setEditBirthInput] = useState<string>("14-May");
-  const [editFlavorInput, setEditFlavorInput] = useState<string>("Belgiya shokoladi & Qulupnay");
+  const [editNameInput, setEditNameInput] = useState<string>("");
+  const [editPhoneInput, setEditPhoneInput] = useState<string>("");
+  const [editAddressInput, setEditAddressInput] = useState<string>("");
+  const [editBirthInput, setEditBirthInput] = useState<string>("");
+  const [editFlavorInput, setEditFlavorInput] = useState<string>("");
 
-  // AI Cake Builder state
+  // AI Cake Builder state (FLUX.1 Schnell / Dev & GPT Image + Vercel Blob + Neon)
   const [cakeFlavor, setCakeFlavor] = useState<string>("Shokoladli");
   const [cakeSize, setCakeSize] = useState<string>("1.5 kg");
   const [cakeTopping, setCakeTopping] = useState<string>("Mevali va Oltin");
+  const [cakeOccasion, setCakeOccasion] = useState<string>("Tug'ilgan kun");
+  const [customCakePrompt, setCustomCakePrompt] = useState<string>("");
+  const [selectedAiModel, setSelectedAiModel] = useState<
+    "black-forest-labs/FLUX.1-schnell" | "black-forest-labs/FLUX.1-dev" | "gpt-image-2.5-flare"
+  >("black-forest-labs/FLUX.1-schnell");
+  const [refImageBase64, setRefImageBase64] = useState<string | null>(null);
+  const [refImageMime, setRefImageMime] = useState<string>("image/jpeg");
   const [customCakeImageUrl, setCustomCakeImageUrl] = useState<string | null>(null);
-  const [isUploadingCakePhoto, setIsUploadingCakePhoto] = useState<boolean>(false);
-  const [customCakeCreated, setCustomCakeCreated] = useState<boolean>(false);
+  const [generatedCakeResult, setGeneratedCakeResult] = useState<AiCakeRecord | null>(null);
+  const [aiCakesList, setAiCakesList] = useState<AiCakeRecord[]>([]);
+  const [isGeneratingAiCake, setIsGeneratingAiCake] = useState<boolean>(false);
+  const [aiCakeError, setAiCakeError] = useState<string | null>(null);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const cakePhotoInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    authTokenRef.current = authToken;
+  }, [authToken]);
+
+  useEffect(() => {
+    const onPopState = () => setIsAdminMode(isAdminLocation());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const openAdminPanel = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/admin");
+    }
+    setIsAdminMode(true);
+  };
+
+  const exitAdminPanel = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/");
+    }
+    setIsAdminMode(false);
+    fetchBootstrap(authTokenRef.current);
+  };
+
   const cartCount = cartItemsList.reduce((acc, item) => acc + item.quantity, 0);
   const cartSubtotal = cartItemsList.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
-  const deliveryFee = cartSubtotal === 0 || cartSubtotal >= 200000 ? 0 : 15000;
+  const deliveryFee =
+    cartSubtotal === 0 || cartSubtotal >= storeSettings.freeDeliveryThreshold
+      ? 0
+      : storeSettings.deliveryFee;
   const appliedBonus = useBonusInCart ? Math.min(bonusCoins, Math.floor(cartSubtotal * 0.5)) : 0;
-  const cartTotal = Math.max(0, cartSubtotal + deliveryFee - appliedBonus);
+  const promoDiscountAmount =
+    activeCheckoutPromo && cartSubtotal >= activeCheckoutPromo.minOrderAmount
+      ? activeCheckoutPromo.discountType === "percent"
+        ? Math.round((cartSubtotal * activeCheckoutPromo.value) / 100)
+        : Math.min(cartSubtotal, activeCheckoutPromo.value)
+      : 0;
+  const cartTotal = Math.max(0, cartSubtotal + deliveryFee - appliedBonus - promoDiscountAmount);
 
   const showToastMsg = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2600);
+    setTimeout(() => setToast(null), 2800);
   };
 
   const applyAuthenticatedUser = (user: any, token?: string) => {
-    if (token) setAuthToken(token);
+    if (token) {
+      authTokenRef.current = token;
+      setAuthToken(token);
+    }
     if (!user) return;
-    setIsTelegramVerified(true);
+    setIsTelegramVerified(Boolean(user.telegramId));
     if (user.firstName) setUserName(user.firstName);
     if (user.phone) setUserPhone(user.phone);
+    else setUserPhone("Kiritilmagan");
     if (user.address) setUserAddress(user.address);
+    if (user.birthDate) setUserBirthDate(user.birthDate);
+    if (user.favoriteFlavor) setFavoriteFlavor(user.favoriteFlavor);
+    if (user.preferredPayment) setPaymentMethod(user.preferredPayment);
+    if (typeof user.notifyOrders === "boolean") setNotifyOrders(user.notifyOrders);
+    if (typeof user.notifyPromos === "boolean") setNotifyPromos(user.notifyPromos);
     if (user.photoUrl) setUserAvatar(user.photoUrl);
     if (user.telegramUsername) setTelegramUsername(user.telegramUsername);
     if (typeof user.bonusCoins === "number") setBonusCoins(user.bonusCoins);
   };
 
+  const ensureSessionToken = async (): Promise<string | null> => {
+    if (authTokenRef.current) return authTokenRef.current;
+    if (guestSessionPromiseRef.current) return guestSessionPromiseRef.current;
+
+    guestSessionPromiseRef.current = (async () => {
+      try {
+        const res = await fetch("/api/auth/guest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            firstName: userName && userName !== "Mehmon" ? userName : "Mehmon",
+            address: userAddress,
+          }),
+        });
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data.token && data.user) {
+          applyAuthenticatedUser(data.user, data.token);
+          return data.token as string;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        guestSessionPromiseRef.current = null;
+      }
+    })();
+
+    return guestSessionPromiseRef.current;
+  };
+
   const fetchBootstrap = async (tokenOverride?: string | null) => {
     try {
       const headers: Record<string, string> = {};
-      const activeToken = tokenOverride ?? authToken;
+      const activeToken = tokenOverride ?? authTokenRef.current;
       if (activeToken) {
         headers.Authorization = `Bearer ${activeToken}`;
       }
       const res = await fetch("/api/bootstrap", { headers });
       if (!res.ok) return;
       const data = await res.json();
+      setDbConnected(Boolean(data.dbConnected));
       if (data.botUsername) setBotUsername(data.botUsername);
 
-      if (Array.isArray(data.products) && data.products.length > 0) {
-        const mappedProducts: Product[] = data.products.map((p: any) => ({
-          id: String(p.id),
-          name: p.name,
-          category: p.category,
-          price: Number(p.price),
-          rating: Number(p.rating || 4.9),
-          image: p.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
-          seller: p.seller,
-        }));
-        setProductsList(mappedProducts);
+      if (data.storeSettings) {
+        setStoreSettings({
+          storeName: data.storeSettings.storeName || "SweetMarket",
+          tagline: data.storeSettings.tagline || "Shirinliklar dunyosi",
+          supportPhone: data.storeSettings.supportPhone || "+998 71 200 00 00",
+          workingHours: data.storeSettings.workingHours || "Har kuni 09:00 – 23:00",
+          freeDeliveryThreshold: Number(data.storeSettings.freeDeliveryThreshold ?? 200000),
+          deliveryFee: Number(data.storeSettings.deliveryFee ?? 15000),
+          cashbackPercent: Number(data.storeSettings.cashbackPercent ?? 5),
+          aiImageModel: data.storeSettings.aiImageModel || "black-forest-labs/FLUX.1-schnell",
+        });
+        if (
+          data.storeSettings.aiImageModel === "black-forest-labs/FLUX.1-dev" ||
+          data.storeSettings.aiImageModel === "gpt-image-2.5-flare" ||
+          data.storeSettings.aiImageModel === "black-forest-labs/FLUX.1-schnell"
+        ) {
+          setSelectedAiModel(data.storeSettings.aiImageModel);
+        }
       }
+
+      if (Array.isArray(data.categories)) {
+        setCategoriesList(data.categories);
+      }
+
+      if (Array.isArray(data.banners)) {
+        setBannersList(data.banners);
+      }
+
+      const mappedProducts: Product[] = Array.isArray(data.products)
+        ? data.products.map((p: any) => ({
+            id: String(p.id),
+            name: p.name,
+            category: p.category,
+            price: Number(p.price),
+            rating: Number(p.rating || 4.9),
+            image: p.imageUrl || CATEGORY_DEFAULT_IMAGES[p.category] || DEFAULT_FOOD_IMAGE,
+            seller: p.seller,
+            weight: p.weight || "1.0 kg",
+            prepTime: p.prepTime || "35 daqiqa",
+            description: p.description || "",
+            tags: Array.isArray(p.tags) ? p.tags : ["Halol", "Yangi"],
+            stock: Number(p.stock ?? 20),
+            isSpecialOffer: Boolean(p.isSpecialOffer),
+          }))
+        : [];
+      setProductsList(mappedProducts);
 
       if (data.user) {
         applyAuthenticatedUser(data.user);
@@ -344,42 +470,76 @@ export default function App() {
           nextFavs[String(pid)] = true;
         });
         setFavorites(nextFavs);
+        if (data.favoriteProductIds.length > 0) {
+          setExpandedFavId(String(data.favoriteProductIds[0]));
+        }
       }
 
-      if (Array.isArray(data.orders) && data.orders.length > 0) {
+      if (data.favoriteOccasions && typeof data.favoriteOccasions === "object") {
+        setFavOccasionTags(data.favoriteOccasions);
+      }
+
+      if (Array.isArray(data.cartItems)) {
+        setCartItemsList(
+          data.cartItems.map((c: any) => {
+            const matchedProduct = c.productId
+              ? mappedProducts.find((p) => Number(p.id) === Number(c.productId))
+              : undefined;
+            return {
+              id: String(c.id),
+              productId: c.productId ? Number(c.productId) : null,
+              name: c.customTitle || matchedProduct?.name || "Shirinlik",
+              image: c.imageUrl || matchedProduct?.image || DEFAULT_FOOD_IMAGE,
+              unitPrice: Number(c.unitPrice || matchedProduct?.price || 0),
+              quantity: Number(c.quantity || 1),
+            };
+          })
+        );
+      }
+
+      if (Array.isArray(data.orders)) {
         setOrdersList(
           data.orders.map((o: any) => {
             const parsedItems = Array.isArray(o.itemsJson) ? o.itemsJson : [];
+            const rawStatus = String(o.status || "pending");
             return {
               id: String(o.id),
               orderNumber: o.orderNumber,
               summary: parsedItems.length
-                ? parsedItems.map((i: any) => `${i.name} (${i.quantity})`).join(", ")
+                ? parsedItems.map((i: any) => `${i.name} (${i.quantity} dona)`).join(", ")
                 : "Buyurtma",
               totalAmount: Number(o.totalAmount || 0),
-              status:
-                o.status === "delivering"
-                  ? "Yetkazilmoqda"
-                  : o.status === "delivered"
-                  ? "Yetkazildi"
-                  : o.status,
+              status: mapOrderStatusLabel(rawStatus),
+              rawStatus,
               dateLabel: o.createdAt
-                ? new Date(o.createdAt).toLocaleDateString("uz-UZ")
+                ? new Date(o.createdAt).toLocaleString("uz-UZ", {
+                    month: "short",
+                    day: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })
                 : "Bugun",
-              image: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+              image: parsedItems[0]?.image || DEFAULT_FOOD_IMAGE,
               deliveryAddress: o.deliveryAddress || userAddress,
-              paymentMethod,
+              paymentMethod: o.paymentMethod || "Payme",
               items: parsedItems.map((i: any) => ({
                 name: String(i.name || "Shirinlik"),
                 quantity: Number(i.quantity || 1),
                 unitPrice: Number(i.unitPrice || 0),
+                image: i.image,
               })),
             };
           })
         );
       }
+
+      if (Array.isArray(data.aiCakes)) {
+        setAiCakesList(data.aiCakes);
+      }
     } catch {
-      // Keep graceful local UI fallback if backend env vars are not yet added
+      setDbConnected(false);
+    } finally {
+      setIsBootstrapping(false);
     }
   };
 
@@ -483,7 +643,6 @@ export default function App() {
     }
 
     if (purpose === "avatar") setIsUploadingAvatar(true);
-    else setIsUploadingCakePhoto(true);
 
     try {
       const dataBase64 = await new Promise<string>((resolve, reject) => {
@@ -493,11 +652,17 @@ export default function App() {
         reader.readAsDataURL(file);
       });
 
+      if (purpose === "custom_cake") {
+        setRefImageBase64(dataBase64);
+        setRefImageMime(file.type || "image/jpeg");
+      }
+
+      const activeToken = await ensureSessionToken();
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (authToken) {
-        headers.Authorization = `Bearer ${authToken}`;
+      if (activeToken) {
+        headers.Authorization = `Bearer ${activeToken}`;
       }
 
       const res = await fetch("/api/blob/upload", {
@@ -513,44 +678,72 @@ export default function App() {
       const data = await res.json();
 
       if (!res.ok) {
-        showToastMsg(data.error || "Blob yuklashda xatolik");
+        if (purpose === "avatar") {
+          showToastMsg(data.error || "Blob yuklashda xatolik");
+        }
         return;
       }
 
       if (purpose === "avatar") {
         setUserAvatar(data.url);
-        showToastMsg("Profil rasmi Blob bazasiga saqlandi!");
+        showToastMsg("Profil rasmi Vercel Blob bazasiga saqlandi!");
       } else {
         setCustomCakeImageUrl(data.url);
-        showToastMsg("Tort rasmi Blob bazasiga yuklandi!");
+        showToastMsg("Namuna rasm Vercel Blob'ga yuklandi!");
       }
     } catch {
       showToastMsg("Rasm yuklashda xatolik yuz berdi");
     } finally {
       if (purpose === "avatar") setIsUploadingAvatar(false);
-      else setIsUploadingCakePhoto(false);
     }
   };
 
   const toggleFavorite = async (id: string) => {
-    setFavorites((prev) => {
-      const next = !prev[id];
-      showToastMsg(next ? "Sevimlilarga qo'shildi" : "Sevimlilardan olib tashlandi");
-      return { ...prev, [id]: next };
-    });
+    const nextVal = !favorites[id];
+    setFavorites((prev) => ({ ...prev, [id]: nextVal }));
+    showToastMsg(nextVal ? "Sevimlilarga qo'shildi" : "Sevimlilardan olib tashlandi");
 
-    if (authToken && /^\d+$/.test(id)) {
+    if (/^\d+$/.test(id)) {
+      const token = await ensureSessionToken();
+      if (!token) return;
       try {
         await fetch("/api/favorites/toggle", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${authToken}`,
+            Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ productId: Number(id) }),
+          body: JSON.stringify({
+            productId: Number(id),
+            occasionTag: favOccasionTags[id] || "Tug'ilgan kun",
+          }),
         });
       } catch {
-        // Keep optimistic UI state
+        // Ignore network error after optimistic update
+      }
+    }
+  };
+
+  const updateFavoriteOccasion = async (productId: string, occasion: string) => {
+    setFavOccasionTags((prev) => ({ ...prev, [productId]: occasion }));
+    showToastMsg(`"${occasion}" tegi saqlandi`);
+    if (/^\d+$/.test(productId)) {
+      const token = await ensureSessionToken();
+      if (!token) return;
+      try {
+        await fetch("/api/favorites/occasion", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            productId: Number(productId),
+            occasionTag: occasion,
+          }),
+        });
+      } catch {
+        // Ignore
       }
     }
   };
@@ -558,7 +751,7 @@ export default function App() {
   const addToCart = async (
     productName: string,
     unitPrice = 145000,
-    image = "/src/assets/images/product_chocolates_1796101392911.jpg",
+    image = DEFAULT_FOOD_IMAGE,
     productId?: string
   ) => {
     setCartItemsList((prev) => {
@@ -582,23 +775,36 @@ export default function App() {
     });
     showToastMsg(`"${productName}" savatchaga qo'shildi!`);
 
-    if (authToken) {
-      try {
-        await fetch("/api/cart/add", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({
-            productId: productId && /^\d+$/.test(productId) ? Number(productId) : null,
-            customTitle: productName,
-            unitPrice,
-          }),
-        });
-      } catch {
-        // Keep optimistic UI state
+    const token = await ensureSessionToken();
+    if (!token) return;
+    try {
+      const res = await fetch("/api/cart/add", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          productId: productId && /^\d+$/.test(productId) ? Number(productId) : null,
+          customTitle: productName,
+          imageUrl: image,
+          unitPrice,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.item?.id) {
+          setCartItemsList((prev) =>
+            prev.map((entry) =>
+              entry.name === productName
+                ? { ...entry, id: String(data.item.id), quantity: Number(data.item.quantity) }
+                : entry
+            )
+          );
+        }
       }
+    } catch {
+      // Ignore
     }
   };
 
@@ -617,23 +823,23 @@ export default function App() {
       showToastMsg(`"${target.name}" savatchadan olib tashlandi`);
     }
 
-    if (authToken) {
-      try {
-        await fetch("/api/cart/update", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({
-            productId: target.productId ?? null,
-            customTitle: target.name,
-            quantity: Math.max(0, nextQty),
-          }),
-        });
-      } catch {
-        // Keep optimistic UI state
-      }
+    const token = await ensureSessionToken();
+    if (!token) return;
+    try {
+      await fetch("/api/cart/update", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          productId: target.productId ?? null,
+          customTitle: target.name,
+          quantity: Math.max(0, nextQty),
+        }),
+      });
+    } catch {
+      // Ignore
     }
   };
 
@@ -643,49 +849,59 @@ export default function App() {
     await updateCartQuantity(itemId, -target.quantity);
   };
 
-  const handleReorder = (ord: OrderEntry) => {
+  const handleReorder = async (ord: OrderEntry) => {
     if (!ord.items || !ord.items.length) {
-      addToCart(ord.summary, ord.totalAmount, ord.image);
+      await addToCart(ord.summary, ord.totalAmount, ord.image);
       setActiveTab("cart");
       return;
     }
-    setCartItemsList((prev) => {
-      const updated = [...prev];
-      ord.items.forEach((ordItem) => {
-        const idx = updated.findIndex((c) => c.name === ordItem.name);
-        if (idx >= 0) {
-          updated[idx] = { ...updated[idx], quantity: updated[idx].quantity + ordItem.quantity };
-        } else {
-          updated.push({
-            id: `re-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            name: ordItem.name,
-            image: ordItem.image || ord.image,
-            unitPrice: ordItem.unitPrice,
-            quantity: ordItem.quantity,
-          });
-        }
-      });
-      return updated;
-    });
-    showToastMsg(`${ord.orderNumber} mahsulotlari savatchaga qayta qo'shildi!`);
+    for (const ordItem of ord.items) {
+      await addToCart(
+        ordItem.name,
+        ordItem.unitPrice,
+        ordItem.image || ord.image
+      );
+    }
+    showToastMsg(`${ord.orderNumber} mahsulotlari savatchaga qo'shildi!`);
     setActiveTab("cart");
   };
 
   const openEditProfile = () => {
     setEditNameInput(userName);
-    setEditPhoneInput(userPhone);
+    setEditPhoneInput(userPhone === "Kiritilmagan" ? "" : userPhone);
     setEditAddressInput(userAddress);
     setEditBirthInput(userBirthDate);
     setEditFlavorInput(favoriteFlavor);
     setShowEditProfileModal(true);
   };
 
+  const patchProfileFields = async (patch: Record<string, unknown>) => {
+    const token = await ensureSessionToken();
+    if (!token) return;
+    try {
+      const res = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.user) applyAuthenticatedUser(data.user);
+      }
+    } catch {
+      // Keep local update
+    }
+  };
+
   const saveProfileChanges = async () => {
     const nextName = editNameInput.trim() || userName;
-    const nextPhone = editPhoneInput.trim() || userPhone;
+    const nextPhone = editPhoneInput.trim() || "Kiritilmagan";
     const nextAddress = editAddressInput.trim() || userAddress;
-    const nextBirth = editBirthInput.trim() || userBirthDate;
-    const nextFlavor = editFlavorInput.trim() || favoriteFlavor;
+    const nextBirth = editBirthInput.trim();
+    const nextFlavor = editFlavorInput.trim();
 
     setUserName(nextName);
     setUserPhone(nextPhone);
@@ -693,111 +909,211 @@ export default function App() {
     setUserBirthDate(nextBirth);
     setFavoriteFlavor(nextFlavor);
 
-    if (authToken) {
-      try {
-        await fetch("/api/profile", {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({
-            firstName: nextName,
-            phone: nextPhone,
-            address: nextAddress,
-          }),
-        });
-      } catch {
-        // Keep local update
-      }
-    }
+    await patchProfileFields({
+      firstName: nextName,
+      phone: editPhoneInput.trim() || undefined,
+      address: nextAddress,
+      birthDate: nextBirth,
+      favoriteFlavor: nextFlavor,
+    });
 
     setShowEditProfileModal(false);
-    showToastMsg("Profil ma'lumotlari saqlandi!");
+    showToastMsg("Profil ma'lumotlari Neon bazasiga saqlandi!");
+  };
+
+  const handleRedeemPromo = async (codeOverride?: string) => {
+    const code = (codeOverride ?? promoCodeInput).trim().toUpperCase();
+    if (!code) {
+      showToastMsg("Promokodni kiriting");
+      return;
+    }
+    setIsRedeemingPromo(true);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Ma'lumotlar bazasiga ulanib bo'lmadi");
+        return;
+      }
+      const res = await fetch("/api/profile/promo", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Promokod yaroqsiz");
+        return;
+      }
+
+      if (data.user?.bonusCoins !== undefined) {
+        setBonusCoins(Number(data.user.bonusCoins));
+      }
+
+      if (data.addedBonus > 0) {
+        showToastMsg(`Tabriklaymiz! +${Number(data.addedBonus).toLocaleString()} so'm bonus qo'shildi!`);
+      } else if (data.promo) {
+        setActiveCheckoutPromo({
+          code: data.promo.code,
+          title: data.promo.title,
+          discountType: data.promo.discountType,
+          value: Number(data.promo.value),
+          minOrderAmount: Number(data.promo.minOrderAmount || 0),
+        });
+        showToastMsg(`"${data.promo.code}" chegirma kodi savatchaga biriktirildi!`);
+      }
+      setPromoCodeInput("");
+      setShowPromoModal(false);
+    } catch {
+      showToastMsg("Promokodni tekshirishda xatolik");
+    } finally {
+      setIsRedeemingPromo(false);
+    }
+  };
+
+  const handleGenerateAiCake = async () => {
+    setIsGeneratingAiCake(true);
+    setAiCakeError(null);
+    try {
+      const token = await ensureSessionToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+
+      const res = await fetch("/api/ai-cakes/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          flavor: cakeFlavor,
+          size: cakeSize,
+          topping: cakeTopping,
+          occasion: cakeOccasion,
+          prompt: customCakePrompt,
+          model: selectedAiModel,
+          referenceImageBase64: refImageBase64,
+          referenceMimeType: refImageMime,
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setAiCakeError(data.error || "AI tort rasmini yaratib bo'lmadi.");
+        return;
+      }
+
+      const createdRecord: AiCakeRecord = {
+        id: data.cake?.id,
+        flavor: data.cake?.flavor || cakeFlavor,
+        size: data.cake?.size || cakeSize,
+        topping: data.cake?.topping || cakeTopping,
+        occasion: data.cake?.occasion || cakeOccasion,
+        aiModel: data.modelUsed || selectedAiModel,
+        aiDescription: data.cake?.aiDescription || "",
+        imageUrl: data.imageUrl,
+        price: Number(data.cake?.price || CAKE_SIZE_PRICES[cakeSize] || 210000),
+      };
+
+      setGeneratedCakeResult(createdRecord);
+      setCustomCakeImageUrl(data.imageUrl);
+      setAiCakesList((prev) => [createdRecord, ...prev]);
+      showToastMsg(
+        data.storedInBlob
+          ? "AI tort yaratildi va Vercel Blob + Neon'ga saqlandi!"
+          : "AI tort dizayni muvaffaqiyatli yaratildi!"
+      );
+    } catch {
+      setAiCakeError("Server bilan bog'lanishda xatolik yuz berdi.");
+    } finally {
+      setIsGeneratingAiCake(false);
+    }
   };
 
   const handlePlaceOrder = async () => {
-    if (!cartItemsList.length) {
-      showToastMsg("Savatcha bo'sh");
+    if (!cartItemsList.length || isPlacingOrder) {
+      if (!cartItemsList.length) showToastMsg("Savatcha bo'sh");
       return;
     }
 
-    const orderSummary = cartItemsList
-      .map((i) => `${i.name} (${i.quantity} dona)`)
-      .join(", ");
-    const snapshotItems = cartItemsList.map((i) => ({
-      name: i.name,
-      quantity: i.quantity,
-      unitPrice: i.unitPrice,
-      image: i.image,
-    }));
-    const leadImage = cartItemsList[0]?.image || "/src/assets/images/product_cake_birthday_1796101392891.jpg";
-    const finalTotal = cartTotal;
-
-    if (appliedBonus > 0) {
-      setBonusCoins((prev) => Math.max(0, prev - appliedBonus));
-    } else {
-      setBonusCoins((prev) => prev + Math.round(finalTotal * 0.05));
-    }
-
-    if (authToken) {
-      try {
-        const res = await fetch("/api/orders", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({
-            deliveryAddress: userAddress,
-            items: snapshotItems,
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.order) {
-            setOrdersList((prev) => [
-              {
-                id: String(data.order.id),
-                orderNumber: data.order.orderNumber,
-                summary: orderSummary,
-                totalAmount: finalTotal,
-                status: "Yetkazilmoqda",
-                dateLabel: "Hozirgina",
-                image: leadImage,
-                deliveryAddress: userAddress,
-                paymentMethod,
-                items: snapshotItems,
-              },
-              ...prev,
-            ]);
-          }
-        }
-      } catch {
-        // Fallback local record below
+    setIsPlacingOrder(true);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Buyurtmani saqlash uchun ma'lumotlar bazasiga ulanib bo'lmadi");
+        return;
       }
-    } else {
-      setOrdersList((prev) => [
-        {
-          id: `local-${Date.now()}`,
-          orderNumber: `#SW-${Math.floor(10000 + Math.random() * 89999)}`,
-          summary: orderSummary,
-          totalAmount: finalTotal,
-          status: "Yetkazilmoqda",
-          dateLabel: "Hozirgina",
-          image: leadImage,
-          deliveryAddress: userAddress,
-          paymentMethod,
-          items: snapshotItems,
-        },
-        ...prev,
-      ]);
-    }
 
-    showToastMsg("Buyurtma muvaffaqiyatli rasmiylashtirildi!");
-    setCartItemsList([]);
-    setUseBonusInCart(false);
-    setActiveTab("orders");
+      const snapshotItems = cartItemsList.map((i) => ({
+        productId: i.productId ?? null,
+        name: i.name,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        image: i.image,
+      }));
+      const leadImage = cartItemsList[0]?.image || DEFAULT_FOOD_IMAGE;
+
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          deliveryAddress: userAddress,
+          phone: userPhone !== "Kiritilmagan" ? userPhone : "",
+          paymentMethod,
+          useBonus: useBonusInCart,
+          promoCode: activeCheckoutPromo?.code || undefined,
+          customerNote: customerNote.trim() || undefined,
+          items: snapshotItems,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Buyurtma yaratishda xatolik yuz berdi");
+        return;
+      }
+
+      if (typeof data.bonusCoins === "number") {
+        setBonusCoins(data.bonusCoins);
+      }
+
+      if (data.order) {
+        const orderSummary = snapshotItems.map((i) => `${i.name} (${i.quantity} dona)`).join(", ");
+        setOrdersList((prev) => [
+          {
+            id: String(data.order.id),
+            orderNumber: data.order.orderNumber,
+            summary: orderSummary,
+            totalAmount: Number(data.order.totalAmount || cartTotal),
+            status: mapOrderStatusLabel(String(data.order.status || "pending")),
+            rawStatus: String(data.order.status || "pending"),
+            dateLabel: "Hozirgina",
+            image: leadImage,
+            deliveryAddress: data.order.deliveryAddress || userAddress,
+            paymentMethod: data.order.paymentMethod || paymentMethod,
+            items: snapshotItems,
+          },
+          ...prev,
+        ]);
+      }
+
+      showToastMsg("Buyurtma Neon bazasiga muvaffaqiyatli yozildi!");
+      setCartItemsList([]);
+      setUseBonusInCart(false);
+      setActiveCheckoutPromo(null);
+      setCustomerNote("");
+      setActiveTab("orders");
+    } catch {
+      showToastMsg("Buyurtma yuborishda tarmoq xatosi");
+    } finally {
+      setIsPlacingOrder(false);
+    }
   };
 
   const filteredProducts = productsList.filter((p) => {
@@ -807,6 +1123,10 @@ export default function App() {
       p.seller.toLowerCase().includes(searchQuery.toLowerCase());
     return matchesCat && matchesSearch;
   });
+
+  if (isAdminMode) {
+    return <AdminPanel onExitAdmin={exitAdminPanel} />;
+  }
 
   return (
     <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
@@ -852,22 +1172,9 @@ export default function App() {
                 </div>
                 <button
                   onClick={async () => {
-                    if (authToken) {
-                      try {
-                        await fetch("/api/profile", {
-                          method: "PATCH",
-                          headers: {
-                            "Content-Type": "application/json",
-                            Authorization: `Bearer ${authToken}`,
-                          },
-                          body: JSON.stringify({ address: userAddress }),
-                        });
-                      } catch {
-                        // Ignore
-                      }
-                    }
+                    await patchProfileFields({ address: userAddress });
                     setShowAddressModal(false);
-                    showToastMsg("Manzil muvaffaqiyatli saqlandi!");
+                    showToastMsg("Manzil Neon bazasiga saqlandi!");
                   }}
                   className="w-full py-3 bg-[#6F3A17] text-white font-bold text-xs rounded-xl cursor-pointer"
                 >
@@ -981,43 +1288,23 @@ export default function App() {
                   <label className="block text-xs font-bold text-gray-700 mb-1">Promokod</label>
                   <input
                     type="text"
-                    placeholder="Masalan: SWEET2026"
+                    placeholder="Masalan: SWEET20 yoki VIP50"
                     value={promoCodeInput}
                     onChange={(e) => setPromoCodeInput(e.target.value)}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-semibold uppercase"
                   />
+                  <p className="text-[10.5px] text-gray-500 mt-1.5">
+                    Mavjud kodlar bazada tekshiriladi (masalan: <span className="font-bold text-[#6F3A17]">VIP50</span>, <span className="font-bold text-[#6F3A17]">SWEET20</span>).
+                  </p>
                 </div>
                 <button
-                  onClick={async () => {
-                    const code = promoCodeInput.trim();
-                    setShowPromoModal(false);
-                    if (!code) return;
-                    if (authToken) {
-                      try {
-                        const res = await fetch("/api/profile/promo", {
-                          method: "POST",
-                          headers: {
-                            "Content-Type": "application/json",
-                            Authorization: `Bearer ${authToken}`,
-                          },
-                          body: JSON.stringify({ code }),
-                        });
-                        if (res.ok) {
-                          const data = await res.json();
-                          if (data.user?.bonusCoins) setBonusCoins(data.user.bonusCoins);
-                          showToastMsg("Tabriklaymiz! 20,000 so'm bonus qo'shildi!");
-                          return;
-                        }
-                      } catch {
-                        // Fallback below
-                      }
-                    }
-                    setBonusCoins((prev) => prev + 20000);
-                    showToastMsg("Tabriklaymiz! 20,000 so'm bonus qo'shildi!");
-                  }}
-                  className="w-full py-3 bg-gradient-to-r from-amber-500 to-rose-500 text-white font-bold text-xs rounded-xl cursor-pointer"
+                  type="button"
+                  disabled={isRedeemingPromo}
+                  onClick={() => handleRedeemPromo()}
+                  className="w-full py-3 bg-gradient-to-r from-amber-500 to-rose-500 text-white font-bold text-xs rounded-xl cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
                 >
-                  Promokodni Faollashtirish
+                  {isRedeemingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isRedeemingPromo ? "Tekshirilmoqda..." : "Promokodni Faollashtirish"}</span>
                 </button>
               </div>
             </div>
@@ -1240,64 +1527,88 @@ export default function App() {
           {/* TAB CONTENT: HOME vs SEARCH vs AI CAKE vs PROFILE */}
           {activeTab === "home" && (
             <div className="px-5 pt-4 space-y-6">
-              
-              {/* Special Offers Section - Compact, Glossy & Live Liquid Droplet */}
+              {/* Special Offers Section - Live from Neon Banners */}
               <section>
                 <div className="flex justify-between items-center mb-2 px-0.5">
                   <h2 className="text-[16px] font-extrabold text-gray-900 tracking-tight">Maxsus Takliflar</h2>
-                </div>
-
-                <div className="animate-droplet-live bg-[#3D1C07] p-3.5 relative overflow-hidden shadow-[0_12px_26px_-6px_rgba(77,36,9,0.48)] border-2 border-amber-200/55 ring-1 ring-white/30 flex items-center justify-between group">
-                  {/* Full-bleed Background Image */}
-                  <img
-                    src="/src/assets/images/product_chocolates_1796101392911.jpg"
-                    alt="Bayramona Shokolad"
-                    referrerPolicy="no-referrer"
-                    className="absolute inset-0 w-full h-full object-cover scale-105 group-hover:scale-110 transition duration-500 pointer-events-none"
-                  />
-                  {/* Cocoa Gradient Overlay for Crisp Contrast */}
-                  <div className="absolute inset-0 bg-gradient-to-r from-[#291204]/92 via-[#4A220A]/78 to-[#3D1C07]/30 pointer-events-none"></div>
-                  {/* Liquid Droplet Specular Top Highlight */}
-                  <div className="absolute inset-x-3 top-1 h-2.5 rounded-full bg-gradient-to-b from-white/35 to-transparent pointer-events-none"></div>
-                  {/* Continuous Glossy Shine Sweep */}
-                  <div className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent pointer-events-none"></div>
-
-                  <div className="relative z-10 max-w-[75%] flex flex-col items-start">
-                    <span className="bg-amber-300/90 text-[#4D2409] text-[9px] font-extrabold px-2 py-0.5 rounded-full mb-1 shadow-xs">
-                      Chegirma -40%
+                  {bannersList.length > 1 && (
+                    <span className="text-[10px] font-bold text-[#6F3A17] bg-amber-100 px-2 py-0.5 rounded-full">
+                      {bannersList.length} ta aksiya
                     </span>
-                    <h3 className="text-xs font-black text-white drop-shadow-xs">Bayramona Shokolad</h3>
-                    <p className="text-[10px] text-amber-100/90 mb-2">Faqat bugun buyurtma bering!</p>
-                    <button
-                      onClick={() =>
-                        addToCart(
-                          "Bayramona Shokolad",
-                          145000,
-                          "/src/assets/images/product_chocolates_1796101392911.jpg",
-                          "2"
-                        )
-                      }
-                      className="bg-white text-[#5B2E10] text-[10px] font-extrabold px-3.5 py-1.5 rounded-full shadow-sm hover:bg-amber-50 active:scale-95 transition cursor-pointer"
-                    >
-                      Buyurtma
-                    </button>
-                  </div>
+                  )}
                 </div>
+
+                {bannersList.length > 0 ? (
+                  <div className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory">
+                    {bannersList.map((banner) => (
+                      <div
+                        key={banner.id}
+                        className="min-w-full snap-center animate-droplet-live bg-[#3D1C07] p-3.5 relative overflow-hidden shadow-[0_12px_26px_-6px_rgba(77,36,9,0.48)] border-2 border-amber-200/55 ring-1 ring-white/30 flex items-center justify-between group"
+                      >
+                        <img
+                          src={banner.imageUrl || "/src/assets/images/product_chocolates_1796101392911.jpg"}
+                          alt={banner.title}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover scale-105 group-hover:scale-110 transition duration-500 pointer-events-none"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-r from-[#291204]/92 via-[#4A220A]/78 to-[#3D1C07]/30 pointer-events-none"></div>
+                        <div className="absolute inset-x-3 top-1 h-2.5 rounded-full bg-gradient-to-b from-white/35 to-transparent pointer-events-none"></div>
+                        <div className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent pointer-events-none"></div>
+
+                        <div className="relative z-10 max-w-[78%] flex flex-col items-start">
+                          {banner.discountLabel && (
+                            <span className="bg-amber-300/90 text-[#4D2409] text-[9px] font-extrabold px-2 py-0.5 rounded-full mb-1 shadow-xs">
+                              {banner.discountLabel}
+                            </span>
+                          )}
+                          <h3 className="text-xs font-black text-white drop-shadow-xs">{banner.title}</h3>
+                          {banner.subtitle && (
+                            <p className="text-[10px] text-amber-100/90 mb-2 line-clamp-2">{banner.subtitle}</p>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (banner.promoCode) {
+                                handleRedeemPromo(banner.promoCode);
+                              } else {
+                                setActiveTab("search");
+                              }
+                            }}
+                            className="bg-white text-[#5B2E10] text-[10px] font-extrabold px-3.5 py-1.5 rounded-full shadow-sm hover:bg-amber-50 active:scale-95 transition cursor-pointer"
+                          >
+                            {banner.ctaText || "Ko'rish"}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="bg-white/70 rounded-[24px] p-4 border border-[#EADBC9] text-xs text-gray-500 text-center">
+                    Hozircha faol aksiyalar yo'q
+                  </div>
+                )}
               </section>
 
-              {/* Categories Section - With Real Photo Thumbnails */}
+              {/* Categories Section - Live from Neon Categories */}
               <section>
                 <div className="flex justify-between items-center mb-3 px-0.5">
                   <h2 className="text-[17px] font-extrabold text-gray-900 tracking-tight">Kategoriyalar</h2>
                 </div>
 
                 <div className="grid grid-cols-4 gap-2.5">
-                  {[
-                    { name: "Tortlar", img: "/src/assets/images/product_cake_birthday_1796101392891.jpg" },
-                    { name: "Shokolad", img: "/src/assets/images/product_chocolates_1796101392911.jpg" },
-                    { name: "Milliy", img: "/src/assets/images/product_traditional_baklava_1796101393499.jpg" },
-                    { name: "Sovg'alar", img: "/src/assets/images/product_gift_basket_1796101393052.jpg" },
-                  ].map((cat, idx) => (
+                  {(categoriesList.length > 0
+                    ? categoriesList.slice(0, 8).map((c) => {
+                        const firstProdInCat = productsList.find((p) => p.category === c.name);
+                        return {
+                          name: c.name,
+                          img:
+                            CATEGORY_DEFAULT_IMAGES[c.name] ||
+                            firstProdInCat?.image ||
+                            DEFAULT_FOOD_IMAGE,
+                        };
+                      })
+                    : Object.entries(CATEGORY_DEFAULT_IMAGES).map(([name, img]) => ({ name, img }))
+                  ).map((cat, idx) => (
                     <button
                       key={cat.name}
                       onClick={() => {
@@ -1323,70 +1634,108 @@ export default function App() {
                 </div>
               </section>
 
-              {/* Featured Products Section */}
+              {/* Featured Products Section - Live from Neon */}
               <section>
                 <div className="flex justify-between items-center mb-3 px-0.5">
                   <h2 className="text-[17px] font-extrabold text-gray-900 tracking-tight">Saralangan Mahsulotlar</h2>
+                  {selectedCategory !== "Barchasi" && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategory("Barchasi")}
+                      className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
+                    >
+                      Barchasi
+                    </button>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3.5">
-                  {filteredProducts.map((p, idx) => (
-                    <article
-                      key={p.id}
-                      style={{ animationDelay: `${idx * 420}ms` }}
-                      className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[195px] relative overflow-hidden shadow-[0_12px_24px_-6px_rgba(77,36,9,0.4)] border-2 border-amber-200/50 ring-1 ring-white/25 flex flex-col justify-between group cursor-pointer"
-                    >
-                      <img
-                        src={p.image}
-                        alt={p.name}
-                        referrerPolicy="no-referrer"
-                        className="absolute inset-0 w-full h-full object-cover scale-105 group-hover:scale-115 transition duration-500 pointer-events-none"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-[#3D1C07]/45 to-[#240F03]/92 pointer-events-none"></div>
-                      <div className="absolute inset-x-3 top-1 h-2 rounded-full bg-gradient-to-b from-white/35 to-transparent pointer-events-none"></div>
+                {isBootstrapping ? (
+                  <div className="grid grid-cols-2 gap-3.5">
+                    {[1, 2, 3, 4].map((skeleton) => (
                       <div
-                        style={{ animationDelay: `${idx * 600}ms` }}
-                        className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none"
-                      ></div>
+                        key={skeleton}
+                        className="h-[195px] rounded-[26px] bg-amber-100/60 border border-[#EADBC9] animate-pulse"
+                      />
+                    ))}
+                  </div>
+                ) : filteredProducts.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-3.5">
+                    {filteredProducts.map((p, idx) => (
+                      <article
+                        key={p.id}
+                        style={{ animationDelay: `${idx * 420}ms` }}
+                        className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[195px] relative overflow-hidden shadow-[0_12px_24px_-6px_rgba(77,36,9,0.4)] border-2 border-amber-200/50 ring-1 ring-white/25 flex flex-col justify-between group cursor-pointer"
+                      >
+                        <img
+                          src={p.image}
+                          alt={p.name}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover scale-105 group-hover:scale-115 transition duration-500 pointer-events-none"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-[#3D1C07]/45 to-[#240F03]/92 pointer-events-none"></div>
+                        <div className="absolute inset-x-3 top-1 h-2 rounded-full bg-gradient-to-b from-white/35 to-transparent pointer-events-none"></div>
+                        <div
+                          style={{ animationDelay: `${idx * 600}ms` }}
+                          className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none"
+                        ></div>
 
-                      <div className="relative z-10 flex items-center justify-between">
-                        <div className="bg-white/85 backdrop-blur-md px-2 py-0.5 rounded-full flex items-center space-x-1 shadow-xs">
-                          <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
-                          <span className="text-[11px] font-bold text-gray-900 tabular-nums">{p.rating}</span>
-                        </div>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleFavorite(p.id);
-                          }}
-                          aria-label="Sevimlilarga qo'shish"
-                          className={`w-7 h-7 rounded-full backdrop-blur-md flex items-center justify-center shadow-xs cursor-pointer transition-colors ${
-                            favorites[p.id]
-                              ? "bg-amber-300 text-[#4D2409]"
-                              : "bg-white/85 text-gray-600 hover:text-[#6F3A17]"
-                          }`}
-                        >
-                          <Bookmark className={`w-3.5 h-3.5 ${favorites[p.id] ? "fill-[#4D2409]" : ""}`} />
-                        </button>
-                      </div>
-
-                      <div className="relative z-10 pt-8">
-                        <h3 className="font-extrabold text-white text-[13.5px] leading-tight truncate drop-shadow-xs">{p.name}</h3>
-                        <p className="text-[10.5px] text-amber-200/90 font-medium mt-0.5">{p.seller}</p>
-                        <div className="flex items-center justify-between mt-2">
-                          <span className="font-black text-amber-200 text-[13px] tabular-nums drop-shadow-xs">{p.price.toLocaleString()} so'm</span>
+                        <div className="relative z-10 flex items-center justify-between">
+                          <div className="bg-white/85 backdrop-blur-md px-2 py-0.5 rounded-full flex items-center space-x-1 shadow-xs">
+                            <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
+                            <span className="text-[11px] font-bold text-gray-900 tabular-nums">{p.rating}</span>
+                          </div>
                           <button
-                            onClick={() => addToCart(p.name, p.price, p.image, p.id)}
-                            aria-label="Savatga qo'shish"
-                            className="w-7 h-7 rounded-full bg-white text-[#5B2E10] flex items-center justify-center hover:bg-amber-50 active:scale-85 transition cursor-pointer shadow-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavorite(p.id);
+                            }}
+                            aria-label="Sevimlilarga qo'shish"
+                            className={`w-7 h-7 rounded-full backdrop-blur-md flex items-center justify-center shadow-xs cursor-pointer transition-colors ${
+                              favorites[p.id]
+                                ? "bg-amber-300 text-[#4D2409]"
+                                : "bg-white/85 text-gray-600 hover:text-[#6F3A17]"
+                            }`}
                           >
-                            <Plus className="w-3.5 h-3.5" />
+                            <Bookmark className={`w-3.5 h-3.5 ${favorites[p.id] ? "fill-[#4D2409]" : ""}`} />
                           </button>
                         </div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
+
+                        <div className="relative z-10 pt-8">
+                          <h3 className="font-extrabold text-white text-[13.5px] leading-tight truncate drop-shadow-xs">{p.name}</h3>
+                          <p className="text-[10.5px] text-amber-200/90 font-medium mt-0.5">{p.seller}</p>
+                          <div className="flex items-center justify-between mt-2">
+                            <span className="font-black text-amber-200 text-[13px] tabular-nums drop-shadow-xs">{p.price.toLocaleString()} so'm</span>
+                            <button
+                              onClick={() => addToCart(p.name, p.price, p.image, p.id)}
+                              aria-label="Savatga qo'shish"
+                              className="w-7 h-7 rounded-full bg-white text-[#5B2E10] flex items-center justify-center hover:bg-amber-50 active:scale-85 transition cursor-pointer shadow-sm"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="bg-white rounded-[26px] p-6 border border-[#EADBC9] text-center space-y-2.5">
+                    <p className="text-xs font-bold text-gray-800">
+                      {dbConnected
+                        ? "Tanlangan kategoriyada hozircha mahsulot yo'q"
+                        : "Neon PostgreSQL ma'lumotlar bazasiga ulanib bo'lmadi"}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategory("Barchasi");
+                        fetchBootstrap(authToken);
+                      }}
+                      className="px-4 py-2 bg-[#6F3A17] text-white text-xs font-bold rounded-xl cursor-pointer"
+                    >
+                      Yangilash
+                    </button>
+                  </div>
+                )}
               </section>
             </div>
           )}
@@ -1424,7 +1773,7 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                {["Barchasi", "Tortlar", "Shokolad", "Milliy", "Sovg'alar"].map((cat) => (
+                {["Barchasi", ...(categoriesList.length > 0 ? categoriesList.map((c) => c.name) : ["Tortlar", "Shokolad", "Milliy", "Sovg'alar"])].map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -1507,11 +1856,11 @@ export default function App() {
           )}
 
           {activeTab === "ai_cake" && (
-            <div className="px-5 pt-6 space-y-5">
+            <div className="px-5 pt-5 space-y-5 pb-6">
               <div className="animate-droplet-live relative overflow-hidden text-center bg-[#3D1C07] p-5 border-2 border-amber-200/55 shadow-[0_12px_26px_-6px_rgba(77,36,9,0.45)] group">
                 <img
                   src="/src/assets/images/product_cake_birthday_1796101392891.jpg"
-                  alt="AI Tort"
+                  alt="AI Tort Studiyasi"
                   referrerPolicy="no-referrer"
                   className="absolute inset-0 w-full h-full object-cover scale-105 pointer-events-none"
                 />
@@ -1520,56 +1869,138 @@ export default function App() {
                 <div className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent pointer-events-none"></div>
                 <div className="relative z-10">
                   <div className="w-12 h-12 rounded-2xl bg-white/90 backdrop-blur-md border border-amber-200/80 shadow-xs flex items-center justify-center mx-auto mb-2.5">
-                    <BrainCircuit className="w-6 h-6 text-[#6F3A17]" />
+                    <Wand2 className="w-6 h-6 text-[#6F3A17]" />
                   </div>
-                  <h2 className="text-lg font-black text-white">AI Orzuingizdagi Tortni Yarating</h2>
-                  <p className="text-xs text-amber-100/90 mt-1">O'zingiz xohlagan ta'm va dizaynni tanlang, sun'iy intellekt tayyorlab beradi.</p>
+                  <h2 className="text-lg font-black text-white">AI Tort Studiyasi</h2>
+                  <p className="text-xs text-amber-100/90 mt-1">
+                    FLUX.1 va GPT Image modellari yordamida orzuingizdagi tort fotoko'rinishini yarating.
+                  </p>
                 </div>
               </div>
 
-              <div className="space-y-4 bg-white p-5 rounded-3xl border border-gray-200">
+              <div className="space-y-3.5 bg-white p-5 rounded-3xl border border-[#EADBC9] shadow-xs">
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Asosiy Ta'm (Flavor)</label>
-                  <select
-                    value={cakeFlavor}
-                    onChange={(e) => setCakeFlavor(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                  >
-                    <option value="Shokoladli">Shokoladli Truffle</option>
-                    <option value="Vanilli">Vanilli Qaymoqli</option>
-                    <option value="Mevali">Mevali yogurt</option>
-                    <option value="Asalli Medovik">Asalli Medovik</option>
-                  </select>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1.5">AI Rasm Modeli</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAiModel("black-forest-labs/FLUX.1-schnell")}
+                      className={`p-2 rounded-2xl border text-left transition cursor-pointer ${
+                        selectedAiModel === "black-forest-labs/FLUX.1-schnell"
+                          ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
+                          : "bg-gray-50 text-gray-800 border-gray-200 hover:bg-amber-50"
+                      }`}
+                    >
+                      <span className="block text-[10.5px] font-extrabold truncate">FLUX.1 Schnell</span>
+                      <span className={`text-[9px] block truncate ${selectedAiModel === "black-forest-labs/FLUX.1-schnell" ? "text-amber-200" : "text-gray-500"}`}>
+                        Tezkor Studio
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAiModel("black-forest-labs/FLUX.1-dev")}
+                      className={`p-2 rounded-2xl border text-left transition cursor-pointer ${
+                        selectedAiModel === "black-forest-labs/FLUX.1-dev"
+                          ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
+                          : "bg-gray-50 text-gray-800 border-gray-200 hover:bg-amber-50"
+                      }`}
+                    >
+                      <span className="block text-[10.5px] font-extrabold truncate">FLUX.1 Dev</span>
+                      <span className={`text-[9px] block truncate ${selectedAiModel === "black-forest-labs/FLUX.1-dev" ? "text-amber-200" : "text-gray-500"}`}>
+                        Pro Sifat
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAiModel("gpt-image-2.5-flare")}
+                      className={`p-2 rounded-2xl border text-left transition cursor-pointer ${
+                        selectedAiModel === "gpt-image-2.5-flare"
+                          ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
+                          : "bg-gray-50 text-gray-800 border-gray-200 hover:bg-amber-50"
+                      }`}
+                    >
+                      <span className="block text-[10.5px] font-extrabold truncate">GPT Image 2.5</span>
+                      <span className={`text-[9px] block truncate ${selectedAiModel === "gpt-image-2.5-flare" ? "text-amber-200" : "text-gray-500"}`}>
+                        OpenAI HD
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Asosiy Ta'm</label>
+                    <select
+                      value={cakeFlavor}
+                      onChange={(e) => setCakeFlavor(e.target.value)}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                    >
+                      <option value="Shokoladli">Shokoladli Truffle</option>
+                      <option value="Vanilli">Vanilli Qaymoqli</option>
+                      <option value="Mevali">Mevali Yogurt</option>
+                      <option value="Asalli Medovik">Asalli Medovik</option>
+                      <option value="Pistali">Xandon Pistali</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Hajmi va Narxi</label>
+                    <select
+                      value={cakeSize}
+                      onChange={(e) => setCakeSize(e.target.value)}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                    >
+                      <option value="1 kg">1 kg — 160,000 so'm</option>
+                      <option value="1.5 kg">1.5 kg — 210,000 so'm</option>
+                      <option value="2.5 kg">2.5 kg — 320,000 so'm</option>
+                      <option value="3 Qavatli VIP">3 Qavatli VIP — 550,000 so'm</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Bezak (Topping)</label>
+                    <select
+                      value={cakeTopping}
+                      onChange={(e) => setCakeTopping(e.target.value)}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                    >
+                      <option value="Mevali va Oltin">Mevalar va Oltin barg</option>
+                      <option value="Makaron va Gullar">Makaron va Gullar</option>
+                      <option value="Shokoladli Glazur">Qora shokolad glazur</option>
+                      <option value="Velvet Krem">Qizil baxmal krem</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Bayram / Tadbir</label>
+                    <select
+                      value={cakeOccasion}
+                      onChange={(e) => setCakeOccasion(e.target.value)}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                    >
+                      <option value="Tug'ilgan kun">Tug'ilgan kun</option>
+                      <option value="To'y va Marosim">To'y va Marosim</option>
+                      <option value="Bayramona tantana">Bayramona tantana</option>
+                      <option value="VIP sovg'a">VIP sovg'a</option>
+                    </select>
+                  </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Hajmi (Size)</label>
-                  <select
-                    value={cakeSize}
-                    onChange={(e) => setCakeSize(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                  >
-                    <option value="1.0 kg">1.0 kg (2-4 kishi)</option>
-                    <option value="1.5 kg">1.5 kg (5-8 kishi)</option>
-                    <option value="2.5 kg">2.5 kg (10-15 kishi)</option>
-                  </select>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Qo'shimcha dizayn tafsiloti (ixtiyoriy)</label>
+                  <textarea
+                    rows={2}
+                    value={customCakePrompt}
+                    onChange={(e) => setCustomCakePrompt(e.target.value)}
+                    placeholder="Masalan: oq krem ustida oltin bezaklar, qulupnay va malinali qatlam..."
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-medium resize-none"
+                  />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Bezak (Topping)</label>
-                  <select
-                    value={cakeTopping}
-                    onChange={(e) => setCakeTopping(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                  >
-                    <option value="Mevali va Oltin">Yangi mevalar va Oltin barg</option>
-                    <option value="Makaron va Gullar">Fransuz makaronlari va gullar</option>
-                    <option value="Shokoladli Glazur">Qora shokoladli glazur</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Tort namunasi rasmi (ixtiyoriy)</label>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Namuna rasm yuklash (ixtiyoriy)</label>
                   <input
                     ref={cakePhotoInputRef}
                     type="file"
@@ -1584,72 +2015,145 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => cakePhotoInputRef.current?.click()}
-                    disabled={isUploadingCakePhoto}
-                    className="w-full py-2.5 px-3 bg-amber-50/70 hover:bg-amber-100/70 border border-dashed border-amber-300 rounded-xl text-xs font-bold text-[#6F3A17] flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-60"
+                    className="w-full py-2.5 px-3 bg-amber-50/70 hover:bg-amber-100/70 border border-dashed border-amber-300 rounded-xl text-xs font-bold text-[#6F3A17] flex items-center justify-center gap-2 cursor-pointer transition"
                   >
                     <ImagePlus className="w-4 h-4" />
                     <span>
-                      {isUploadingCakePhoto
-                        ? "Blob bazasiga yuklanmoqda..."
-                        : customCakeImageUrl
-                        ? "Boshqa rasm yuklash"
-                        : "Namuna rasm yuklash"}
+                      {refImageBase64
+                        ? "Namuna rasm biriktirildi (Almashtirish)"
+                        : "O'z namunangizni yuklang"}
                     </span>
                   </button>
-                  {customCakeImageUrl && (
+                  {(refImageBase64 || customCakeImageUrl) && (
                     <div className="mt-2 relative rounded-xl overflow-hidden border border-amber-200 h-24">
-                      <img src={customCakeImageUrl} alt="Tort namunasi" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                      <img
+                        src={refImageBase64 || customCakeImageUrl || ""}
+                        alt="Tanlangan tort namunasi"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
                     </div>
                   )}
                 </div>
 
                 <button
-                  onClick={async () => {
-                    setCustomCakeCreated(true);
-                    try {
-                      await fetch("/api/ai-cakes", {
-                        method: "POST",
-                        headers: {
-                          "Content-Type": "application/json",
-                          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-                        },
-                        body: JSON.stringify({
-                          flavor: cakeFlavor,
-                          size: cakeSize,
-                          topping: cakeTopping,
-                          imageUrl: customCakeImageUrl,
-                        }),
-                      });
-                    } catch {
-                      // Graceful fallback
-                    }
-                    showToastMsg("AI maxsus tortingiz tayyorlandi!");
-                  }}
-                  className="w-full py-3.5 bg-gradient-to-r from-[#6F3A17] to-[#8E4D20] text-white font-bold text-xs rounded-2xl shadow-md cursor-pointer"
+                  type="button"
+                  disabled={isGeneratingAiCake}
+                  onClick={handleGenerateAiCake}
+                  className="w-full py-3.5 bg-gradient-to-r from-[#5B2E10] to-[#8E4D20] text-white font-extrabold text-xs rounded-2xl shadow-md cursor-pointer disabled:opacity-65 flex items-center justify-center gap-2 transition"
                 >
-                  AI Dizaynini Generatsiya Qilish
+                  {isGeneratingAiCake ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>AI tort rasmini yaratmoqda...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4 text-amber-300" />
+                      <span>AI Tort Rasmini Yaratish</span>
+                    </>
+                  )}
                 </button>
+
+                {aiCakeError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-2 text-xs text-rose-700 font-semibold">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{aiCakeError}</span>
+                  </div>
+                )}
               </div>
 
-              {customCakeCreated && (
-                <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 text-center">
-                  <p className="text-xs font-bold text-emerald-800 mb-2 flex items-center justify-center gap-1.5">
-                    <BrainCircuit className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>Sizning tanlovingiz: {cakeFlavor}, {cakeSize}, {cakeTopping}</span>
-                  </p>
+              {generatedCakeResult && generatedCakeResult.imageUrl && (
+                <div className="bg-white rounded-[26px] p-4 border-2 border-emerald-200 shadow-md space-y-3 animate-fadeIn">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-emerald-700 inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>AI Tortingiz Tayyor!</span>
+                    </span>
+                    <span className="text-[10px] font-bold bg-amber-100 text-[#6F3A17] px-2.5 py-0.5 rounded-full">
+                      {generatedCakeResult.aiModel === "black-forest-labs/FLUX.1-dev"
+                        ? "FLUX.1 Dev"
+                        : generatedCakeResult.aiModel === "gpt-image-2.5-flare"
+                        ? "GPT Image 2.5"
+                        : "FLUX.1 Schnell"}
+                    </span>
+                  </div>
+
+                  <div className="rounded-2xl overflow-hidden border border-[#EADBC9] aspect-square bg-[#FAF8F5]">
+                    <img
+                      src={generatedCakeResult.imageUrl}
+                      alt={`${generatedCakeResult.flavor} AI Tort`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-black text-gray-900">
+                      {generatedCakeResult.flavor} · {generatedCakeResult.size}
+                    </h3>
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      {generatedCakeResult.topping} · {generatedCakeResult.occasion}
+                    </p>
+                  </div>
+
                   <button
+                    type="button"
                     onClick={() =>
                       addToCart(
-                        `Maxsus AI Tort (${cakeFlavor})`,
-                        210000,
-                        customCakeImageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg"
+                        `AI Tort: ${generatedCakeResult.flavor} (${generatedCakeResult.size})`,
+                        generatedCakeResult.price,
+                        generatedCakeResult.imageUrl || DEFAULT_FOOD_IMAGE
                       )
                     }
-                    className="px-4 py-2 bg-emerald-600 text-white text-xs font-bold rounded-xl cursor-pointer"
+                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-2xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2"
                   >
-                    Savatchaga Qo'shish (210,000 so'm)
+                    <ShoppingBag className="w-4 h-4" />
+                    <span>Savatchaga Qo'shish ({generatedCakeResult.price.toLocaleString()} so'm)</span>
                   </button>
                 </div>
+              )}
+
+              {aiCakesList.length > 0 && (
+                <section className="space-y-2.5">
+                  <h3 className="text-xs font-black text-gray-900 uppercase tracking-wide px-0.5">
+                    Oldingi AI Yaratmalaringiz
+                  </h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    {aiCakesList.slice(0, 4).map((cake, i) => (
+                      <div
+                        key={cake.id || i}
+                        className="bg-white rounded-[22px] p-2.5 border border-[#EADBC9] shadow-2xs space-y-2"
+                      >
+                        <div className="h-24 rounded-xl overflow-hidden bg-amber-50">
+                          <img
+                            src={cake.imageUrl || DEFAULT_FOOD_IMAGE}
+                            alt={cake.flavor}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div>
+                          <p className="text-xs font-extrabold text-gray-900 truncate">{cake.flavor}</p>
+                          <p className="text-[10px] text-gray-500 truncate">{cake.size} · {cake.topping}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            addToCart(
+                              `AI Tort: ${cake.flavor} (${cake.size})`,
+                              Number(cake.price || 210000),
+                              cake.imageUrl || DEFAULT_FOOD_IMAGE
+                            )
+                          }
+                          className="w-full py-1.5 bg-[#FAF4EE] hover:bg-amber-100 text-[#5B2E10] text-[10.5px] font-extrabold rounded-xl transition cursor-pointer"
+                        >
+                          {Number(cake.price || 210000).toLocaleString()} so'm · Savatga
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               )}
             </div>
           )}
@@ -1780,7 +2284,10 @@ export default function App() {
                           <button
                             key={method}
                             type="button"
-                            onClick={() => setPaymentMethod(method)}
+                            onClick={() => {
+                              setPaymentMethod(method);
+                              patchProfileFields({ preferredPayment: method });
+                            }}
                             className={`px-3 py-2 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border transition cursor-pointer ${
                               paymentMethod === method
                                 ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
@@ -1796,6 +2303,42 @@ export default function App() {
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    <div className="border-t border-gray-100 pt-3">
+                      <label className="block text-[10px] font-bold uppercase tracking-wide text-gray-400 mb-1.5">
+                        Kuryer uchun izoh (ixtiyoriy)
+                      </label>
+                      <input
+                        type="text"
+                        value={customerNote}
+                        onChange={(e) => setCustomerNote(e.target.value)}
+                        placeholder="Masalan: Domofon kodi 45, tabrik yozuvi..."
+                        className="w-full bg-[#FAF8F5] border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-medium"
+                      />
+                    </div>
+
+                    <div className="border-t border-gray-100 pt-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                          <Ticket className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-gray-800 truncate">
+                            {activeCheckoutPromo ? `Promokod: ${activeCheckoutPromo.code}` : "Promokod bormi?"}
+                          </p>
+                          <p className="text-[10px] text-gray-500 truncate">
+                            {activeCheckoutPromo ? activeCheckoutPromo.title : "Chegirma yoki bonus oling"}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowPromoModal(true)}
+                        className="text-[11px] font-extrabold text-[#6F3A17] bg-amber-50 hover:bg-amber-100 px-2.5 py-1 rounded-xl shrink-0 cursor-pointer transition"
+                      >
+                        {activeCheckoutPromo ? "O'zgartirish" : "Kiritish"}
+                      </button>
                     </div>
 
                     {bonusCoins > 0 && (
@@ -1841,6 +2384,12 @@ export default function App() {
                         {deliveryFee === 0 ? "Bepul" : `${deliveryFee.toLocaleString()} so'm`}
                       </span>
                     </div>
+                    {promoDiscountAmount > 0 && (
+                      <div className="flex justify-between text-xs text-indigo-700 font-semibold">
+                        <span>Promokod ({activeCheckoutPromo?.code})</span>
+                        <span className="tabular-nums">-{promoDiscountAmount.toLocaleString()} so'm</span>
+                      </div>
+                    )}
                     {appliedBonus > 0 && (
                       <div className="flex justify-between text-xs text-amber-700 font-semibold">
                         <span>Bonus chegirmasi</span>
@@ -1854,11 +2403,16 @@ export default function App() {
 
                     <button
                       type="button"
+                      disabled={isPlacingOrder}
                       onClick={handlePlaceOrder}
-                      className="w-full mt-2 bg-gradient-to-r from-[#5B2E10] to-[#7B4018] text-white py-3.5 rounded-2xl font-extrabold text-xs shadow-lg hover:brightness-105 active:scale-[0.99] transition cursor-pointer flex items-center justify-center gap-2"
+                      className="w-full mt-2 bg-gradient-to-r from-[#5B2E10] to-[#7B4018] text-white py-3.5 rounded-2xl font-extrabold text-xs shadow-lg hover:brightness-105 active:scale-[0.99] transition cursor-pointer disabled:opacity-65 flex items-center justify-center gap-2"
                     >
-                      <ShoppingBag className="w-4 h-4" />
-                      <span>Buyurtma Berish</span>
+                      {isPlacingOrder ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ShoppingBag className="w-4 h-4" />
+                      )}
+                      <span>{isPlacingOrder ? "Saqlanmoqda..." : "Buyurtma Berish"}</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -1944,99 +2498,131 @@ export default function App() {
               </div>
 
               {/* Orders List */}
-              <div className="space-y-3.5">
-                {ordersList
-                  .filter((ord) => {
-                    if (orderFilter === "active") return ord.status !== "Yetkazildi";
-                    if (orderFilter === "done") return ord.status === "Yetkazildi";
-                    return true;
-                  })
-                  .map((ord) => {
-                    const isDone = ord.status === "Yetkazildi";
-                    return (
-                      <div
-                        key={ord.id}
-                        className="bg-white rounded-[26px] p-4 border border-[#EADBC9] shadow-[0_8px_20px_-8px_rgba(77,36,9,0.16)] space-y-3"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-black text-sm text-[#5B2E10] tabular-nums">{ord.orderNumber}</span>
-                            <span className="text-[11px] text-gray-400 font-medium">{ord.dateLabel}</span>
+              {ordersList.filter((ord) => {
+                if (orderFilter === "active") return ord.rawStatus !== "completed" && ord.rawStatus !== "delivered" && ord.rawStatus !== "cancelled";
+                if (orderFilter === "done") return ord.rawStatus === "completed" || ord.rawStatus === "delivered";
+                return true;
+              }).length > 0 ? (
+                <div className="space-y-3.5">
+                  {ordersList
+                    .filter((ord) => {
+                      if (orderFilter === "active") return ord.rawStatus !== "completed" && ord.rawStatus !== "delivered" && ord.rawStatus !== "cancelled";
+                      if (orderFilter === "done") return ord.rawStatus === "completed" || ord.rawStatus === "delivered";
+                      return true;
+                    })
+                    .map((ord) => {
+                      const isDone = ord.rawStatus === "completed" || ord.rawStatus === "delivered";
+                      const isCancelled = ord.rawStatus === "cancelled";
+                      const stageIndex = isDone ? 3 : ord.rawStatus === "delivering" ? 2 : ord.rawStatus === "preparing" ? 1 : 0;
+                      return (
+                        <div
+                          key={ord.id}
+                          className="bg-white rounded-[26px] p-4 border border-[#EADBC9] shadow-[0_8px_20px_-8px_rgba(77,36,9,0.16)] space-y-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="font-black text-sm text-[#5B2E10] tabular-nums">{ord.orderNumber}</span>
+                              <span className="text-[11px] text-gray-400 font-medium">{ord.dateLabel}</span>
+                            </div>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-1 rounded-full ${
+                                isDone
+                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  : isCancelled
+                                  ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                  : "bg-amber-50 text-amber-800 border border-amber-200"
+                              }`}
+                            >
+                              {isDone ? <CheckCircle2 className="w-3 h-3" /> : <Truck className="w-3 h-3" />}
+                              <span>{ord.status}</span>
+                            </span>
                           </div>
-                          <span
-                            className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-1 rounded-full ${
-                              isDone
-                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                : "bg-amber-50 text-amber-800 border border-amber-200"
-                            }`}
-                          >
-                            {isDone ? <CheckCircle2 className="w-3 h-3" /> : <Truck className="w-3 h-3" />}
-                            <span>{ord.status}</span>
-                          </span>
-                        </div>
 
-                        <div className="flex items-center gap-3">
-                          <img
-                            src={ord.image}
-                            alt={ord.orderNumber}
-                            referrerPolicy="no-referrer"
-                            className="w-14 h-14 rounded-2xl object-cover shrink-0 border border-amber-100"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-bold text-gray-900 leading-snug">{ord.summary}</p>
-                            <p className="text-[10px] text-gray-500 mt-1 flex items-center gap-1 truncate">
-                              <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
-                              <span className="truncate">{ord.deliveryAddress}</span>
-                            </p>
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={ord.image}
+                              alt={ord.orderNumber}
+                              referrerPolicy="no-referrer"
+                              className="w-14 h-14 rounded-2xl object-cover shrink-0 border border-amber-100"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-gray-900 leading-snug">{ord.summary}</p>
+                              <p className="text-[10px] text-gray-500 mt-1 flex items-center gap-1 truncate">
+                                <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
+                                <span className="truncate">{ord.deliveryAddress}</span>
+                              </p>
+                            </div>
                           </div>
-                        </div>
 
-                        {/* Live Delivery Stepper */}
-                        <div className="bg-[#FAF8F5] rounded-2xl p-2.5 border border-[#EFEAE2]">
-                          <div className="grid grid-cols-3 gap-1.5 text-center">
-                            {[
-                              { label: "Qabul qilindi", active: true },
-                              { label: "Tayyorlanmoqda", active: true },
-                              { label: isDone ? "Yetkazildi" : "Yo'lda", active: true },
-                            ].map((step, idx) => (
-                              <div key={step.label} className="space-y-1">
-                                <div
-                                  className={`h-1.5 rounded-full ${
-                                    isDone
-                                      ? "bg-emerald-500"
-                                      : idx < 2
-                                      ? "bg-[#6F3A17]"
-                                      : "bg-amber-400 animate-pulse"
-                                  }`}
-                                />
-                                <span className="block text-[9.5px] font-bold text-gray-700">{step.label}</span>
+                          {/* Live Delivery Stepper */}
+                          {!isCancelled && (
+                            <div className="bg-[#FAF8F5] rounded-2xl p-2.5 border border-[#EFEAE2]">
+                              <div className="grid grid-cols-3 gap-1.5 text-center">
+                                {[
+                                  { label: "Qabul qilindi" },
+                                  { label: "Tayyorlanmoqda" },
+                                  { label: isDone ? "Yetkazildi" : "Yo'lda" },
+                                ].map((step, idx) => (
+                                  <div key={step.label} className="space-y-1">
+                                    <div
+                                      className={`h-1.5 rounded-full ${
+                                        isDone
+                                          ? "bg-emerald-500"
+                                          : idx < stageIndex
+                                          ? "bg-[#6F3A17]"
+                                          : idx === stageIndex
+                                          ? "bg-amber-400 animate-pulse"
+                                          : "bg-gray-200"
+                                      }`}
+                                    />
+                                    <span className="block text-[9.5px] font-bold text-gray-700">{step.label}</span>
+                                  </div>
+                                ))}
                               </div>
-                            ))}
-                          </div>
-                        </div>
+                            </div>
+                          )}
 
-                        <div className="flex items-center justify-between pt-1 border-t border-gray-100">
-                          <div>
-                            <span className="text-[10px] text-gray-400 font-semibold block">
-                              To'lov: {ord.paymentMethod}
-                            </span>
-                            <span className="text-sm font-black text-[#5B2E10] tabular-nums">
-                              {ord.totalAmount.toLocaleString()} so'm
-                            </span>
+                          <div className="flex items-center justify-between pt-1 border-t border-gray-100">
+                            <div>
+                              <span className="text-[10px] text-gray-400 font-semibold block">
+                                To'lov: {ord.paymentMethod}
+                              </span>
+                              <span className="text-sm font-black text-[#5B2E10] tabular-nums">
+                                {ord.totalAmount.toLocaleString()} so'm
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleReorder(ord)}
+                              className="px-3.5 py-2 rounded-xl bg-[#FAF4EE] hover:bg-amber-100 text-[#5B2E10] border border-[#E7D5C3] text-[11px] font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Qayta buyurtma</span>
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleReorder(ord)}
-                            className="px-3.5 py-2 rounded-xl bg-[#FAF4EE] hover:bg-amber-100 text-[#5B2E10] border border-[#E7D5C3] text-[11px] font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Qayta buyurtma</span>
-                          </button>
                         </div>
-                      </div>
-                    );
-                  })}
-              </div>
+                      );
+                    })}
+                </div>
+              ) : (
+                <div className="bg-white rounded-[28px] p-7 border border-[#EADBC9] text-center shadow-xs space-y-3">
+                  <div className="w-14 h-14 rounded-2xl bg-amber-50 text-[#6F3A17] flex items-center justify-center mx-auto border border-amber-200">
+                    <Package className="w-7 h-7" />
+                  </div>
+                  <h3 className="text-sm font-black text-gray-900">Hozircha buyurtmalar yo'q</h3>
+                  <p className="text-xs text-gray-500 leading-relaxed">
+                    Birinchi buyurtmangizni bering — holatini bu yerda va Telegram orqali jonli kuzatib borasiz.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("search")}
+                    className="px-5 py-2.5 bg-[#6F3A17] text-white text-xs font-bold rounded-2xl shadow-sm hover:bg-[#5B2E10] transition cursor-pointer inline-flex items-center gap-2"
+                  >
+                    <span>Katalogga o'tish</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -2175,7 +2761,7 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                    {["Barchasi", "Tortlar", "Shokolad", "Milliy", "Sovg'alar"].map((cat) => (
+                    {["Barchasi", ...(categoriesList.length > 0 ? categoriesList.map((c) => c.name) : ["Tortlar", "Shokolad", "Milliy", "Sovg'alar"])].map((cat) => (
                       <button
                         key={cat}
                         type="button"
@@ -2299,10 +2885,7 @@ export default function App() {
                                       <button
                                         key={occ}
                                         type="button"
-                                        onClick={() => {
-                                          setFavOccasionTags((prev) => ({ ...prev, [p.id]: occ }));
-                                          showToastMsg(`"${occ}" tegi belgilandi`);
-                                        }}
+                                        onClick={() => updateFavoriteOccasion(p.id, occ)}
                                         className={`px-2.5 py-1 rounded-xl text-[10px] font-bold transition cursor-pointer ${
                                           activeOccasion === occ
                                             ? "bg-[#5B2E10] text-white"
@@ -2503,6 +3086,26 @@ export default function App() {
                 </button>
               )}
 
+              {/* Web Browser Admin Console Entry */}
+              <button
+                type="button"
+                onClick={openAdminPanel}
+                className="w-full p-3.5 rounded-2xl bg-[#111827] hover:bg-[#1F2937] text-white shadow-md flex items-center justify-between cursor-pointer transition"
+              >
+                <div className="flex items-center gap-3 text-left">
+                  <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
+                    <Shield className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-extrabold">Admin Panel (Web Brauzer)</h4>
+                    <p className="text-[10px] text-slate-300">Neon DB, Buyurtmalar CRM, AI va Blob boshqaruvi</p>
+                  </div>
+                </div>
+                <span className="text-[10px] font-extrabold bg-white text-slate-900 px-3 py-1 rounded-full shrink-0">
+                  Ochish
+                </span>
+              </button>
+
               {botUsername && (
                 <a
                   href={`https://t.me/${botUsername}`}
@@ -2542,19 +3145,28 @@ export default function App() {
                       <Sparkles className="w-4 h-4" />
                     </div>
                     <div>
-                      <h4 className="text-xs font-extrabold text-gray-900">Sodiqlik darajasi: VIP Oltin</h4>
-                      <p className="text-[10px] text-gray-500">Har bir xariddan 5% cashback hisoblanadi</p>
+                      <h4 className="text-xs font-extrabold text-gray-900">
+                        Sodiqlik darajasi: {ordersList.length >= 10 ? "VIP Platina" : "VIP Oltin"}
+                      </h4>
+                      <p className="text-[10px] text-gray-500">
+                        Har bir xariddan {storeSettings.cashbackPercent}% cashback hisoblanadi
+                      </p>
                     </div>
                   </div>
-                  <span className="text-[10px] font-extrabold bg-amber-100 text-[#6F3A17] px-2.5 py-1 rounded-full">
-                    75%
+                  <span className="text-[10px] font-extrabold bg-amber-100 text-[#6F3A17] px-2.5 py-1 rounded-full tabular-nums">
+                    {Math.min(100, ordersList.length * 10)}%
                   </span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-amber-100 overflow-hidden">
-                  <div className="h-full w-3/4 rounded-full bg-gradient-to-r from-[#6F3A17] to-amber-500" />
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#6F3A17] to-amber-500 transition-all"
+                    style={{ width: `${Math.min(100, Math.max(10, ordersList.length * 10))}%` }}
+                  />
                 </div>
                 <p className="text-[10px] text-gray-500">
-                  Platina maqomi (8% cashback) uchun yana 3 ta buyurtma qoldi.
+                  {ordersList.length >= 10
+                    ? "Siz eng yuqori Platina darajasidasiz!"
+                    : `Platina maqomi uchun yana ${Math.max(1, 10 - ordersList.length)} ta buyurtma qoldi.`}
                 </p>
               </div>
 
@@ -2594,13 +3206,13 @@ export default function App() {
                     <span className="text-gray-500 flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-[#6F3A17]" /> Tug'ilgan kun:
                     </span>
-                    <span className="font-bold text-gray-900">{userBirthDate}</span>
+                    <span className="font-bold text-gray-900">{userBirthDate || "Kiritilmagan"}</span>
                   </div>
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-gray-500 flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-[#6F3A17]" /> Sevimli ta'm:
                     </span>
-                    <span className="font-bold text-gray-900 truncate max-w-[58%] text-right">{favoriteFlavor}</span>
+                    <span className="font-bold text-gray-900 truncate max-w-[58%] text-right">{favoriteFlavor || "Tanlanmagan"}</span>
                   </div>
                 </div>
               </div>
@@ -2693,6 +3305,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setPaymentMethod(method);
+                        patchProfileFields({ preferredPayment: method });
                         showToastMsg(`Asosiy to'lov usuli: ${method}`);
                       }}
                       className={`px-3 py-2 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border transition cursor-pointer ${
@@ -2727,7 +3340,11 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setNotifyOrders((v) => !v)}
+                    onClick={() => {
+                      const next = !notifyOrders;
+                      setNotifyOrders(next);
+                      patchProfileFields({ notifyOrders: next });
+                    }}
                     aria-label="Buyurtma xabarlari"
                     className={`w-11 h-6 rounded-full p-0.5 transition cursor-pointer ${
                       notifyOrders ? "bg-[#6F3A17]" : "bg-gray-200"
@@ -2753,7 +3370,11 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setNotifyPromos((v) => !v)}
+                    onClick={() => {
+                      const next = !notifyPromos;
+                      setNotifyPromos(next);
+                      patchProfileFields({ notifyPromos: next });
+                    }}
                     aria-label="Aksiya xabarlari"
                     className={`w-11 h-6 rounded-full p-0.5 transition cursor-pointer ${
                       notifyPromos ? "bg-[#6F3A17]" : "bg-gray-200"
@@ -2773,20 +3394,22 @@ export default function App() {
                       <Clock className="w-3.5 h-3.5" />
                       <span>Ish vaqti</span>
                     </div>
-                    <p className="text-gray-600 font-medium">Har kuni 09:00 – 23:00</p>
+                    <p className="text-gray-600 font-medium">{storeSettings.workingHours}</p>
                   </div>
                   <div className="bg-[#FAF8F5] rounded-2xl p-2.5 border border-[#EFEAE2]">
                     <div className="flex items-center gap-1.5 font-extrabold text-[#5B2E10] mb-0.5">
                       <Headphones className="w-3.5 h-3.5" />
                       <span>Aloqa markazi</span>
                     </div>
-                    <p className="text-gray-600 font-medium tabular-nums">+998 71 200 00 00</p>
+                    <p className="text-gray-600 font-medium tabular-nums">{storeSettings.supportPhone}</p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-xl px-3 py-2 font-semibold">
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>200,000 so'mdan yuqori buyurtmalarda Toshkent bo'ylab yetkazib berish bepul</span>
+                  <span>
+                    {storeSettings.freeDeliveryThreshold.toLocaleString()} so'mdan yuqori buyurtmalarda yetkazib berish bepul
+                  </span>
                 </div>
 
                 <div className="bg-[#FFFDF9] rounded-2xl p-3 border border-[#EADBC9] flex flex-col items-center text-center">
@@ -2797,7 +3420,7 @@ export default function App() {
                     className="h-11 w-auto object-contain"
                   />
                   <span className="text-[10px] font-semibold text-[#6F3A17]/80 mt-1.5">
-                    Rasmiy qandolat va shirinliklar bozori
+                    {storeSettings.tagline}
                   </span>
                 </div>
               </div>
@@ -2805,9 +3428,16 @@ export default function App() {
               {/* Logout button */}
               <button
                 onClick={() => {
+                  authTokenRef.current = null;
                   setAuthToken(null);
                   setIsTelegramVerified(false);
                   setTelegramUsername(null);
+                  setUserName("Mehmon");
+                  setUserPhone("Kiritilmagan");
+                  setBonusCoins(0);
+                  setCartItemsList([]);
+                  setOrdersList([]);
+                  setFavorites({});
                   showToastMsg("Hisobdan chiqildi");
                 }}
                 className="w-full py-3 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold rounded-2xl transition cursor-pointer flex items-center justify-center space-x-2 shadow-xs"
