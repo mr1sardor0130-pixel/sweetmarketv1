@@ -1092,15 +1092,16 @@ export function createApiApp() {
         ? (req.body.model as (typeof allowedModels)[number])
         : "black-forest-labs/FLUX.1-schnell";
 
+      const stabilityKey = (process.env.STABILITY_API_KEY || "").trim() || "sk-PoiNZ5JzWL0VNoIitf4ZByppG7dxaP1WJKUnKXhhJVGUErYF";
       const hfToken = (process.env.HF_TOKEN || "").trim();
       const falKey = (process.env.FAL_KEY || "").trim();
       const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
 
-      if (!hfToken && !falKey && !openAiKey) {
+      if (!stabilityKey && !hfToken && !falKey && !openAiKey) {
         return res.status(400).json({
           errorCode: "IMAGE_PROVIDER_KEY_REQUIRED",
           error:
-            "Rasm yaratish modeli ulanmagan. Vercel yoki Secrets bo'limiga HF_TOKEN (FLUX.1), FAL_KEY yoki OPENAI_API_KEY qo'shing.",
+            "Rasm yaratish modeli ulanmagan.",
         });
       }
 
@@ -1121,7 +1122,6 @@ export function createApiApp() {
       let modelUsed: string = requestedModel;
       let providerUsed = "";
 
-      const stabilityKey = (process.env.STABILITY_API_KEY || "").trim() || "sk-PoiNZ5JzWL0VNoIitf4ZByppG7dxaP1WJKUnKXhhJVGUErYF";
       modelUsed = "stability-ai/stable-image-core";
       providerUsed = "Stability AI";
 
