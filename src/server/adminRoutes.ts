@@ -20,9 +20,10 @@ import {
 import {
   ADMIN_COOKIE_NAME,
   AuthenticatedRequest,
+  USER_COOKIE_NAME,
   clearSessionCookie,
   createSessionToken,
-  extractAuthToken,
+  getAllValidAuthPayloads,
   getEnvAdminTelegramIds,
   hashPassword,
   isEnvAdminTelegramId,
@@ -76,6 +77,89 @@ async function logAudit(
 export function createAdminRouter() {
   const router = Router();
 
+  async function resolveCallerAdminIdentity(
+    req: AuthenticatedRequest,
+    db: ReturnType<typeof getDb> | null
+  ): Promise<{
+    verified: boolean;
+    userId: number;
+    telegramId: string | null;
+    role: string;
+    isMasterAdmin: boolean;
+  }> {
+    const envAdminIds = getEnvAdminTelegramIds();
+    const payloads = getAllValidAuthPayloads(req).map((x) => x.payload);
+    if (req.auth && !payloads.some((p) => p.userId === req.auth!.userId && p.telegramId === req.auth!.telegramId && p.role === req.auth!.role)) {
+      payloads.unshift(req.auth);
+    }
+
+    // 1. Check direct env ADMIN_TELEGRAM_ID match across all valid tokens/cookies
+    for (const p of payloads) {
+      if (isEnvAdminTelegramId(p.telegramId)) {
+        return {
+          verified: true,
+          userId: p.userId || 0,
+          telegramId: p.telegramId || null,
+          role: "admin",
+          isMasterAdmin: true,
+        };
+      }
+    }
+
+    // 2. Check database user record for any authenticated userId
+    if (db) {
+      for (const p of payloads) {
+        if (p.userId && p.userId > 0) {
+          const uRows = await db.select().from(users).where(eq(users.id, p.userId)).limit(1);
+          if (uRows.length > 0 && !uRows[0].isBlocked) {
+            const u = uRows[0];
+            if (isEnvAdminTelegramId(u.telegramId)) {
+              if (u.role !== "admin" || !u.isMasterAdmin) {
+                await db
+                  .update(users)
+                  .set({ role: "admin", isMasterAdmin: true, updatedAt: new Date() })
+                  .where(eq(users.id, u.id));
+              }
+              return {
+                verified: true,
+                userId: u.id,
+                telegramId: u.telegramId,
+                role: "admin",
+                isMasterAdmin: true,
+              };
+            }
+            if (u.role === "admin" || u.role === "manager") {
+              return {
+                verified: true,
+                userId: u.id,
+                telegramId: u.telegramId,
+                role: u.role,
+                isMasterAdmin: Boolean(u.isMasterAdmin),
+              };
+            }
+          }
+        }
+      }
+    }
+
+    // 3. When ADMIN_TELEGRAM_ID is not configured, an existing admin/manager token is accepted
+    if (envAdminIds.length === 0) {
+      for (const p of payloads) {
+        if (p.role === "admin" || p.role === "manager") {
+          return {
+            verified: true,
+            userId: p.userId || 0,
+            telegramId: p.telegramId || null,
+            role: p.role,
+            isMasterAdmin: Boolean(p.isMasterAdmin),
+          };
+        }
+      }
+    }
+
+    return { verified: false, userId: 0, telegramId: null, role: "customer", isMasterAdmin: false };
+  }
+
   // Check admin auth configuration, TOTP state & caller eligibility
   router.get("/auth/status", optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -83,12 +167,12 @@ export function createAdminRouter() {
       const envAdminIds = getEnvAdminTelegramIds();
       const envAdminIdConfigured = envAdminIds.length > 0;
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      const db = dbReady ? getDb() : null;
       let hasClaimedCredential = false;
       let hasPasswordHash = false;
       let totpEnabled = false;
 
-      if (dbReady) {
-        const db = getDb();
+      if (db) {
         const existing = await db.select().from(adminCredentials).limit(1);
         if (existing.length > 0) {
           hasClaimedCredential = true;
@@ -97,21 +181,14 @@ export function createAdminRouter() {
         }
       }
 
-      const { token: adminCookieToken } = extractAuthToken(req, ADMIN_COOKIE_NAME);
-      const adminPayload = adminCookieToken ? verifySessionToken(adminCookieToken) : null;
+      const validPayloads = getAllValidAuthPayloads(req);
+      const adminCookieEntry = validPayloads.find((v) => v.cookieName === ADMIN_COOKIE_NAME);
       const hasAdminSession = Boolean(
-        adminPayload && (adminPayload.role === "admin" || adminPayload.role === "manager")
+        adminCookieEntry &&
+          (adminCookieEntry.payload.role === "admin" || adminCookieEntry.payload.role === "manager")
       );
 
-      const callerVerifiedAsAdmin = Boolean(
-        req.auth &&
-          (isEnvAdminTelegramId(req.auth.telegramId) ||
-            req.auth.role === "admin" ||
-            req.auth.role === "manager")
-      );
-      const callerIsMasterAdmin = Boolean(
-        req.auth?.isMasterAdmin || isEnvAdminTelegramId(req.auth?.telegramId)
-      );
+      const caller = await resolveCallerAdminIdentity(req, db);
 
       res.json({
         dbConnected: dbReady,
@@ -121,8 +198,8 @@ export function createAdminRouter() {
         hasPasswordHash,
         totpEnabled,
         hasAdminSession,
-        callerVerifiedAsAdmin,
-        callerIsMasterAdmin,
+        callerVerifiedAsAdmin: caller.verified,
+        callerIsMasterAdmin: caller.isMasterAdmin,
         needsSetup: !envPasscode && !hasPasswordHash,
       });
     } catch (error) {
@@ -131,21 +208,32 @@ export function createAdminRouter() {
     }
   });
 
-  // Restore / inspect current Admin session
+  // Restore / inspect & slide-refresh current Admin session cookie
   router.get("/auth/session", requireAdmin, async (req: AuthenticatedRequest, res) => {
+    const isMasterAdmin = Boolean(
+      req.auth!.isMasterAdmin || isEnvAdminTelegramId(req.auth!.telegramId)
+    );
+    const refreshedAdminToken = createSessionToken(
+      {
+        userId: req.auth!.userId || 0,
+        telegramId: req.auth!.telegramId || null,
+        role: req.auth!.role,
+        isMasterAdmin,
+      },
+      60 * 60 * 24 * 14
+    );
+    setSessionCookie(res, ADMIN_COOKIE_NAME, refreshedAdminToken, 60 * 60 * 24 * 14, req);
     res.json({
       authenticated: true,
       role: req.auth!.role,
-      isMasterAdmin: Boolean(
-        req.auth!.isMasterAdmin || isEnvAdminTelegramId(req.auth!.telegramId)
-      ),
+      isMasterAdmin,
       telegramId: req.auth!.telegramId || null,
     });
   });
 
   // Logout & clear HttpOnly admin cookie
-  router.post("/auth/logout", (_req, res) => {
-    clearSessionCookie(res, ADMIN_COOKIE_NAME);
+  router.post("/auth/logout", (req, res) => {
+    clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
     res.json({ ok: true });
   });
 
@@ -159,22 +247,26 @@ export function createAdminRouter() {
         });
       }
 
-      const envAdminIds = getEnvAdminTelegramIds();
-      const bodyAdminId =
-        typeof req.body?.adminTelegramId === "string" ? req.body.adminTelegramId.trim() : "";
-      if (envAdminIds.length > 0) {
-        const verifiedCaller =
-          isEnvAdminTelegramId(req.auth?.telegramId) || isEnvAdminTelegramId(bodyAdminId);
-        if (!verifiedCaller) {
-          return res.status(403).json({
-            error: "Admin Telegram ID .env dagi ADMIN_TELEGRAM_ID ga mos kelishi shart.",
-          });
-        }
-      }
-
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       if (!dbReady) {
         return res.status(503).json({ error: "Neon bazasi ulanmagan." });
+      }
+      const db = getDb();
+
+      const envAdminIds = getEnvAdminTelegramIds();
+      const bodyAdminId =
+        typeof req.body?.adminTelegramId === "string"
+          ? req.body.adminTelegramId.trim().replace(/^["'@]+|["']+$/g, "")
+          : "";
+      const caller = await resolveCallerAdminIdentity(req, db);
+      if (envAdminIds.length > 0) {
+        const verifiedCaller = caller.verified || isEnvAdminTelegramId(bodyAdminId);
+        if (!verifiedCaller) {
+          return res.status(403).json({
+            error: "Admin Telegram ID .env dagi ADMIN_TELEGRAM_ID ga mos kelishi shart.",
+            needsAdminId: true,
+          });
+        }
       }
 
       const password = typeof req.body?.password === "string" ? req.body.password.trim() : "";
@@ -182,7 +274,6 @@ export function createAdminRouter() {
         return res.status(400).json({ error: "Admin paroli kamida 6 ta belgidan iborat bo'lishi kerak." });
       }
 
-      const db = getDb();
       const existing = await db.select().from(adminCredentials).limit(1);
       if (existing.length > 0 && existing[0].passwordHash) {
         return res.status(409).json({ error: "Admin paroli allaqachon o'rnatilgan. Kirish oynasidan foydalaning." });
@@ -202,14 +293,17 @@ export function createAdminRouter() {
         });
       }
 
-      const effectiveTgId = req.auth?.telegramId || bodyAdminId || null;
-      const token = createSessionToken({
-        userId: req.auth?.userId || 0,
-        telegramId: effectiveTgId,
-        role: "admin",
-        isMasterAdmin: true,
-      });
-      setSessionCookie(res, ADMIN_COOKIE_NAME, token);
+      const effectiveTgId = caller.telegramId || bodyAdminId || null;
+      const token = createSessionToken(
+        {
+          userId: caller.userId || req.auth?.userId || 0,
+          telegramId: effectiveTgId,
+          role: "admin",
+          isMasterAdmin: true,
+        },
+        60 * 60 * 24 * 14
+      );
+      setSessionCookie(res, ADMIN_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
       await logAudit("Master Admin", "admin_setup", "admin_credentials", 1, "Birinchi admin paroli yaratildi");
 
       res.json({ token, role: "admin", isMasterAdmin: true });
@@ -229,7 +323,9 @@ export function createAdminRouter() {
           ? req.body.password.trim()
           : "";
       const inputAdminId =
-        typeof req.body?.adminTelegramId === "string" ? req.body.adminTelegramId.trim() : "";
+        typeof req.body?.adminTelegramId === "string"
+          ? req.body.adminTelegramId.trim().replace(/^["'@]+|["']+$/g, "")
+          : "";
       const totpCode =
         typeof req.body?.totpCode === "string" ? req.body.totpCode.replace(/\s+/g, "").trim() : "";
 
@@ -242,52 +338,41 @@ export function createAdminRouter() {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       const db = dbReady ? getDb() : null;
 
-      let effectiveRole = "admin";
-      let effectiveUserId = req.auth?.userId || 0;
-      let effectiveTelegramId: string | null = req.auth?.telegramId || null;
-      let isMasterAdmin = false;
+      const caller = await resolveCallerAdminIdentity(req, db);
+      let effectiveRole = caller.verified ? caller.role : "admin";
+      let effectiveUserId = caller.verified ? caller.userId : req.auth?.userId || 0;
+      let effectiveTelegramId: string | null = caller.verified ? caller.telegramId : req.auth?.telegramId || null;
+      let isMasterAdmin = caller.verified ? caller.isMasterAdmin : false;
 
       // 1. Verify Admin Telegram ID / DB Admin identity when ADMIN_TELEGRAM_ID is configured
       if (envAdminIds.length > 0) {
-        const callerIsEnvMaster = isEnvAdminTelegramId(req.auth?.telegramId);
         const inputIsEnvMaster = isEnvAdminTelegramId(inputAdminId);
-        let callerIsPromotedDbAdmin = false;
-
-        if (!callerIsEnvMaster && !inputIsEnvMaster && req.auth?.userId && db) {
-          const uRows = await db
-            .select()
-            .from(users)
-            .where(eq(users.id, req.auth.userId))
-            .limit(1);
-          if (
-            uRows.length > 0 &&
-            !uRows[0].isBlocked &&
-            (uRows[0].role === "admin" || uRows[0].role === "manager")
-          ) {
-            callerIsPromotedDbAdmin = true;
-            effectiveRole = uRows[0].role;
-            effectiveUserId = uRows[0].id;
-            effectiveTelegramId = uRows[0].telegramId;
-            isMasterAdmin = Boolean(uRows[0].isMasterAdmin);
-          }
-        }
-
-        if (!callerIsEnvMaster && !inputIsEnvMaster && !callerIsPromotedDbAdmin) {
+        if (!caller.verified && !inputIsEnvMaster) {
           return res.status(401).json({
             error:
               "Admin Telegram ID tasdiqlanmadi. .env dagi ADMIN_TELEGRAM_ID ni kiriting yoki Telegram orqali kiring.",
+            needsAdminId: true,
           });
         }
-
-        if (callerIsEnvMaster || inputIsEnvMaster) {
+        if (inputIsEnvMaster) {
           isMasterAdmin = true;
           effectiveRole = "admin";
-          effectiveTelegramId = callerIsEnvMaster
-            ? req.auth?.telegramId || inputAdminId || envAdminIds[0]
-            : inputAdminId;
+          effectiveTelegramId = inputAdminId;
         }
       } else {
-        isMasterAdmin = true;
+        isMasterAdmin = caller.verified ? caller.isMasterAdmin : true;
+      }
+
+      // Link to DB user row by Telegram ID if userId is still 0
+      if (db && effectiveTelegramId && (!effectiveUserId || effectiveUserId === 0)) {
+        const tgRows = await db
+          .select()
+          .from(users)
+          .where(eq(users.telegramId, effectiveTelegramId))
+          .limit(1);
+        if (tgRows.length > 0) {
+          effectiveUserId = tgRows[0].id;
+        }
       }
 
       // 2. Verify Passcode (env) or Password (DB)
@@ -333,13 +418,30 @@ export function createAdminRouter() {
         }
       }
 
-      const token = createSessionToken({
-        userId: effectiveUserId,
-        telegramId: effectiveTelegramId,
-        role: effectiveRole,
-        isMasterAdmin,
-      });
-      setSessionCookie(res, ADMIN_COOKIE_NAME, token);
+      const token = createSessionToken(
+        {
+          userId: effectiveUserId,
+          telegramId: effectiveTelegramId,
+          role: effectiveRole,
+          isMasterAdmin,
+        },
+        60 * 60 * 24 * 14
+      );
+      setSessionCookie(res, ADMIN_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
+
+      // Keep storefront cookie in sync if we resolved a real DB userId
+      if (effectiveUserId > 0) {
+        const userCookieToken = createSessionToken(
+          {
+            userId: effectiveUserId,
+            telegramId: effectiveTelegramId,
+            role: effectiveRole,
+            isMasterAdmin,
+          },
+          60 * 60 * 24 * 14
+        );
+        setSessionCookie(res, USER_COOKIE_NAME, userCookieToken, 60 * 60 * 24 * 14, req);
+      }
 
       if (dbReady && db) {
         await logAudit(

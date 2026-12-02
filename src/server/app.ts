@@ -228,6 +228,14 @@ export function createApiApp() {
               .returning();
             currentUser = promoted[0] || currentUser;
           }
+          const bootFlags = getAdminAccessFlags(currentUser);
+          const refreshedUserToken = createSessionToken({
+            userId: currentUser.id,
+            telegramId: currentUser.telegramId,
+            role: currentUser.role,
+            isMasterAdmin: bootFlags.isMasterAdmin,
+          });
+          setSessionCookie(res, USER_COOKIE_NAME, refreshedUserToken, 60 * 60 * 24 * 14, req);
           const [favRows, cartRows, orderRows, cakeRows] = await Promise.all([
             db.select().from(favorites).where(eq(favorites.userId, currentUser.id)),
             db
@@ -348,7 +356,7 @@ export function createApiApp() {
         role: user.role,
         isMasterAdmin: false,
       });
-      setSessionCookie(res, USER_COOKIE_NAME, token);
+      setSessionCookie(res, USER_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
       res.json({
         token,
         user: sanitizeUser(user),
@@ -389,7 +397,7 @@ export function createApiApp() {
         role: user.role,
         isMasterAdmin: flags.isMasterAdmin,
       });
-      setSessionCookie(res, USER_COOKIE_NAME, token);
+      setSessionCookie(res, USER_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
 
       res.json({
         token,
@@ -403,9 +411,9 @@ export function createApiApp() {
     }
   });
 
-  app.post("/api/auth/logout", (_req, res) => {
-    clearSessionCookie(res, USER_COOKIE_NAME);
-    clearSessionCookie(res, ADMIN_COOKIE_NAME);
+  app.post("/api/auth/logout", (req, res) => {
+    clearSessionCookie(res, USER_COOKIE_NAME, req);
+    clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
     res.json({ ok: true });
   });
 
@@ -497,7 +505,7 @@ export function createApiApp() {
             role: user.role,
             isMasterAdmin: flags.isMasterAdmin,
           });
-          setSessionCookie(res, USER_COOKIE_NAME, token);
+          setSessionCookie(res, USER_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
           return res.json({
             status: "verified",
             token,

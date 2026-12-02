@@ -231,6 +231,42 @@ export default function AdminPanel({
     setTimeout(() => setToast(null), 2800);
   };
 
+  const refreshAuthStatus = async () => {
+    try {
+      const headers: Record<string, string> = {
+        "X-Requested-With": "XMLHttpRequest",
+      };
+      if (initialStorefrontToken) {
+        headers.Authorization = `Bearer ${initialStorefrontToken}`;
+      }
+      const [statusRes, sessionRes] = await Promise.all([
+        fetch("/api/admin/auth/status", { headers, credentials: "include" }),
+        fetch("/api/admin/auth/session", { headers, credentials: "include" }).catch(() => null),
+      ]);
+      const data = await statusRes.json();
+      setAuthStatus({
+        loading: false,
+        needsSetup: Boolean(data.needsSetup),
+        envAdminIdConfigured: Boolean(data.envAdminIdConfigured),
+        envPasscodeActive: Boolean(data.envPasscodeActive),
+        totpEnabled: Boolean(data.totpEnabled),
+        callerVerifiedAsAdmin: Boolean(data.callerVerifiedAsAdmin),
+        callerIsMasterAdmin: Boolean(data.callerIsMasterAdmin),
+        dbConnected: Boolean(data.dbConnected),
+      });
+      if (sessionRes && sessionRes.ok) {
+        const sessData = await sessionRes.json();
+        if (sessData.authenticated) {
+          setCookieAuthenticated(true);
+          setAdminRole(sessData.role || "admin");
+          setIsMasterAdmin(Boolean(sessData.isMasterAdmin));
+        }
+      }
+    } catch {
+      setAuthStatus((prev) => ({ ...prev, loading: false }));
+    }
+  };
+
   const apiFetch = async (url: string, options: RequestInit = {}) => {
     const headers: Record<string, string> = {
       "X-Requested-With": "XMLHttpRequest",
@@ -247,6 +283,7 @@ export default function AdminPanel({
     if (res.status === 401) {
       setAdminToken(null);
       setCookieAuthenticated(false);
+      refreshAuthStatus();
       throw new Error(data.error || "Admin sessiyasi tugagan. Qayta kiring.");
     }
     if (!res.ok) {
@@ -256,40 +293,7 @@ export default function AdminPanel({
   };
 
   useEffect(() => {
-    const checkStatus = async () => {
-      try {
-        const headers: Record<string, string> = {};
-        if (initialStorefrontToken) {
-          headers.Authorization = `Bearer ${initialStorefrontToken}`;
-        }
-        const [statusRes, sessionRes] = await Promise.all([
-          fetch("/api/admin/auth/status", { headers, credentials: "include" }),
-          fetch("/api/admin/auth/session", { credentials: "include" }).catch(() => null),
-        ]);
-        const data = await statusRes.json();
-        setAuthStatus({
-          loading: false,
-          needsSetup: Boolean(data.needsSetup),
-          envAdminIdConfigured: Boolean(data.envAdminIdConfigured),
-          envPasscodeActive: Boolean(data.envPasscodeActive),
-          totpEnabled: Boolean(data.totpEnabled),
-          callerVerifiedAsAdmin: Boolean(data.callerVerifiedAsAdmin),
-          callerIsMasterAdmin: Boolean(data.callerIsMasterAdmin),
-          dbConnected: Boolean(data.dbConnected),
-        });
-        if (sessionRes && sessionRes.ok) {
-          const sessData = await sessionRes.json();
-          if (sessData.authenticated) {
-            setCookieAuthenticated(true);
-            setAdminRole(sessData.role || "admin");
-            setIsMasterAdmin(Boolean(sessData.isMasterAdmin));
-          }
-        }
-      } catch {
-        setAuthStatus((prev) => ({ ...prev, loading: false }));
-      }
-    };
-    checkStatus();
+    refreshAuthStatus();
   }, [initialStorefrontToken]);
 
   const loadAllAdminData = async (targetSection = section) => {
@@ -360,7 +364,10 @@ export default function AdminPanel({
     setIsAuthenticating(true);
     try {
       const endpoint = authStatus.needsSetup ? "/api/admin/auth/setup" : "/api/admin/auth/login";
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      };
       if (initialStorefrontToken) {
         headers.Authorization = `Bearer ${initialStorefrontToken}`;
       }
@@ -379,6 +386,9 @@ export default function AdminPanel({
       if (!res.ok) {
         if (data.totpRequired) {
           setTotpChallengeRequired(true);
+        }
+        if (data.needsAdminId) {
+          setAuthStatus((prev) => ({ ...prev, callerVerifiedAsAdmin: false }));
         }
         setAuthError(data.error || "Kirish rad etildi.");
         return;
@@ -399,10 +409,15 @@ export default function AdminPanel({
   };
 
   const handleAdminLogout = async () => {
-    await fetch("/api/admin/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
+    await fetch("/api/admin/auth/logout", {
+      method: "POST",
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      credentials: "include",
+    }).catch(() => {});
     setAdminToken(null);
     setCookieAuthenticated(false);
     setIsMasterAdmin(false);
+    refreshAuthStatus();
   };
 
   const uploadBlobFile = async (

@@ -248,9 +248,10 @@ export default function App() {
   const [showEditProfileModal, setShowEditProfileModal] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Auth & Profile state (session token stored strictly in React memory)
+  // Auth & Profile state (session token in React memory + HttpOnly signed sw_session cookie)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const authTokenRef = useRef<string | null>(null);
+  const hasCookieSessionRef = useRef<boolean>(false);
   const guestSessionPromiseRef = useRef<Promise<string | null> | null>(null);
 
   const [isTelegramVerified, setIsTelegramVerified] = useState<boolean>(false);
@@ -351,12 +352,30 @@ export default function App() {
     setTimeout(() => setToast(null), 2800);
   };
 
+  const buildAuthHeaders = (
+    token: string | null,
+    includeJsonContentType = true
+  ): Record<string, string> => {
+    const headers: Record<string, string> = {
+      "X-Requested-With": "XMLHttpRequest",
+    };
+    if (includeJsonContentType) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (token && token !== "cookie-session") {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  };
+
   const applyAuthenticatedUser = (user: any, token?: string) => {
     if (token) {
       authTokenRef.current = token;
       setAuthToken(token);
+      hasCookieSessionRef.current = true;
     }
     if (!user) return;
+    hasCookieSessionRef.current = true;
     setIsTelegramVerified(Boolean(user.telegramId));
     if (user.firstName) setUserName(user.firstName);
     if (user.phone) setUserPhone(user.phone);
@@ -374,13 +393,15 @@ export default function App() {
 
   const ensureSessionToken = async (): Promise<string | null> => {
     if (authTokenRef.current) return authTokenRef.current;
+    if (hasCookieSessionRef.current) return "cookie-session";
     if (guestSessionPromiseRef.current) return guestSessionPromiseRef.current;
 
     guestSessionPromiseRef.current = (async () => {
       try {
         const res = await fetch("/api/auth/guest", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+          credentials: "include",
           body: JSON.stringify({
             firstName: userName && userName !== "Mehmon" ? userName : "Mehmon",
             address: userAddress,
@@ -564,7 +585,8 @@ export default function App() {
         try {
           const authRes = await fetch("/api/auth/telegram-webapp", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+            credentials: "include",
             body: JSON.stringify({ initData: tg.initData }),
           });
           if (authRes.ok) {
@@ -592,7 +614,8 @@ export default function App() {
         const res = await fetch(
           `/api/auth/telegram-code/status?sessionToken=${encodeURIComponent(
             telegramAuthSession.sessionToken
-          )}`
+          )}`,
+          { credentials: "include" }
         );
         if (!res.ok) return;
         const data = await res.json();
@@ -617,7 +640,8 @@ export default function App() {
     try {
       const res = await fetch("/api/auth/telegram-code/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+        credentials: "include",
         body: JSON.stringify({ phone: telegramAuthPhoneInput }),
       });
       const data = await res.json();
@@ -667,16 +691,10 @@ export default function App() {
       }
 
       const activeToken = await ensureSessionToken();
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (activeToken) {
-        headers.Authorization = `Bearer ${activeToken}`;
-      }
-
       const res = await fetch("/api/blob/upload", {
         method: "POST",
-        headers,
+        headers: buildAuthHeaders(activeToken),
+        credentials: "include",
         body: JSON.stringify({
           dataBase64,
           contentType: file.type,
@@ -718,10 +736,8 @@ export default function App() {
       try {
         await fetch("/api/favorites/toggle", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
+          headers: buildAuthHeaders(token),
+          credentials: "include",
           body: JSON.stringify({
             productId: Number(id),
             occasionTag: favOccasionTags[id] || "Tug'ilgan kun",
@@ -742,10 +758,8 @@ export default function App() {
       try {
         await fetch("/api/favorites/occasion", {
           method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
+          headers: buildAuthHeaders(token),
+          credentials: "include",
           body: JSON.stringify({
             productId: Number(productId),
             occasionTag: occasion,
@@ -791,10 +805,8 @@ export default function App() {
     try {
       const res = await fetch("/api/cart/add", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: buildAuthHeaders(token),
+        credentials: "include",
         body: JSON.stringify({
           productId: productId && /^\d+$/.test(productId) ? Number(productId) : null,
           aiCakeId: extra?.aiCakeId ?? null,
@@ -845,10 +857,8 @@ export default function App() {
     try {
       await fetch("/api/cart/update", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: buildAuthHeaders(token),
+        credentials: "include",
         body: JSON.stringify({
           productId: target.productId ?? null,
           customTitle: target.name,
@@ -899,10 +909,8 @@ export default function App() {
     try {
       const res = await fetch("/api/profile", {
         method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: buildAuthHeaders(token),
+        credentials: "include",
         body: JSON.stringify(patch),
       });
       if (res.ok) {
@@ -954,10 +962,8 @@ export default function App() {
       }
       const res = await fetch("/api/profile/promo", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: buildAuthHeaders(token),
+        credentials: "include",
         body: JSON.stringify({ code }),
       });
       const data = await res.json();
@@ -996,16 +1002,10 @@ export default function App() {
     setAiCakeError(null);
     try {
       const token = await ensureSessionToken();
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-
       const res = await fetch("/api/ai-cakes/generate", {
         method: "POST",
-        headers,
+        headers: buildAuthHeaders(token),
+        credentials: "include",
         body: JSON.stringify({
           flavor: cakeFlavor,
           size: cakeSize,
@@ -1077,10 +1077,8 @@ export default function App() {
 
       const res = await fetch("/api/orders", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: buildAuthHeaders(token),
+        credentials: "include",
         body: JSON.stringify({
           deliveryAddress: userAddress,
           phone: userPhone !== "Kiritilmagan" ? userPhone : "",
@@ -3476,8 +3474,13 @@ export default function App() {
               {/* Logout button */}
               <button
                 onClick={() => {
-                  fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
+                  fetch("/api/auth/logout", {
+                    method: "POST",
+                    headers: { "X-Requested-With": "XMLHttpRequest" },
+                    credentials: "include",
+                  }).catch(() => {});
                   authTokenRef.current = null;
+                  hasCookieSessionRef.current = false;
                   setAuthToken(null);
                   setIsTelegramVerified(false);
                   setCanAccessAdmin(false);

@@ -12,15 +12,34 @@ function getSessionSecret(): string {
     return envSecret;
   }
   if (!cachedEphemeralSecret) {
-    cachedEphemeralSecret = crypto.randomBytes(32).toString("hex");
+    const stableSeed = [
+      process.env.DATABASE_URL || "",
+      process.env.ADMIN_PASSCODE || "",
+      process.env.ADMIN_TELEGRAM_ID || "",
+      process.env.TELEGRAM_BOT_TOKEN || "",
+      process.env.GEMINI_API_KEY || "",
+      process.env.BLOB_READ_WRITE_TOKEN || "",
+    ]
+      .map((v) => v.trim())
+      .filter(Boolean)
+      .join("|");
+
+    if (stableSeed) {
+      cachedEphemeralSecret = crypto
+        .createHmac("sha256", "sweetmarket-cookie-session-v1")
+        .update(stableSeed)
+        .digest("hex");
+    } else {
+      cachedEphemeralSecret = crypto.randomBytes(32).toString("hex");
+    }
   }
   return cachedEphemeralSecret;
 }
 
 export function getEnvAdminTelegramIds(): string[] {
   return (process.env.ADMIN_TELEGRAM_ID || "")
-    .split(",")
-    .map((id) => id.trim())
+    .split(/[\s,;]+/)
+    .map((id) => id.trim().replace(/^["'@]+|["']+$/g, ""))
     .filter(Boolean);
 }
 
@@ -137,35 +156,52 @@ export function parseCookies(req: Request): Record<string, string> {
   return out;
 }
 
+function isHttpsRequest(req?: Request): boolean {
+  if (!req) return true;
+  if (req.secure) return true;
+  const proto = (req.get("x-forwarded-proto") || req.protocol || "").toLowerCase();
+  if (proto.includes("https")) return true;
+  const origin = (req.get("origin") || req.get("referer") || "").toLowerCase();
+  if (origin.startsWith("https://")) return true;
+  const host = (req.get("x-forwarded-host") || req.get("host") || "").toLowerCase();
+  if (host && !host.startsWith("localhost") && !host.startsWith("127.0.0.1")) {
+    return true;
+  }
+  return false;
+}
+
 export function setSessionCookie(
   res: Response,
   cookieName: string,
   token: string,
-  maxAgeSeconds = 60 * 60 * 24 * 7
+  maxAgeSeconds = 60 * 60 * 24 * 14,
+  req?: Request
 ) {
+  const https = isHttpsRequest(req);
   const attrs = [
     `${cookieName}=${encodeURIComponent(token)}`,
     "Path=/",
     `Max-Age=${maxAgeSeconds}`,
     "HttpOnly",
-    "Secure",
-    "SameSite=None",
-    "Partitioned",
+    ...(https ? ["Secure", "SameSite=None", "Partitioned"] : ["SameSite=Lax"]),
   ];
   res.append("Set-Cookie", attrs.join("; "));
 }
 
-export function clearSessionCookie(res: Response, cookieName: string) {
+export function clearSessionCookie(res: Response, cookieName: string, req?: Request) {
+  const https = isHttpsRequest(req);
   const attrs = [
     `${cookieName}=`,
     "Path=/",
     "Max-Age=0",
     "HttpOnly",
-    "Secure",
-    "SameSite=None",
-    "Partitioned",
+    ...(https ? ["Secure", "SameSite=None", "Partitioned"] : ["SameSite=Lax"]),
   ];
   res.append("Set-Cookie", attrs.join("; "));
+}
+
+function normalizeForwardedHost(rawHost: string): string {
+  return rawHost.split(",")[0].trim().toLowerCase();
 }
 
 export function verifyCookieOrigin(req: Request): boolean {
@@ -173,12 +209,20 @@ export function verifyCookieOrigin(req: Request): boolean {
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
     return true;
   }
+  const secFetchSite = (req.get("sec-fetch-site") || "").trim().toLowerCase();
+  if (secFetchSite === "same-origin" || secFetchSite === "same-site") {
+    return true;
+  }
+
   const originHeader = (req.get("origin") || "").trim();
-  const host = (req.get("x-forwarded-host") || req.get("host") || "").trim().toLowerCase();
+  const forwardedHost = normalizeForwardedHost(req.get("x-forwarded-host") || "");
+  const directHost = normalizeForwardedHost(req.get("host") || "");
+  const allowedHosts = new Set([forwardedHost, directHost].filter(Boolean));
+
   if (originHeader) {
     try {
       const parsed = new URL(originHeader);
-      if (host && parsed.host.toLowerCase() === host) {
+      if (allowedHosts.has(parsed.host.toLowerCase())) {
         return true;
       }
       const appUrl = (process.env.APP_URL || "").trim();
@@ -186,21 +230,26 @@ export function verifyCookieOrigin(req: Request): boolean {
         const appParsed = new URL(appUrl);
         if (parsed.origin === appParsed.origin) return true;
       }
+      const refererHeader = (req.get("referer") || "").trim();
+      if (refererHeader) {
+        const refParsed = new URL(refererHeader);
+        if (refParsed.origin === parsed.origin) return true;
+      }
     } catch {
       return false;
     }
     return false;
   }
-  // If no Origin header, verify Referer host if present
+
   const referer = (req.get("referer") || "").trim();
-  if (referer && host) {
+  if (referer && allowedHosts.size > 0) {
     try {
-      return new URL(referer).host.toLowerCase() === host;
+      return allowedHosts.has(new URL(referer).host.toLowerCase());
     } catch {
       return false;
     }
   }
-  // Same-origin non-browser or header-checked fallback requires X-Requested-With if cookies are used without Origin
+
   return Boolean(req.get("x-requested-with"));
 }
 
@@ -228,54 +277,88 @@ export function extractAuthToken(
   return { token: null, source: null };
 }
 
+export function getAllValidAuthPayloads(req: Request): Array<{ payload: SessionPayload; source: "bearer" | "cookie"; cookieName?: string }> {
+  const results: Array<{ payload: SessionPayload; source: "bearer" | "cookie"; cookieName?: string }> = [];
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const p = verifySessionToken(bearer);
+    if (p) results.push({ payload: p, source: "bearer" });
+  }
+  const cookies = parseCookies(req);
+  if (cookies[USER_COOKIE_NAME]) {
+    const p = verifySessionToken(cookies[USER_COOKIE_NAME]);
+    if (p) results.push({ payload: p, source: "cookie", cookieName: USER_COOKIE_NAME });
+  }
+  if (cookies[ADMIN_COOKIE_NAME]) {
+    const p = verifySessionToken(cookies[ADMIN_COOKIE_NAME]);
+    if (p) results.push({ payload: p, source: "cookie", cookieName: ADMIN_COOKIE_NAME });
+  }
+  return results;
+}
+
 export function optionalAuth(req: AuthenticatedRequest, _res: Response, next: NextFunction) {
-  const { token, source } = extractAuthToken(req, USER_COOKIE_NAME);
-  if (token) {
-    const payload = verifySessionToken(token);
-    if (payload) {
-      req.auth = payload;
-      req.authSource = source ?? undefined;
-    }
-  } else {
-    // Also check admin cookie if storefront cookie wasn't set
-    const adminCheck = extractAuthToken(req, ADMIN_COOKIE_NAME);
-    if (adminCheck.token) {
-      const payload = verifySessionToken(adminCheck.token);
-      if (payload) {
-        req.auth = payload;
-        req.authSource = adminCheck.source ?? undefined;
-      }
-    }
+  const valid = getAllValidAuthPayloads(req);
+  if (valid.length > 0) {
+    // Prefer a Telegram/Admin-identified token over a bare anonymous guest cookie if multiple exist
+    const preferred =
+      valid.find((v) => v.payload.role === "admin" || v.payload.role === "manager" || Boolean(v.payload.telegramId)) ||
+      valid[0];
+    req.auth = preferred.payload;
+    req.authSource = preferred.source;
   }
   next();
 }
 
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const { token, source } = extractAuthToken(req, USER_COOKIE_NAME);
-  if (!token) {
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const payload = verifySessionToken(bearer);
+    if (payload) {
+      req.auth = payload;
+      req.authSource = "bearer";
+      return next();
+    }
+  }
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[USER_COOKIE_NAME] || cookies[ADMIN_COOKIE_NAME];
+  if (!cookieToken) {
     return res.status(401).json({ error: "Avtorizatsiya talab qilinadi." });
   }
-  if (source === "cookie" && !verifyCookieOrigin(req)) {
+  if (!verifyCookieOrigin(req)) {
     return res.status(403).json({ error: "So'rov manbasi (Origin) tasdiqlanmadi." });
   }
-  const payload = verifySessionToken(token);
+  const payload = verifySessionToken(cookieToken);
   if (!payload) {
     return res.status(401).json({ error: "Sessiya muddati tugagan yoki yaroqsiz." });
   }
   req.auth = payload;
-  req.authSource = source ?? undefined;
+  req.authSource = "cookie";
   next();
 }
 
 export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const { token, source } = extractAuthToken(req, ADMIN_COOKIE_NAME);
-  if (!token) {
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const payload = verifySessionToken(bearer);
+    if (payload) {
+      if (payload.role !== "admin" && payload.role !== "manager") {
+        return res.status(403).json({ error: "Bu bo'lim faqat administratorlar uchun." });
+      }
+      req.auth = payload;
+      req.authSource = "bearer";
+      return next();
+    }
+  }
+
+  const cookies = parseCookies(req);
+  const adminCookieToken = cookies[ADMIN_COOKIE_NAME];
+  if (!adminCookieToken) {
     return res.status(401).json({ error: "Admin avtorizatsiyasi talab qilinadi." });
   }
-  if (source === "cookie" && !verifyCookieOrigin(req)) {
+  if (!verifyCookieOrigin(req)) {
     return res.status(403).json({ error: "Admin so'rovi manbasi tasdiqlanmadi." });
   }
-  const payload = verifySessionToken(token);
+  const payload = verifySessionToken(adminCookieToken);
   if (!payload) {
     return res.status(401).json({ error: "Admin sessiyasi yaroqsiz yoki muddati tugagan." });
   }
@@ -283,6 +366,6 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
     return res.status(403).json({ error: "Bu bo'lim faqat administratorlar uchun." });
   }
   req.auth = payload;
-  req.authSource = source ?? undefined;
+  req.authSource = "cookie";
   next();
 }
