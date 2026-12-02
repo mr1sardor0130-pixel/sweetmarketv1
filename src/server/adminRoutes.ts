@@ -14,6 +14,7 @@ import {
   products,
   promoCodes,
   promoRedemptions,
+  restaurants,
   storeSettings,
   users,
 } from "../db/schema.ts";
@@ -1219,24 +1220,256 @@ export function createAdminRouter() {
     }
   });
 
-  // AI Cakes Studio Management
+  // AI Cakes Studio & Quote Applications Management
   router.get("/ai-cakes", async (_req, res) => {
     try {
       await ensureDatabaseReady();
       const db = getDb();
-      const [rows, allUsers] = await Promise.all([
+      const [rows, allUsers, allRestaurants] = await Promise.all([
         db.select().from(aiCakes).orderBy(desc(aiCakes.createdAt)),
         db.select().from(users),
+        db.select().from(restaurants).orderBy(restaurants.id),
       ]);
       const userMap = new Map(allUsers.map((u) => [u.id, u]));
-      const enriched = rows.map((c) => ({
-        ...c,
-        creatorName: c.userId ? userMap.get(c.userId)?.firstName || "Foydalanuvchi" : "Mehmon",
-      }));
-      res.json({ aiCakes: enriched });
+      const restMap = new Map(allRestaurants.map((r) => [r.id, r]));
+      const enriched = rows.map((c) => {
+        const creator = c.userId ? userMap.get(c.userId) : undefined;
+        const matchedRest = c.matchedRestaurantId ? restMap.get(c.matchedRestaurantId) : undefined;
+        return {
+          ...c,
+          creatorName: creator?.firstName || "Mehmon",
+          creatorPhone: creator?.phone || null,
+          creatorTelegramId: creator?.telegramId || null,
+          matchedRestaurantName: matchedRest?.name || null,
+        };
+      });
+      res.json({ aiCakes: enriched, restaurants: allRestaurants });
     } catch (error) {
       console.error("Admin AI cakes error:", error);
       res.status(500).json({ error: "AI tortlarni yuklab bo'lmadi." });
+    }
+  });
+
+  // Restaurant Owner / Admin sets authoritative price quote or rejects AI cake application
+  router.post("/ai-cakes/:id/quote", async (req: AuthenticatedRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz AI tort ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db.select().from(aiCakes).where(eq(aiCakes.id, id)).limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "AI tort arizasi topilmadi." });
+      }
+      const cake = rows[0];
+      const action = req.body?.action === "reject" ? "reject" : "quote";
+      const nextRestaurantId = req.body?.matchedRestaurantId
+        ? Number(req.body.matchedRestaurantId)
+        : cake.matchedRestaurantId;
+
+      if (action === "reject") {
+        const ownerNote =
+          typeof req.body?.ownerNote === "string" && req.body.ownerNote.trim()
+            ? req.body.ownerNote.trim().slice(0, 260)
+            : "Hozircha bu dizaynni qabul qila olmaymiz.";
+        const updated = await db
+          .update(aiCakes)
+          .set({
+            matchedRestaurantId: nextRestaurantId || null,
+            quoteStatus: "rejected",
+            status: "rejected",
+            ownerNote,
+          })
+          .where(eq(aiCakes.id, id))
+          .returning();
+        await logAudit("Admin", "ai_cake_quote_rejected", "ai_cakes", id, ownerNote);
+        return res.json({ aiCake: updated[0] });
+      }
+
+      const quotedPrice = Math.round(Number(req.body?.quotedPrice || 0));
+      if (!Number.isFinite(quotedPrice) || quotedPrice < 50000 || quotedPrice > 50000000) {
+        return res.status(400).json({ error: "Yakuniy narx 50,000 so'm va 50,000,000 so'm oralig'ida bo'lishi kerak." });
+      }
+      const ownerPrepTime =
+        typeof req.body?.ownerPrepTime === "string" && req.body.ownerPrepTime.trim()
+          ? req.body.ownerPrepTime.trim().slice(0, 60)
+          : "2–3 soat";
+      const ownerNote =
+        typeof req.body?.ownerNote === "string" ? req.body.ownerNote.trim().slice(0, 260) || null : null;
+
+      const updated = await db
+        .update(aiCakes)
+        .set({
+          matchedRestaurantId: nextRestaurantId || null,
+          ownerQuotedPrice: quotedPrice,
+          price: quotedPrice,
+          ownerPrepTime,
+          ownerNote,
+          quoteStatus: "quoted",
+          status: "quoted",
+          quotedAt: new Date(),
+        })
+        .where(eq(aiCakes.id, id))
+        .returning();
+
+      let matchedRestName: string | null = null;
+      if (nextRestaurantId) {
+        const rRows = await db.select().from(restaurants).where(eq(restaurants.id, nextRestaurantId)).limit(1);
+        matchedRestName = rRows[0]?.name || null;
+      }
+
+      // Notify customer on Telegram if linked
+      if (cake.userId && isTelegramConfigured()) {
+        const custRows = await db.select().from(users).where(eq(users.id, cake.userId)).limit(1);
+        if (custRows[0]?.telegramId) {
+          await sendTelegramMessage(
+            custRows[0].telegramId,
+            `🎂 <b>AI Tortingiz Uchun Yakuniy Narx Tasdiqlandi!</b>\n\n${matchedRestName ? `🏪 <b>Restoran:</b> ${matchedRestName}\n` : ""}• <b>Tort:</b> ${cake.flavor} (${cake.size})\n• <b>Tasdiqlangan narx:</b> <b>${quotedPrice.toLocaleString()} so'm</b>\n• <b>Tayyorlash vaqti:</b> ${ownerPrepTime}${ownerNote ? `\n• <b>Izoh:</b> ${ownerNote}` : ""}\n\nIlovani ochib savatga qo'shishingiz va buyurtma berishingiz mumkin!`
+          );
+        }
+      }
+
+      await logAudit(
+        "Admin",
+        "ai_cake_quoted",
+        "ai_cakes",
+        id,
+        `${quotedPrice.toLocaleString()} so'm (${matchedRestName || "Admin"})`
+      );
+      res.json({ aiCake: { ...updated[0], matchedRestaurantName: matchedRestName } });
+    } catch (error) {
+      console.error("Quote AI cake error:", error);
+      res.status(500).json({ error: "AI tortga narx qo'yib bo'lmadi." });
+    }
+  });
+
+  // Partner Bakeries / Restaurants CRUD
+  router.get("/restaurants", async (_req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db.select().from(restaurants).orderBy(restaurants.id);
+      res.json({ restaurants: rows });
+    } catch (error) {
+      console.error("Admin restaurants error:", error);
+      res.status(500).json({ error: "Restoranlarni yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/restaurants", async (req, res) => {
+    try {
+      const name = String(req.body?.name || "").trim().slice(0, 100);
+      const description = String(req.body?.description || "").trim().slice(0, 300) || null;
+      const address = String(req.body?.address || "Toshkent sh.").trim().slice(0, 200);
+      const phone = typeof req.body?.phone === "string" ? req.body.phone.trim().slice(0, 40) || null : null;
+      const ownerTelegramId =
+        typeof req.body?.ownerTelegramId === "string"
+          ? req.body.ownerTelegramId.trim().replace(/[^0-9-]/g, "").slice(0, 32) || null
+          : null;
+      const ownerUserId = req.body?.ownerUserId ? Number(req.body.ownerUserId) : null;
+      const specialties = Array.isArray(req.body?.specialties)
+        ? req.body.specialties.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 12)
+        : [];
+      const rating = String(req.body?.rating || "4.9").slice(0, 10);
+      const prepCapacity = Math.max(1, Math.min(100, Math.round(Number(req.body?.prepCapacity || 10))));
+
+      if (!name) {
+        return res.status(400).json({ error: "Restoran nomini kiriting." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const slug = `${slugify(name)}-${Date.now().toString().slice(-3)}`;
+
+      const created = await db
+        .insert(restaurants)
+        .values({
+          slug,
+          name,
+          description,
+          address,
+          phone,
+          specialties,
+          ownerTelegramId,
+          ownerUserId: ownerUserId && Number.isInteger(ownerUserId) ? ownerUserId : null,
+          rating,
+          prepCapacity,
+          isActive: req.body?.isActive !== false,
+        })
+        .returning();
+
+      await logAudit("Admin", "restaurant_created", "restaurants", created[0].id, name);
+      res.json({ restaurant: created[0] });
+    } catch (error) {
+      console.error("Create restaurant error:", error);
+      res.status(500).json({ error: "Restoran qo'shib bo'lmadi." });
+    }
+  });
+
+  router.patch("/restaurants/:id", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Yaroqsiz ID." });
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      if (typeof req.body?.name === "string" && req.body.name.trim()) {
+        patch.name = req.body.name.trim().slice(0, 100);
+      }
+      if (typeof req.body?.description === "string") {
+        patch.description = req.body.description.trim().slice(0, 300) || null;
+      }
+      if (typeof req.body?.address === "string" && req.body.address.trim()) {
+        patch.address = req.body.address.trim().slice(0, 200);
+      }
+      if (typeof req.body?.phone === "string") {
+        patch.phone = req.body.phone.trim().slice(0, 40) || null;
+      }
+      if (typeof req.body?.ownerTelegramId === "string") {
+        patch.ownerTelegramId = req.body.ownerTelegramId.trim().replace(/[^0-9-]/g, "").slice(0, 32) || null;
+      }
+      if (req.body?.ownerUserId !== undefined) {
+        patch.ownerUserId = req.body.ownerUserId ? Number(req.body.ownerUserId) : null;
+      }
+      if (Array.isArray(req.body?.specialties)) {
+        patch.specialties = req.body.specialties.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 12);
+      }
+      if (req.body?.prepCapacity != null) {
+        patch.prepCapacity = Math.max(1, Math.min(100, Math.round(Number(req.body.prepCapacity))));
+      }
+      if (typeof req.body?.isActive === "boolean") {
+        patch.isActive = req.body.isActive;
+      }
+
+      const updated = await db
+        .update(restaurants)
+        .set(patch)
+        .where(eq(restaurants.id, id))
+        .returning();
+      if (!updated.length) return res.status(404).json({ error: "Restoran topilmadi." });
+
+      await logAudit("Admin", "restaurant_updated", "restaurants", id, updated[0].name);
+      res.json({ restaurant: updated[0] });
+    } catch (error) {
+      console.error("Update restaurant error:", error);
+      res.status(500).json({ error: "Restoranni yangilab bo'lmadi." });
+    }
+  });
+
+  router.delete("/restaurants/:id", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Yaroqsiz ID." });
+      await ensureDatabaseReady();
+      const db = getDb();
+      await db.delete(restaurants).where(eq(restaurants.id, id));
+      await logAudit("Admin", "restaurant_deleted", "restaurants", id);
+      res.json({ deleted: true });
+    } catch (error) {
+      console.error("Delete restaurant error:", error);
+      res.status(500).json({ error: "Restoranni o'chirib bo'lmadi." });
     }
   });
 
@@ -1254,7 +1487,10 @@ export function createAdminRouter() {
       }
       const cake = rows[0];
       const name = String(req.body?.name || `AI Dizayn: ${cake.flavor} Tort`).slice(0, 120);
-      const price = Math.max(50000, Math.round(Number(req.body?.price || cake.price || 210000)));
+      const price = Math.max(
+        50000,
+        Math.round(Number(req.body?.price || cake.ownerQuotedPrice || cake.estimatedMaxPrice || 250000))
+      );
       const slug = `${slugify(name)}-${cake.id}-${Date.now().toString().slice(-3)}`;
 
       const created = await db
@@ -1272,7 +1508,7 @@ export function createAdminRouter() {
             cake.aiDescription ||
             `${cake.flavor} ta'mli, ${cake.size} o'lchamli, ${cake.topping} bezakli maxsus AI tort.`,
           weight: cake.size,
-          prepTime: "60 daqiqa",
+          prepTime: cake.ownerPrepTime || "60 daqiqa",
           tags: ["AI Dizayn", "Eksklyuziv", "Buyurtma asosida"],
           stock: 10,
           isActive: true,
@@ -1540,6 +1776,22 @@ export function createAdminRouter() {
       }
       if (req.body?.deliveryFee != null) {
         patch.deliveryFee = Math.max(0, Math.round(Number(req.body.deliveryFee)));
+      }
+      if (req.body?.expressDeliveryFee != null) {
+        patch.expressDeliveryFee = Math.max(0, Math.round(Number(req.body.expressDeliveryFee)));
+      }
+      if (req.body?.standardDeliveryFee != null) {
+        patch.standardDeliveryFee = Math.max(0, Math.round(Number(req.body.standardDeliveryFee)));
+        patch.deliveryFee = patch.standardDeliveryFee;
+      }
+      if (req.body?.slowDeliveryFee != null) {
+        patch.slowDeliveryFee = Math.max(0, Math.round(Number(req.body.slowDeliveryFee)));
+      }
+      if (req.body?.serviceFeePercent != null) {
+        patch.serviceFeePercent = Math.max(0, Math.min(25, Math.round(Number(req.body.serviceFeePercent))));
+      }
+      if (req.body?.serviceFeeMax != null) {
+        patch.serviceFeeMax = Math.max(0, Math.round(Number(req.body.serviceFeeMax)));
       }
       if (req.body?.cashbackPercent != null) {
         patch.cashbackPercent = Math.max(0, Math.min(30, Math.round(Number(req.body.cashbackPercent))));

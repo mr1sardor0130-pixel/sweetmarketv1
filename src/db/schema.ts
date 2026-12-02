@@ -101,6 +101,25 @@ export const favorites = pgTable("favorites", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+export const restaurants = pgTable("restaurants", {
+  id: serial("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  description: text("description"),
+  address: text("address").notNull().default("Toshkent sh."),
+  phone: text("phone"),
+  specialties: jsonb("specialties").$type<string[]>().notNull().default([]),
+  ownerUserId: integer("owner_user_id").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  ownerTelegramId: text("owner_telegram_id"),
+  rating: text("rating").notNull().default("4.9"),
+  prepCapacity: integer("prep_capacity").notNull().default(10),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
 export const cartItems = pgTable("cart_items", {
   id: serial("id").primaryKey(),
   userId: integer("user_id")
@@ -109,6 +128,7 @@ export const cartItems = pgTable("cart_items", {
   productId: integer("product_id").references(() => products.id, {
     onDelete: "set null",
   }),
+  aiCakeId: integer("ai_cake_id"),
   customTitle: text("custom_title"),
   imageUrl: text("image_url"),
   unitPrice: integer("unit_price").notNull(),
@@ -129,9 +149,14 @@ export const orders = pgTable("orders", {
   userId: integer("user_id")
     .references(() => users.id, { onDelete: "cascade" })
     .notNull(),
+  restaurantId: integer("restaurant_id").references(() => restaurants.id, {
+    onDelete: "set null",
+  }),
   itemsJson: jsonb("items_json").$type<OrderItemSnapshot[]>().notNull(),
   subtotalAmount: integer("subtotal_amount").notNull().default(0),
+  deliverySpeed: text("delivery_speed").notNull().default("medium"), // fast | medium | slow
   deliveryFee: integer("delivery_fee").notNull().default(0),
+  serviceFee: integer("service_fee").notNull().default(0),
   bonusUsed: integer("bonus_used").notNull().default(0),
   promoCode: text("promo_code"),
   promoDiscount: integer("promo_discount").notNull().default(0),
@@ -162,8 +187,19 @@ export const aiCakes = pgTable("ai_cakes", {
   aiModel: text("ai_model").notNull().default("black-forest-labs/FLUX.1-schnell"),
   aiDescription: text("ai_description"),
   imageUrl: text("image_url"),
-  price: integer("price").notNull().default(210000),
-  status: text("status").notNull().default("generated"), // generated | ordered | featured
+  price: integer("price").notNull().default(0),
+  estimatedMinPrice: integer("estimated_min_price").notNull().default(180000),
+  estimatedMaxPrice: integer("estimated_max_price").notNull().default(250000),
+  matchedRestaurantId: integer("matched_restaurant_id").references(() => restaurants.id, {
+    onDelete: "set null",
+  }),
+  aiMatchReason: text("ai_match_reason"),
+  ownerQuotedPrice: integer("owner_quoted_price"),
+  ownerPrepTime: text("owner_prep_time"),
+  ownerNote: text("owner_note"),
+  quoteStatus: text("quote_status").notNull().default("generated"), // generated | pending_quote | quoted | rejected | ordered
+  quotedAt: timestamp("quoted_at"),
+  status: text("status").notNull().default("generated"), // generated | pending_quote | quoted | ordered | featured
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -213,6 +249,11 @@ export const storeSettings = pgTable("store_settings", {
   workingHours: text("working_hours").notNull().default("Har kuni 08:00 – 23:00"),
   freeDeliveryThreshold: integer("free_delivery_threshold").notNull().default(200000),
   deliveryFee: integer("delivery_fee").notNull().default(15000),
+  expressDeliveryFee: integer("express_delivery_fee").notNull().default(35000),
+  standardDeliveryFee: integer("standard_delivery_fee").notNull().default(15000),
+  slowDeliveryFee: integer("slow_delivery_fee").notNull().default(8000),
+  serviceFeePercent: integer("service_fee_percent").notNull().default(5),
+  serviceFeeMax: integer("service_fee_max").notNull().default(35000),
   cashbackPercent: integer("cashback_percent").notNull().default(5),
   aiImageModel: text("ai_image_model").notNull().default("black-forest-labs/FLUX.1-schnell"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

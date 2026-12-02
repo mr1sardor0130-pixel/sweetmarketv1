@@ -40,6 +40,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Star,
+  Store,
   Tag,
   Ticket,
   Trash2,
@@ -48,6 +49,7 @@ import {
   Wallet,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
 import { useAdaptiveViewport } from "./utils/useAdaptiveViewport";
@@ -113,8 +115,25 @@ interface StoreSettingsData {
   workingHours: string;
   freeDeliveryThreshold: number;
   deliveryFee: number;
+  expressDeliveryFee: number;
+  standardDeliveryFee: number;
+  slowDeliveryFee: number;
+  serviceFeePercent: number;
+  serviceFeeMax: number;
   cashbackPercent: number;
   aiImageModel: string;
+}
+
+interface PartnerRestaurant {
+  id: number;
+  slug: string;
+  name: string;
+  description?: string | null;
+  address: string;
+  phone?: string | null;
+  specialties: string[];
+  rating: string;
+  isActive: boolean;
 }
 
 interface AiCakeRecord {
@@ -123,10 +142,21 @@ interface AiCakeRecord {
   size: string;
   topping: string;
   occasion?: string;
+  prompt?: string | null;
   aiModel?: string;
   aiDescription?: string;
   imageUrl?: string | null;
   price: number;
+  estimatedMinPrice?: number;
+  estimatedMaxPrice?: number;
+  matchedRestaurantId?: number | null;
+  matchedRestaurantName?: string | null;
+  aiMatchReason?: string | null;
+  ownerQuotedPrice?: number | null;
+  ownerPrepTime?: string | null;
+  ownerNote?: string | null;
+  quoteStatus?: string;
+  quotedAt?: string | null;
   createdAt?: string;
 }
 
@@ -178,13 +208,6 @@ const CATEGORY_DEFAULT_IMAGES: Record<string, string> = {
   "Sovg'alar": "/src/assets/images/product_gift_basket_1796101393052.jpg",
 };
 
-const CAKE_SIZE_PRICES: Record<string, number> = {
-  "1 kg": 160000,
-  "1.5 kg": 210000,
-  "2.5 kg": 320000,
-  "3 Qavatli VIP": 550000,
-};
-
 function mapOrderStatusLabel(rawStatus: string): string {
   switch (rawStatus) {
     case "pending":
@@ -221,6 +244,7 @@ export default function App() {
   const [productsList, setProductsList] = useState<Product[]>([]);
   const [categoriesList, setCategoriesList] = useState<CategoryItem[]>([]);
   const [bannersList, setBannersList] = useState<BannerItem[]>([]);
+  const [restaurantsList, setRestaurantsList] = useState<PartnerRestaurant[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettingsData>({
     storeName: "SweetMarket",
     tagline: "Shirinliklar dunyosi",
@@ -228,6 +252,11 @@ export default function App() {
     workingHours: "Har kuni 09:00 – 23:00",
     freeDeliveryThreshold: 200000,
     deliveryFee: 15000,
+    expressDeliveryFee: 35000,
+    standardDeliveryFee: 15000,
+    slowDeliveryFee: 8000,
+    serviceFeePercent: 5,
+    serviceFeeMax: 35000,
     cashbackPercent: 5,
     aiImageModel: "black-forest-labs/FLUX.1-schnell",
   });
@@ -257,6 +286,7 @@ export default function App() {
   const [isTelegramVerified, setIsTelegramVerified] = useState<boolean>(false);
   const [canAccessAdmin, setCanAccessAdmin] = useState<boolean>(false);
   const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(false);
+  const [isRestaurantPartner, setIsRestaurantPartner] = useState<boolean>(false);
   const [telegramUsername, setTelegramUsername] = useState<string | null>(null);
   const [botUsername, setBotUsername] = useState<string | null>(null);
   const [telegramAuthSession, setTelegramAuthSession] = useState<TelegramAuthSessionUI | null>(null);
@@ -269,6 +299,7 @@ export default function App() {
   const [userBirthDate, setUserBirthDate] = useState<string>("");
   const [favoriteFlavor, setFavoriteFlavor] = useState<string>("Belgiya shokoladi");
   const [paymentMethod, setPaymentMethod] = useState<string>("Payme");
+  const [deliverySpeed, setDeliverySpeed] = useState<"fast" | "medium" | "slow">("medium");
   const [notifyOrders, setNotifyOrders] = useState<boolean>(true);
   const [notifyPromos, setNotifyPromos] = useState<boolean>(true);
   const [useBonusInCart, setUseBonusInCart] = useState<boolean>(false);
@@ -287,7 +318,7 @@ export default function App() {
   const [editBirthInput, setEditBirthInput] = useState<string>("");
   const [editFlavorInput, setEditFlavorInput] = useState<string>("");
 
-  // AI Cake Builder state (FLUX.1 Schnell / Dev & GPT Image + Vercel Blob + Neon)
+  // AI Cake Builder state (Advisory range + AI restaurant matcher + Owner quote application)
   const [cakeFlavor, setCakeFlavor] = useState<string>("Shokoladli");
   const [cakeSize, setCakeSize] = useState<string>("1.5 kg");
   const [cakeTopping, setCakeTopping] = useState<string>("Mevali va Oltin");
@@ -303,6 +334,17 @@ export default function App() {
   const [aiCakesList, setAiCakesList] = useState<AiCakeRecord[]>([]);
   const [isGeneratingAiCake, setIsGeneratingAiCake] = useState<boolean>(false);
   const [aiCakeError, setAiCakeError] = useState<string | null>(null);
+  const [selectedQuoteRestaurantId, setSelectedQuoteRestaurantId] = useState<number | null>(null);
+  const [quoteRequestNote, setQuoteRequestNote] = useState<string>("");
+  const [isSubmittingQuoteId, setIsSubmittingQuoteId] = useState<number | null>(null);
+
+  // Partner Restaurant Quotes Portal Modal
+  const [showPartnerPortalModal, setShowPartnerPortalModal] = useState<boolean>(false);
+  const [partnerQuotesList, setPartnerQuotesList] = useState<any[]>([]);
+  const [loadingPartnerQuotes, setLoadingPartnerQuotes] = useState<boolean>(false);
+  const [partnerPriceInputs, setPartnerPriceInputs] = useState<Record<number, string>>({});
+  const [partnerPrepInputs, setPartnerPrepInputs] = useState<Record<number, string>>({});
+  const [partnerNoteInputs, setPartnerNoteInputs] = useState<Record<number, string>>({});
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const cakePhotoInputRef = useRef<HTMLInputElement | null>(null);
@@ -335,9 +377,24 @@ export default function App() {
   const cartCount = cartItemsList.reduce((acc, item) => acc + item.quantity, 0);
   const cartSubtotal = cartItemsList.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
   const deliveryFee =
-    cartSubtotal === 0 || cartSubtotal >= storeSettings.freeDeliveryThreshold
+    cartSubtotal === 0
       ? 0
-      : storeSettings.deliveryFee;
+      : deliverySpeed === "fast"
+      ? storeSettings.expressDeliveryFee
+      : deliverySpeed === "slow"
+      ? cartSubtotal >= storeSettings.freeDeliveryThreshold
+        ? 0
+        : storeSettings.slowDeliveryFee
+      : cartSubtotal >= storeSettings.freeDeliveryThreshold
+      ? 0
+      : storeSettings.standardDeliveryFee;
+  const serviceFee =
+    cartSubtotal === 0
+      ? 0
+      : Math.min(
+          storeSettings.serviceFeeMax,
+          Math.round((cartSubtotal * storeSettings.serviceFeePercent) / 100)
+        );
   const appliedBonus = useBonusInCart ? Math.min(bonusCoins, Math.floor(cartSubtotal * 0.5)) : 0;
   const promoDiscountAmount =
     activeCheckoutPromo && cartSubtotal >= activeCheckoutPromo.minOrderAmount
@@ -345,7 +402,8 @@ export default function App() {
         ? Math.round((cartSubtotal * activeCheckoutPromo.value) / 100)
         : Math.min(cartSubtotal, activeCheckoutPromo.value)
       : 0;
-  const cartTotal = Math.max(0, cartSubtotal + deliveryFee - appliedBonus - promoDiscountAmount);
+  const discountedSubtotal = Math.max(0, cartSubtotal - appliedBonus - promoDiscountAmount);
+  const cartTotal = discountedSubtotal + deliveryFee + serviceFee;
 
   const showToastMsg = (msg: string) => {
     setToast(msg);
@@ -437,6 +495,7 @@ export default function App() {
       setDbConnected(Boolean(data.dbConnected));
       setCanAccessAdmin(Boolean(data.canAccessAdmin));
       setIsMasterAdmin(Boolean(data.isMasterAdmin));
+      setIsRestaurantPartner(Boolean(data.isRestaurantPartner));
       if (data.botUsername) setBotUsername(data.botUsername);
 
       if (data.storeSettings) {
@@ -447,6 +506,13 @@ export default function App() {
           workingHours: data.storeSettings.workingHours || "Har kuni 09:00 – 23:00",
           freeDeliveryThreshold: Number(data.storeSettings.freeDeliveryThreshold ?? 200000),
           deliveryFee: Number(data.storeSettings.deliveryFee ?? 15000),
+          expressDeliveryFee: Number(data.storeSettings.expressDeliveryFee ?? 35000),
+          standardDeliveryFee: Number(
+            data.storeSettings.standardDeliveryFee ?? data.storeSettings.deliveryFee ?? 15000
+          ),
+          slowDeliveryFee: Number(data.storeSettings.slowDeliveryFee ?? 8000),
+          serviceFeePercent: Number(data.storeSettings.serviceFeePercent ?? 5),
+          serviceFeeMax: Number(data.storeSettings.serviceFeeMax ?? 35000),
           cashbackPercent: Number(data.storeSettings.cashbackPercent ?? 5),
           aiImageModel: data.storeSettings.aiImageModel || "black-forest-labs/FLUX.1-schnell",
         });
@@ -465,6 +531,10 @@ export default function App() {
 
       if (Array.isArray(data.banners)) {
         setBannersList(data.banners);
+      }
+
+      if (Array.isArray(data.restaurants)) {
+        setRestaurantsList(data.restaurants);
       }
 
       const mappedProducts: Product[] = Array.isArray(data.products)
@@ -778,6 +848,8 @@ export default function App() {
     productId?: string,
     extra?: { aiCakeId?: number; reorderOrderId?: number }
   ) => {
+    const tempId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const snapshotPrev = cartItemsList;
     setCartItemsList((prev) => {
       const idx = prev.findIndex((i) => i.name === productName);
       if (idx >= 0) {
@@ -788,7 +860,7 @@ export default function App() {
       return [
         ...prev,
         {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: tempId,
           productId: productId && /^\d+$/.test(productId) ? Number(productId) : null,
           aiCakeId: extra?.aiCakeId ?? null,
           name: productName,
@@ -798,10 +870,12 @@ export default function App() {
         },
       ];
     });
-    showToastMsg(`"${productName}" savatchaga qo'shildi!`);
 
     const token = await ensureSessionToken();
-    if (!token) return;
+    if (!token) {
+      showToastMsg(`"${productName}" savatchaga qo'shildi!`);
+      return;
+    }
     try {
       const res = await fetch("/api/cart/add", {
         method: "POST",
@@ -815,25 +889,31 @@ export default function App() {
           imageUrl: image,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.item?.id) {
-          setCartItemsList((prev) =>
-            prev.map((entry) =>
-              entry.name === productName
-                ? {
-                    ...entry,
-                    id: String(data.item.id),
-                    unitPrice: Number(data.item.unitPrice || entry.unitPrice),
-                    quantity: Number(data.item.quantity),
-                  }
-                : entry
-            )
-          );
-        }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCartItemsList(snapshotPrev);
+        showToastMsg(data.error || "Savatchaga qo'shib bo'lmadi.");
+        return;
+      }
+      showToastMsg(`"${productName}" savatchaga qo'shildi!`);
+      if (data.item?.id) {
+        setCartItemsList((prev) =>
+          prev.map((entry) =>
+            entry.name === productName
+              ? {
+                  ...entry,
+                  id: String(data.item.id),
+                  aiCakeId: data.item.aiCakeId ? Number(data.item.aiCakeId) : entry.aiCakeId,
+                  unitPrice: Number(data.item.unitPrice || entry.unitPrice),
+                  quantity: Number(data.item.quantity),
+                }
+              : entry
+          )
+        );
       }
     } catch {
-      // Ignore
+      setCartItemsList(snapshotPrev);
+      showToastMsg("Tarmoq xatosi: savatchaga qo'shib bo'lmadi.");
     }
   };
 
@@ -1030,24 +1110,141 @@ export default function App() {
         size: data.cake?.size || cakeSize,
         topping: data.cake?.topping || cakeTopping,
         occasion: data.cake?.occasion || cakeOccasion,
+        prompt: data.cake?.prompt || customCakePrompt || null,
         aiModel: data.modelUsed || selectedAiModel,
         aiDescription: data.cake?.aiDescription || "",
         imageUrl: data.imageUrl,
-        price: Number(data.cake?.price || CAKE_SIZE_PRICES[cakeSize] || 210000),
+        price: Number(data.cake?.price || 0),
+        estimatedMinPrice: Number(data.cake?.estimatedMinPrice || 0),
+        estimatedMaxPrice: Number(data.cake?.estimatedMaxPrice || 0),
+        matchedRestaurantId: data.cake?.matchedRestaurantId ?? data.matchedRestaurant?.id ?? null,
+        matchedRestaurantName:
+          data.cake?.matchedRestaurantName ?? data.matchedRestaurant?.name ?? null,
+        aiMatchReason: data.cake?.aiMatchReason ?? null,
+        ownerQuotedPrice: data.cake?.ownerQuotedPrice ? Number(data.cake.ownerQuotedPrice) : null,
+        ownerPrepTime: data.cake?.ownerPrepTime || null,
+        ownerNote: data.cake?.ownerNote || null,
+        quoteStatus: data.cake?.quoteStatus || "generated",
       };
 
       setGeneratedCakeResult(createdRecord);
+      setSelectedQuoteRestaurantId(createdRecord.matchedRestaurantId ?? restaurantsList[0]?.id ?? null);
+      setQuoteRequestNote("");
       setCustomCakeImageUrl(data.imageUrl);
       setAiCakesList((prev) => [createdRecord, ...prev]);
-      showToastMsg(
-        data.storedInBlob
-          ? "AI tort yaratildi va Vercel Blob + Neon'ga saqlandi!"
-          : "AI tort dizayni muvaffaqiyatli yaratildi!"
-      );
+      showToastMsg("AI tort yaratildi va mos restoran aniqlandi!");
     } catch {
       setAiCakeError("Server bilan bog'lanishda xatolik yuz berdi.");
     } finally {
       setIsGeneratingAiCake(false);
+    }
+  };
+
+  const handleSubmitAiCakeQuote = async (
+    cakeId: number,
+    restaurantIdOverride?: number | null,
+    noteOverride?: string
+  ) => {
+    setIsSubmittingQuoteId(cakeId);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Ariza yuborish uchun sessiya ochib bo'lmadi.");
+        return;
+      }
+      const res = await fetch(`/api/ai-cakes/${cakeId}/submit-quote`, {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify({
+          restaurantId: restaurantIdOverride ?? undefined,
+          note: noteOverride?.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Ariza yuborishda xatolik yuz berdi.");
+        return;
+      }
+
+      if (data.cake) {
+        const updatedCake = {
+          ...data.cake,
+          imageUrl: data.cake.imageUrl || generatedCakeResult?.imageUrl,
+        };
+        if (generatedCakeResult?.id === cakeId) {
+          setGeneratedCakeResult((prev) => (prev ? { ...prev, ...updatedCake } : prev));
+        }
+        setAiCakesList((prev) =>
+          prev.map((c) => (c.id === cakeId ? { ...c, ...updatedCake } : c))
+        );
+      }
+      setQuoteRequestNote("");
+      showToastMsg(
+        data.ownerNotified
+          ? "Ariza restoran egasiga Telegram orqali yuborildi! Tez orada narx tasdiqlanadi."
+          : "Ariza restoranga yuborildi! Restoran egasi narx qo'yishi kutilmoqda."
+      );
+    } catch {
+      showToastMsg("Ariza yuborishda tarmoq xatosi.");
+    } finally {
+      setIsSubmittingQuoteId(null);
+    }
+  };
+
+  const openPartnerPortal = async () => {
+    setShowPartnerPortalModal(true);
+    setLoadingPartnerQuotes(true);
+    try {
+      const token = await ensureSessionToken();
+      const res = await fetch("/api/partner/quotes", {
+        headers: buildAuthHeaders(token, false),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Arizalarni yuklab bo'lmadi.");
+        return;
+      }
+      setPartnerQuotesList(data.quotes || []);
+    } catch {
+      showToastMsg("Hamkor kabinetiga ulanib bo'lmadi.");
+    } finally {
+      setLoadingPartnerQuotes(false);
+    }
+  };
+
+  const handlePartnerQuoteAction = async (cakeId: number, action: "quote" | "reject") => {
+    try {
+      const token = await ensureSessionToken();
+      const quotedPrice = Number(partnerPriceInputs[cakeId] || 0);
+      if (action === "quote" && (!Number.isFinite(quotedPrice) || quotedPrice < 50000)) {
+        showToastMsg("Kamida 50,000 so'm narx kiriting.");
+        return;
+      }
+      const res = await fetch(`/api/partner/quotes/${cakeId}/quote`, {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify({
+          action,
+          quotedPrice,
+          ownerPrepTime: partnerPrepInputs[cakeId] || "2–3 soat",
+          ownerNote: partnerNoteInputs[cakeId] || "",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Saqlashda xatolik");
+        return;
+      }
+      showToastMsg(
+        action === "reject" ? "Ariza rad etildi" : "Yakuniy narx tasdiqlandi va mijozga yuborildi!"
+      );
+      await openPartnerPortal();
+      await fetchBootstrap(authTokenRef.current);
+    } catch {
+      showToastMsg("Tarmoq xatosi yuz berdi.");
     }
   };
 
@@ -1083,6 +1280,7 @@ export default function App() {
           deliveryAddress: userAddress,
           phone: userPhone !== "Kiritilmagan" ? userPhone : "",
           paymentMethod,
+          deliverySpeed,
           useBonus: useBonusInCart,
           promoCode: activeCheckoutPromo?.code || undefined,
           customerNote: customerNote.trim() || undefined,
@@ -1198,6 +1396,138 @@ export default function App() {
                   Saqlash
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Partner Restaurant Owner Quotes Portal Modal */}
+        {showPartnerPortalModal && (
+          <div className="absolute inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+            <div className="bg-white w-full rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100 max-h-[85%] overflow-y-auto no-scrollbar space-y-4">
+              <div className="flex justify-between items-center">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-amber-100 text-[#6F3A17] flex items-center justify-center">
+                    <Store className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-gray-900">Restoran Arizalari</h3>
+                    <p className="text-[10px] text-gray-500">AI tort dizaynlariga yakuniy narx belgilash</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPartnerPortalModal(false)}
+                  aria-label="Yopish"
+                  className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {loadingPartnerQuotes ? (
+                <div className="py-10 text-center text-xs text-gray-500">Yuklanmoqda...</div>
+              ) : partnerQuotesList.length === 0 ? (
+                <div className="py-10 text-center text-xs text-gray-500">
+                  Hozircha restoraningizga AI tort arizalari kelib tushmagan.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {partnerQuotesList.map((q) => (
+                    <div key={q.id} className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#EADBC9] space-y-2.5 text-xs">
+                      <div className="flex gap-3">
+                        {q.imageUrl && (
+                          <img
+                            src={q.imageUrl}
+                            alt={q.flavor}
+                            referrerPolicy="no-referrer"
+                            className="w-16 h-16 rounded-xl object-cover shrink-0 border border-amber-200"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-black text-gray-900 truncate">
+                              #{q.id} · {q.flavor} ({q.size})
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold shrink-0 ${
+                                q.quoteStatus === "pending_quote"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : q.quoteStatus === "quoted"
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : q.quoteStatus === "rejected"
+                                  ? "bg-rose-100 text-rose-700"
+                                  : "bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {q.quoteStatus === "pending_quote"
+                                ? "Narx kutilmoqda"
+                                : q.quoteStatus === "quoted"
+                                ? "Tasdiqlangan"
+                                : q.quoteStatus === "rejected"
+                                ? "Rad etilgan"
+                                : q.quoteStatus}
+                            </span>
+                          </div>
+                          <p className="text-[10.5px] text-gray-600 mt-0.5">
+                            Mijoz: {q.creatorName} {q.creatorPhone ? `(${q.creatorPhone})` : ""}
+                          </p>
+                          <p className="text-[10.5px] text-amber-800 font-semibold mt-0.5 tabular-nums">
+                            AI taxminiy: ~{Number(q.estimatedMinPrice || 0).toLocaleString()} –{" "}
+                            {Number(q.estimatedMaxPrice || 0).toLocaleString()} so'm
+                          </p>
+                          {q.prompt && <p className="text-[10px] text-gray-500 mt-1">{q.prompt}</p>}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="number"
+                          placeholder={String(q.ownerQuotedPrice || q.estimatedMaxPrice || 280000)}
+                          value={partnerPriceInputs[q.id] ?? (q.ownerQuotedPrice ? String(q.ownerQuotedPrice) : "")}
+                          onChange={(e) =>
+                            setPartnerPriceInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
+                          }
+                          className="bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs font-bold tabular-nums"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Tayyorlash vaqti (3 soat)"
+                          value={partnerPrepInputs[q.id] ?? q.ownerPrepTime ?? ""}
+                          onChange={(e) =>
+                            setPartnerPrepInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
+                          }
+                          className="bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Mijoz uchun izoh (ixtiyoriy)"
+                        value={partnerNoteInputs[q.id] ?? q.ownerNote ?? ""}
+                        onChange={(e) =>
+                          setPartnerNoteInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
+                        }
+                        className="w-full bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handlePartnerQuoteAction(q.id, "quote")}
+                          className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded-xl cursor-pointer"
+                        >
+                          Narxni Tasdiqlash
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePartnerQuoteAction(q.id, "reject")}
+                          className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] rounded-xl cursor-pointer"
+                        >
+                          Rad etish
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1973,18 +2303,25 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Hajmi va Narxi</label>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Hajmi va Porsiya</label>
                     <select
                       value={cakeSize}
                       onChange={(e) => setCakeSize(e.target.value)}
                       className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
                     >
-                      <option value="1 kg">1 kg — 160,000 so'm</option>
-                      <option value="1.5 kg">1.5 kg — 210,000 so'm</option>
-                      <option value="2.5 kg">2.5 kg — 320,000 so'm</option>
-                      <option value="3 Qavatli VIP">3 Qavatli VIP — 550,000 so'm</option>
+                      <option value="1 kg">1 kg (6–8 kishi)</option>
+                      <option value="1.5 kg">1.5 kg (10–12 kishi)</option>
+                      <option value="2.5 kg">2.5 kg (18–22 kishi)</option>
+                      <option value="3 Qavatli VIP">3 Qavatli VIP (35+ kishi)</option>
                     </select>
                   </div>
+                </div>
+
+                <div className="bg-amber-50/80 border border-amber-200/80 rounded-2xl p-2.5 flex items-start gap-2 text-[10.5px] text-[#5B2E10]">
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-[#6F3A17] mt-0.5" />
+                  <span>
+                    Sun&apos;iy intellekt faqat taxminiy narx oralig&apos;ini hisoblaydi va eng mos restoranni topadi. Yakuniy aniq narxni restoran egasi arizangizga javoban tasdiqlaydi.
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
@@ -2093,11 +2430,11 @@ export default function App() {
               </div>
 
               {generatedCakeResult && generatedCakeResult.imageUrl && (
-                <div className="bg-white rounded-[26px] p-4 border-2 border-emerald-200 shadow-md space-y-3 animate-fadeIn">
+                <div className="bg-white rounded-[26px] p-4 border-2 border-amber-200 shadow-md space-y-3 animate-fadeIn">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-extrabold text-emerald-700 inline-flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>AI Tortingiz Tayyor!</span>
+                      <span>AI Tort Dizayni Tayyor!</span>
                     </span>
                     <span className="text-[10px] font-bold bg-amber-100 text-[#6F3A17] px-2.5 py-0.5 rounded-full">
                       {generatedCakeResult.aiModel === "black-forest-labs/FLUX.1-dev"
@@ -2126,65 +2463,252 @@ export default function App() {
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      addToCart(
-                        `AI Tort: ${generatedCakeResult.flavor} (${generatedCakeResult.size})`,
-                        generatedCakeResult.price,
-                        generatedCakeResult.imageUrl || DEFAULT_FOOD_IMAGE,
-                        undefined,
-                        { aiCakeId: generatedCakeResult.id }
-                      )
-                    }
-                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-2xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2"
-                  >
-                    <ShoppingBag className="w-4 h-4" />
-                    <span>Savatchaga Qo'shish ({generatedCakeResult.price.toLocaleString()} so'm)</span>
-                  </button>
+                  {/* AI Advisory Price & Restaurant Match Card */}
+                  <div className="bg-[#FAF4EE] border border-[#E7D5C3] rounded-2xl p-3 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-bold text-gray-600">AI taxminiy baho:</span>
+                      <span className="font-black text-[#5B2E10] tabular-nums">
+                        ~{Number(generatedCakeResult.estimatedMinPrice || 180000).toLocaleString()} –{" "}
+                        {Number(generatedCakeResult.estimatedMaxPrice || 260000).toLocaleString()} so&apos;m
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-amber-800">
+                      * Bu faqat bozor taxmini. Aniq yakuniy narxni restoran egasi tasdiqlaydi.
+                    </p>
+
+                    <div className="border-t border-[#E7D5C3] pt-2 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#5B2E10]">
+                        <Store className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          AI Mos Restorani: {generatedCakeResult.matchedRestaurantName || "Tanlanmoqda"}
+                        </span>
+                      </div>
+                      {generatedCakeResult.aiMatchReason && (
+                        <p className="text-[10.5px] text-gray-600 leading-snug">
+                          {generatedCakeResult.aiMatchReason}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {generatedCakeResult.quoteStatus === "quoted" && generatedCakeResult.ownerQuotedPrice ? (
+                    <div className="space-y-2.5">
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-xs space-y-1">
+                        <div className="flex items-center justify-between font-extrabold text-emerald-800">
+                          <span>Tasdiqlangan narx:</span>
+                          <span className="text-sm tabular-nums">
+                            {Number(generatedCakeResult.ownerQuotedPrice).toLocaleString()} so&apos;m
+                          </span>
+                        </div>
+                        {generatedCakeResult.ownerPrepTime && (
+                          <p className="text-[10.5px] text-emerald-700">
+                            Tayyorlash vaqti: {generatedCakeResult.ownerPrepTime}
+                          </p>
+                        )}
+                        {generatedCakeResult.ownerNote && (
+                          <p className="text-[10.5px] text-emerald-700">Izoh: {generatedCakeResult.ownerNote}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          addToCart(
+                            `AI Tort (Tasdiqlangan): ${generatedCakeResult.flavor} (${generatedCakeResult.size})`,
+                            Number(generatedCakeResult.ownerQuotedPrice),
+                            generatedCakeResult.imageUrl || DEFAULT_FOOD_IMAGE,
+                            undefined,
+                            { aiCakeId: generatedCakeResult.id }
+                          )
+                        }
+                        className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-2xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2"
+                      >
+                        <ShoppingBag className="w-4 h-4" />
+                        <span>
+                          Tasdiqlangan Narxda Savatga ({Number(generatedCakeResult.ownerQuotedPrice).toLocaleString()} so&apos;m)
+                        </span>
+                      </button>
+                    </div>
+                  ) : generatedCakeResult.quoteStatus === "pending_quote" ? (
+                    <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-2 text-xs">
+                      <div className="flex items-center gap-2 font-bold text-amber-800">
+                        <Clock className="w-4 h-4 shrink-0" />
+                        <span>Ariza restoranga yuborilgan. Narx kutilmoqda...</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => fetchBootstrap(authTokenRef.current)}
+                        className="w-full py-2 bg-white border border-amber-300 text-[#5B2E10] text-[11px] font-bold rounded-xl cursor-pointer hover:bg-amber-100/60"
+                      >
+                        Holatni Yangilash
+                      </button>
+                    </div>
+                  ) : generatedCakeResult.quoteStatus === "ordered" ? (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-center text-xs font-bold text-emerald-700">
+                      Ushbu tort buyurtma qilingan!
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {generatedCakeResult.quoteStatus === "rejected" && generatedCakeResult.ownerNote && (
+                        <div className="bg-rose-50 border border-rose-200 rounded-xl p-2.5 text-[11px] text-rose-700 font-semibold">
+                          Avvalgi ariza rad etildi: {generatedCakeResult.ownerNote}
+                        </div>
+                      )}
+                      {restaurantsList.length > 0 && (
+                        <div>
+                          <label className="block text-[10.5px] font-bold text-gray-600 mb-1">
+                            Restoranni tanlash (AI tavsiya qilganini o&apos;zgartirish mumkin)
+                          </label>
+                          <select
+                            value={selectedQuoteRestaurantId ?? generatedCakeResult.matchedRestaurantId ?? ""}
+                            onChange={(e) => setSelectedQuoteRestaurantId(Number(e.target.value))}
+                            className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                          >
+                            {restaurantsList.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name} ({r.rating}★)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        value={quoteRequestNote}
+                        onChange={(e) => setQuoteRequestNote(e.target.value)}
+                        placeholder="Restoran uchun qo'shimcha talab (masalan: shirinligi kamroq...)"
+                        className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={!generatedCakeResult.id || isSubmittingQuoteId === generatedCakeResult.id}
+                        onClick={() =>
+                          generatedCakeResult.id &&
+                          handleSubmitAiCakeQuote(
+                            generatedCakeResult.id,
+                            selectedQuoteRestaurantId ?? generatedCakeResult.matchedRestaurantId,
+                            quoteRequestNote
+                          )
+                        }
+                        className="w-full py-3 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-xs font-extrabold rounded-2xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+                      >
+                        <Send className="w-4 h-4" />
+                        <span>
+                          {isSubmittingQuoteId === generatedCakeResult.id
+                            ? "Ariza yuborilmoqda..."
+                            : "Restoranga Ariza Yuborish (Narx So'rash)"}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
               {aiCakesList.length > 0 && (
                 <section className="space-y-2.5">
-                  <h3 className="text-xs font-black text-gray-900 uppercase tracking-wide px-0.5">
-                    Oldingi AI Yaratmalaringiz
-                  </h3>
+                  <div className="flex items-center justify-between px-0.5">
+                    <h3 className="text-xs font-black text-gray-900 uppercase tracking-wide">
+                      AI Tortlarim va Arizalarim
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => fetchBootstrap(authTokenRef.current)}
+                      className="text-[10.5px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
+                    >
+                      Yangilash
+                    </button>
+                  </div>
                   <div className="grid grid-cols-2 gap-3">
-                    {aiCakesList.slice(0, 4).map((cake, i) => (
-                      <div
-                        key={cake.id || i}
-                        className="bg-white rounded-[22px] p-2.5 border border-[#EADBC9] shadow-2xs space-y-2"
-                      >
-                        <div className="h-24 rounded-xl overflow-hidden bg-amber-50">
-                          <img
-                            src={cake.imageUrl || DEFAULT_FOOD_IMAGE}
-                            alt={cake.flavor}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <div>
-                          <p className="text-xs font-extrabold text-gray-900 truncate">{cake.flavor}</p>
-                          <p className="text-[10px] text-gray-500 truncate">{cake.size} · {cake.topping}</p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            addToCart(
-                              `AI Tort: ${cake.flavor} (${cake.size})`,
-                              Number(cake.price || 210000),
-                              cake.imageUrl || DEFAULT_FOOD_IMAGE,
-                              undefined,
-                              { aiCakeId: cake.id }
-                            )
-                          }
-                          className="w-full py-1.5 bg-[#FAF4EE] hover:bg-amber-100 text-[#5B2E10] text-[10.5px] font-extrabold rounded-xl transition cursor-pointer"
+                    {aiCakesList.slice(0, 6).map((cake, i) => {
+                      const qStatus = cake.quoteStatus || "generated";
+                      return (
+                        <div
+                          key={cake.id || i}
+                          className="bg-white rounded-[22px] p-2.5 border border-[#EADBC9] shadow-2xs space-y-2 flex flex-col justify-between"
                         >
-                          {Number(cake.price || 210000).toLocaleString()} so'm · Savatga
-                        </button>
-                      </div>
-                    ))}
+                          <div className="space-y-1.5">
+                            <div className="relative h-24 rounded-xl overflow-hidden bg-amber-50">
+                              <img
+                                src={cake.imageUrl || DEFAULT_FOOD_IMAGE}
+                                alt={cake.flavor}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                              <span
+                                className={`absolute top-1.5 left-1.5 px-2 py-0.5 rounded-full text-[9px] font-bold shadow-xs ${
+                                  qStatus === "quoted"
+                                    ? "bg-emerald-600 text-white"
+                                    : qStatus === "pending_quote"
+                                    ? "bg-amber-500 text-white"
+                                    : qStatus === "rejected"
+                                    ? "bg-rose-600 text-white"
+                                    : qStatus === "ordered"
+                                    ? "bg-sky-600 text-white"
+                                    : "bg-white/90 text-[#5B2E10]"
+                                }`}
+                              >
+                                {qStatus === "quoted"
+                                  ? "Narx tayyor"
+                                  : qStatus === "pending_quote"
+                                  ? "Kutilmoqda"
+                                  : qStatus === "rejected"
+                                  ? "Rad etildi"
+                                  : qStatus === "ordered"
+                                  ? "Buyurtma"
+                                  : "Ariza yo'q"}
+                              </span>
+                            </div>
+                            <div>
+                              <p className="text-xs font-extrabold text-gray-900 truncate">{cake.flavor}</p>
+                              <p className="text-[10px] text-gray-500 truncate">{cake.size} · {cake.topping}</p>
+                              {cake.matchedRestaurantName && (
+                                <p className="text-[9.5px] font-semibold text-[#6F3A17] truncate">
+                                  {cake.matchedRestaurantName}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {qStatus === "quoted" && cake.ownerQuotedPrice ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                addToCart(
+                                  `AI Tort (Tasdiqlangan): ${cake.flavor} (${cake.size})`,
+                                  Number(cake.ownerQuotedPrice),
+                                  cake.imageUrl || DEFAULT_FOOD_IMAGE,
+                                  undefined,
+                                  { aiCakeId: cake.id }
+                                )
+                              }
+                              className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold rounded-xl transition cursor-pointer tabular-nums"
+                            >
+                              {Number(cake.ownerQuotedPrice).toLocaleString()} so&apos;m · Savatga
+                            </button>
+                          ) : qStatus === "pending_quote" ? (
+                            <div className="w-full py-1.5 bg-amber-50 text-amber-800 text-[10px] font-bold rounded-xl text-center">
+                              Restoran ko&apos;rmoqda
+                            </div>
+                          ) : qStatus === "ordered" ? (
+                            <div className="w-full py-1.5 bg-sky-50 text-sky-700 text-[10px] font-bold rounded-xl text-center">
+                              Buyurtma qilingan
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!cake.id || isSubmittingQuoteId === cake.id}
+                              onClick={() =>
+                                cake.id && handleSubmitAiCakeQuote(cake.id, cake.matchedRestaurantId)
+                              }
+                              className="w-full py-1.5 bg-[#FAF4EE] hover:bg-amber-100 text-[#5B2E10] text-[10px] font-extrabold rounded-xl transition cursor-pointer"
+                            >
+                              {isSubmittingQuoteId === cake.id
+                                ? "Yuborilmoqda..."
+                                : `Ariza yuborish (~${Math.round(Number(cake.estimatedMinPrice || 180000) / 1000)}k)`}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </section>
               )}
@@ -2311,6 +2835,73 @@ export default function App() {
                     </div>
 
                     <div className="border-t border-gray-100 pt-3">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400 mb-2">
+                        Yetkazib berish tezligi
+                      </p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[
+                          {
+                            id: "fast" as const,
+                            label: "Tez",
+                            eta: "30–45 daq",
+                            priceLabel: `${storeSettings.expressDeliveryFee.toLocaleString()} so'm`,
+                            icon: Zap,
+                          },
+                          {
+                            id: "medium" as const,
+                            label: "O'rtacha",
+                            eta: "60–90 daq",
+                            priceLabel:
+                              cartSubtotal >= storeSettings.freeDeliveryThreshold
+                                ? "Bepul"
+                                : `${storeSettings.standardDeliveryFee.toLocaleString()} so'm`,
+                            icon: Truck,
+                          },
+                          {
+                            id: "slow" as const,
+                            label: "Loob",
+                            eta: "2–3 soat",
+                            priceLabel:
+                              cartSubtotal >= storeSettings.freeDeliveryThreshold
+                                ? "Bepul"
+                                : `${storeSettings.slowDeliveryFee.toLocaleString()} so'm`,
+                            icon: Clock,
+                          },
+                        ].map((tier) => {
+                          const Icon = tier.icon;
+                          const active = deliverySpeed === tier.id;
+                          return (
+                            <button
+                              key={tier.id}
+                              type="button"
+                              onClick={() => setDeliverySpeed(tier.id)}
+                              className={`p-2 rounded-xl border text-left transition cursor-pointer ${
+                                active
+                                  ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
+                                  : "bg-[#FAF8F5] text-gray-800 border-[#E7D5C3] hover:bg-amber-50"
+                              }`}
+                            >
+                              <div className="flex items-center gap-1 font-extrabold text-[11px]">
+                                <Icon className="w-3 h-3 shrink-0" />
+                                <span>{tier.label}</span>
+                              </div>
+                              <p className={`text-[9.5px] mt-0.5 ${active ? "text-amber-100" : "text-gray-500"}`}>
+                                {tier.eta}
+                              </p>
+                              <p
+                                className={`text-[10px] font-bold mt-0.5 tabular-nums ${
+                                  active ? "text-amber-300" : "text-[#6F3A17]"
+                                }`}
+                              >
+                                {tier.priceLabel}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-gray-100 pt-3">
                       <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400 mb-2">To'lov usuli</p>
                       <div className="grid grid-cols-2 gap-2">
                         {["Payme", "Click", "Uzcard / Humo", "Naqd pul"].map((method) => (
@@ -2412,9 +3003,23 @@ export default function App() {
                       <span className="font-bold text-gray-900 tabular-nums">{cartSubtotal.toLocaleString()} so'm</span>
                     </div>
                     <div className="flex justify-between text-xs text-gray-600 font-medium">
-                      <span>Yetkazib berish</span>
+                      <span>
+                        Yetkazib berish (
+                        {deliverySpeed === "fast"
+                          ? "Tez"
+                          : deliverySpeed === "slow"
+                          ? "Loob"
+                          : "O'rtacha"}
+                        )
+                      </span>
                       <span className={`font-bold tabular-nums ${deliveryFee === 0 ? "text-emerald-600" : "text-gray-900"}`}>
                         {deliveryFee === 0 ? "Bepul" : `${deliveryFee.toLocaleString()} so'm`}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs text-gray-600 font-medium">
+                      <span>Xizmat haqi ({storeSettings.serviceFeePercent}%)</span>
+                      <span className="font-bold text-gray-900 tabular-nums">
+                        {serviceFee.toLocaleString()} so'm
                       </span>
                     </div>
                     {promoDiscountAmount > 0 && (
@@ -3120,6 +3725,30 @@ export default function App() {
               )}
 
 
+              {/* Partner Restaurant Owner Portal Card */}
+              {(isRestaurantPartner || canAccessAdmin) && (
+                <button
+                  type="button"
+                  onClick={openPartnerPortal}
+                  className="w-full p-3.5 rounded-[22px] bg-white border-2 border-amber-300 text-[#5B2E10] shadow-xs flex items-center justify-between gap-3 cursor-pointer hover:bg-amber-50 transition"
+                >
+                  <div className="flex items-center gap-3 text-left min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-amber-100 text-[#6F3A17] flex items-center justify-center shrink-0">
+                      <Store className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-black truncate">Restoran Arizalari Kabineti</h4>
+                      <p className="text-[10px] text-gray-500 truncate">
+                        AI tort buyurtmalariga yakuniy narx qo&apos;yish
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black bg-[#5B2E10] text-white px-3 py-1.5 rounded-xl shrink-0">
+                    Arizalar
+                  </span>
+                </button>
+              )}
+
               {/* Admin-Only Web Brauzer CRM Launch Card (Hidden from normal customers & guests) */}
               {canAccessAdmin && (
                 <button
@@ -3485,6 +4114,7 @@ export default function App() {
                   setIsTelegramVerified(false);
                   setCanAccessAdmin(false);
                   setIsMasterAdmin(false);
+                  setIsRestaurantPartner(false);
                   setTelegramUsername(null);
                   setUserName("Mehmon");
                   setUserPhone("Kiritilmagan");

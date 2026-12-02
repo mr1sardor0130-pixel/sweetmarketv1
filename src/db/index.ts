@@ -199,10 +199,30 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE favorites ADD COLUMN IF NOT EXISTS occasion_tag TEXT NOT NULL DEFAULT 'Tantana'`;
 
     await sql`
+      CREATE TABLE IF NOT EXISTS restaurants (
+        id SERIAL PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT,
+        address TEXT NOT NULL DEFAULT 'Toshkent sh.',
+        phone TEXT,
+        specialties JSONB NOT NULL DEFAULT '[]'::jsonb,
+        owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        owner_telegram_id TEXT,
+        rating TEXT NOT NULL DEFAULT '4.9',
+        prep_capacity INTEGER NOT NULL DEFAULT 10,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
       CREATE TABLE IF NOT EXISTS cart_items (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+        ai_cake_id INTEGER,
         custom_title TEXT,
         image_url TEXT,
         unit_price INTEGER NOT NULL,
@@ -211,15 +231,19 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       )
     `;
     await sql`ALTER TABLE cart_items ADD COLUMN IF NOT EXISTS image_url TEXT`;
+    await sql`ALTER TABLE cart_items ADD COLUMN IF NOT EXISTS ai_cake_id INTEGER`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS orders (
         id SERIAL PRIMARY KEY,
         order_number TEXT NOT NULL UNIQUE,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        restaurant_id INTEGER REFERENCES restaurants(id) ON DELETE SET NULL,
         items_json JSONB NOT NULL,
         subtotal_amount INTEGER NOT NULL DEFAULT 0,
+        delivery_speed TEXT NOT NULL DEFAULT 'medium',
         delivery_fee INTEGER NOT NULL DEFAULT 0,
+        service_fee INTEGER NOT NULL DEFAULT 0,
         bonus_used INTEGER NOT NULL DEFAULT 0,
         promo_code TEXT,
         promo_discount INTEGER NOT NULL DEFAULT 0,
@@ -237,8 +261,11 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS restaurant_id INTEGER`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS subtotal_amount INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_speed TEXT NOT NULL DEFAULT 'medium'`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_fee INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS service_fee INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS bonus_used INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_code TEXT`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_discount INTEGER NOT NULL DEFAULT 0`;
@@ -261,7 +288,16 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         ai_model TEXT NOT NULL DEFAULT 'black-forest-labs/FLUX.1-schnell',
         ai_description TEXT,
         image_url TEXT,
-        price INTEGER NOT NULL DEFAULT 210000,
+        price INTEGER NOT NULL DEFAULT 0,
+        estimated_min_price INTEGER NOT NULL DEFAULT 180000,
+        estimated_max_price INTEGER NOT NULL DEFAULT 250000,
+        matched_restaurant_id INTEGER REFERENCES restaurants(id) ON DELETE SET NULL,
+        ai_match_reason TEXT,
+        owner_quoted_price INTEGER,
+        owner_prep_time TEXT,
+        owner_note TEXT,
+        quote_status TEXT NOT NULL DEFAULT 'generated',
+        quoted_at TIMESTAMP,
         status TEXT NOT NULL DEFAULT 'generated',
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
@@ -270,6 +306,15 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS occasion TEXT`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS ai_model TEXT NOT NULL DEFAULT 'black-forest-labs/FLUX.1-schnell'`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS ai_description TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS estimated_min_price INTEGER NOT NULL DEFAULT 180000`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS estimated_max_price INTEGER NOT NULL DEFAULT 250000`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS matched_restaurant_id INTEGER`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS ai_match_reason TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS owner_quoted_price INTEGER`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS owner_prep_time TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS owner_note TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS quote_status TEXT NOT NULL DEFAULT 'generated'`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS quoted_at TIMESTAMP`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'generated'`;
 
     await sql`
@@ -322,11 +367,21 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         working_hours TEXT NOT NULL DEFAULT 'Har kuni 08:00 – 23:00',
         free_delivery_threshold INTEGER NOT NULL DEFAULT 200000,
         delivery_fee INTEGER NOT NULL DEFAULT 15000,
+        express_delivery_fee INTEGER NOT NULL DEFAULT 35000,
+        standard_delivery_fee INTEGER NOT NULL DEFAULT 15000,
+        slow_delivery_fee INTEGER NOT NULL DEFAULT 8000,
+        service_fee_percent INTEGER NOT NULL DEFAULT 5,
+        service_fee_max INTEGER NOT NULL DEFAULT 35000,
         cashback_percent INTEGER NOT NULL DEFAULT 5,
         ai_image_model TEXT NOT NULL DEFAULT 'black-forest-labs/FLUX.1-schnell',
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS express_delivery_fee INTEGER NOT NULL DEFAULT 35000`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS standard_delivery_fee INTEGER NOT NULL DEFAULT 15000`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS slow_delivery_fee INTEGER NOT NULL DEFAULT 8000`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS service_fee_percent INTEGER NOT NULL DEFAULT 5`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS service_fee_max INTEGER NOT NULL DEFAULT 35000`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS media_files (
@@ -417,12 +472,26 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       `;
     }
 
+    // Seed default partner bakeries / restaurants if empty
+    const restRes = await sql`SELECT COUNT(*)::int AS cnt FROM restaurants`;
+    if (Number((restRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
+      await sql`
+        INSERT INTO restaurants (slug, name, description, address, phone, specialties, rating, prep_capacity, is_active)
+        VALUES
+          ('zira-pastry', 'Zira Pastry', 'Tug''ilgan kun, mevali va klassik qaymoqli bayram tortlari ustaxonasi.', 'Toshkent sh., Yunusobod 4-mavze', '+998 71 201 11 22', '["Tug''ilgan kun","Mevali","Vanilli","Rezavorlar","To''y va Marosim"]'::jsonb, '4.9', 15, TRUE),
+          ('belgian-choco', 'Belgian Choco', 'Haqiqiy Belgiya shokoladi, praline va premium oltin bezakli VIP tortlar.', 'Toshkent sh., Mirzo Ulug''bek 18', '+998 71 202 33 44', '["Shokoladli","Belgiya shokoladi","VIP sovg''a","Shokoladli Glazur","Oltin bezak"]'::jsonb, '4.9', 12, TRUE),
+          ('samarqand-qandolat', 'Samarqand Qandolat', 'Tabiiy tog'' asali, medovik, xandon pista va milliy shirinliklar uyi.', 'Toshkent sh., Chilonzor 9-kvartal', '+998 71 203 55 66', '["Asalli Medovik","Pistali","Milliy","Bayramona tantana","Yong''oqli"]'::jsonb, '5.0', 20, TRUE),
+          ('sweetmarket-lab', 'SweetMarket Lab', 'Ko''p qavatli VIP, makaronli va eksklyuziv AI dizayn tortlar studiyasi.', 'Toshkent sh., Amir Temur shoh ko''chasi 15', '+998 71 200 45 45', '["3 Qavatli VIP","2.5 kg","Makaron va Gullar","Velvet Krem","Eksklyuziv AI dizayn"]'::jsonb, '4.9', 10, TRUE)
+        ON CONFLICT (slug) DO NOTHING
+      `;
+    }
+
     // Seed default store settings singleton row
     const settingsRes = await sql`SELECT COUNT(*)::int AS cnt FROM store_settings`;
     if (Number((settingsRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
       await sql`
-        INSERT INTO store_settings (store_name, tagline, support_phone, working_hours, free_delivery_threshold, delivery_fee, cashback_percent, ai_image_model)
-        VALUES ('SweetMarket', 'Shirinliklar dunyosi', '+998 71 200 45 45', 'Har kuni 08:00 – 23:00', 200000, 15000, 5, 'black-forest-labs/FLUX.1-schnell')
+        INSERT INTO store_settings (store_name, tagline, support_phone, working_hours, free_delivery_threshold, delivery_fee, express_delivery_fee, standard_delivery_fee, slow_delivery_fee, service_fee_percent, service_fee_max, cashback_percent, ai_image_model)
+        VALUES ('SweetMarket', 'Shirinliklar dunyosi', '+998 71 200 45 45', 'Har kuni 08:00 – 23:00', 200000, 15000, 35000, 15000, 8000, 5, 35000, 5, 'black-forest-labs/FLUX.1-schnell')
       `;
     }
 

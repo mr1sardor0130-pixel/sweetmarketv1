@@ -15,6 +15,7 @@ import {
   products,
   promoCodes,
   promoRedemptions,
+  restaurants,
   storeSettings,
   telegramAuthSessions,
   users,
@@ -33,6 +34,11 @@ import {
 } from "../lib/auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
 import {
+  computeAuthoritativeOrderCharges,
+  estimateAdvisoryCakePriceAndMatchRestaurant,
+  normalizeDeliverySpeed,
+} from "../lib/aiCakeMatcher.ts";
+import {
   ensureTelegramWebhook,
   generateSpecialNumericCode,
   getTelegramBotToken,
@@ -43,17 +49,11 @@ import {
   isTelegramConfigured,
   resolvePublicHttpsOrigin,
   sendTelegramMessage,
+  sendTelegramPhoto,
   upsertTelegramUser,
   verifyTelegramWebAppInitData,
 } from "../lib/telegram.ts";
 import { createAdminRouter } from "./adminRoutes.ts";
-
-const CAKE_SIZE_PRICES: Record<string, number> = {
-  "1 kg": 160000,
-  "1.5 kg": 210000,
-  "2.5 kg": 320000,
-  "3 Qavatli VIP": 550000,
-};
 
 function detectImageProvider(): string | null {
   if ((process.env.STABILITY_API_KEY || "").trim()) {
@@ -175,10 +175,12 @@ export function createApiApp() {
           products: [],
           categories: [],
           banners: [],
+          restaurants: [],
           storeSettings: null,
           user: null,
           canAccessAdmin: false,
           isMasterAdmin: false,
+          isRestaurantPartner: false,
           favoriteProductIds: [],
           favoriteOccasions: {},
           cartItems: [],
@@ -189,7 +191,7 @@ export function createApiApp() {
       }
 
       const db = getDb();
-      const [catalog, activeCategories, activeBanners, settingsRows] = await Promise.all([
+      const [catalog, activeCategories, activeBanners, activeRestaurants, settingsRows] = await Promise.all([
         db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
         db
           .select()
@@ -201,8 +203,25 @@ export function createApiApp() {
           .from(banners)
           .where(eq(banners.isActive, true))
           .orderBy(banners.sortOrder, banners.id),
+        db
+          .select({
+            id: restaurants.id,
+            slug: restaurants.slug,
+            name: restaurants.name,
+            description: restaurants.description,
+            address: restaurants.address,
+            phone: restaurants.phone,
+            specialties: restaurants.specialties,
+            rating: restaurants.rating,
+            isActive: restaurants.isActive,
+          })
+          .from(restaurants)
+          .where(eq(restaurants.isActive, true))
+          .orderBy(restaurants.id),
         db.select().from(storeSettings).limit(1),
       ]);
+
+      const restNameMap = new Map(activeRestaurants.map((r) => [r.id, r.name]));
 
       let currentUser = null;
       let favoriteIds: number[] = [];
@@ -210,6 +229,7 @@ export function createApiApp() {
       let userCart: any[] = [];
       let userOrders: any[] = [];
       let userAiCakes: any[] = [];
+      let isRestaurantPartner = false;
 
       if (req.auth?.userId && req.auth.userId > 0) {
         const foundUsers = await db
@@ -236,7 +256,7 @@ export function createApiApp() {
             isMasterAdmin: bootFlags.isMasterAdmin,
           });
           setSessionCookie(res, USER_COOKIE_NAME, refreshedUserToken, 60 * 60 * 24 * 14, req);
-          const [favRows, cartRows, orderRows, cakeRows] = await Promise.all([
+          const [favRows, cartRows, orderRows, cakeRows, allRestaurants] = await Promise.all([
             db.select().from(favorites).where(eq(favorites.userId, currentUser.id)),
             db
               .select()
@@ -254,8 +274,15 @@ export function createApiApp() {
               .from(aiCakes)
               .where(eq(aiCakes.userId, currentUser.id))
               .orderBy(desc(aiCakes.createdAt))
-              .limit(10),
+              .limit(15),
+            db.select().from(restaurants),
           ]);
+
+          isRestaurantPartner = allRestaurants.some(
+            (r) =>
+              (r.ownerUserId && r.ownerUserId === currentUser!.id) ||
+              (r.ownerTelegramId && currentUser!.telegramId && r.ownerTelegramId.trim() === currentUser!.telegramId)
+          );
 
           favoriteIds = favRows.map((f) => f.productId);
           favRows.forEach((f) => {
@@ -263,7 +290,10 @@ export function createApiApp() {
           });
           userCart = cartRows;
           userOrders = orderRows;
-          userAiCakes = cakeRows;
+          userAiCakes = cakeRows.map((c) => ({
+            ...c,
+            matchedRestaurantName: c.matchedRestaurantId ? restNameMap.get(c.matchedRestaurantId) || null : null,
+          }));
         }
       }
 
@@ -285,10 +315,12 @@ export function createApiApp() {
         products: catalog,
         categories: activeCategories,
         banners: activeBanners,
+        restaurants: activeRestaurants,
         storeSettings: settingsRows[0] || null,
         user: sanitizeUser(currentUser),
         canAccessAdmin: adminFlags.canAccessAdmin,
         isMasterAdmin: adminFlags.isMasterAdmin,
+        isRestaurantPartner,
         favoriteProductIds: favoriteIds,
         favoriteOccasions,
         cartItems: userCart,
@@ -750,6 +782,7 @@ export function createApiApp() {
       let resolvedTitle: string | null = null;
       let resolvedImage: string | null = null;
       let resolvedProductId: number | null = null;
+      let resolvedAiCakeId: number | null = null;
 
       if (productId && Number.isInteger(productId) && productId > 0) {
         const prodRows = await db
@@ -777,8 +810,15 @@ export function createApiApp() {
         if (cake.userId && cake.userId !== userId) {
           return res.status(403).json({ error: "Ushbu AI tort dizayniga ruxsat yo'q." });
         }
-        resolvedPrice = CAKE_SIZE_PRICES[cake.size] ?? Number(cake.price || 210000);
-        resolvedTitle = `AI Tort: ${cake.flavor} (${cake.size})`;
+        if (cake.quoteStatus !== "quoted" || !cake.ownerQuotedPrice || Number(cake.ownerQuotedPrice) <= 0) {
+          return res.status(400).json({
+            error:
+              "AI tortga hali restoran egasi yakuniy narx qo'ymagan. Avval restoranga ariza yuborib narx tasdiqlanishini kuting.",
+          });
+        }
+        resolvedAiCakeId = cake.id;
+        resolvedPrice = Number(cake.ownerQuotedPrice);
+        resolvedTitle = `AI Tort (Tasdiqlangan): ${cake.flavor} (${cake.size})`;
         resolvedImage = cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg";
       } else if (reorderOrderId && Number.isInteger(reorderOrderId) && reorderOrderId > 0 && requestedName) {
         const ordRows = await db
@@ -819,6 +859,21 @@ export function createApiApp() {
             .returning();
           return res.json({ item: updated[0] });
         }
+      } else if (resolvedAiCakeId) {
+        const existingAi = await db
+          .select()
+          .from(cartItems)
+          .where(and(eq(cartItems.userId, userId), eq(cartItems.aiCakeId, resolvedAiCakeId)))
+          .limit(1);
+
+        if (existingAi.length > 0) {
+          const updated = await db
+            .update(cartItems)
+            .set({ quantity: Math.min(50, existingAi[0].quantity + 1), unitPrice: resolvedPrice })
+            .where(eq(cartItems.id, existingAi[0].id))
+            .returning();
+          return res.json({ item: updated[0] });
+        }
       } else if (resolvedTitle) {
         const existingCustom = await db
           .select()
@@ -841,6 +896,7 @@ export function createApiApp() {
         .values({
           userId,
           productId: resolvedProductId,
+          aiCakeId: resolvedAiCakeId,
           customTitle: resolvedTitle,
           imageUrl: resolvedImage,
           unitPrice: resolvedPrice,
@@ -929,6 +985,8 @@ export function createApiApp() {
 
       const sanitizedItems: {
         productId: number | null;
+        aiCakeId: number | null;
+        restaurantId: number | null;
         name: string;
         quantity: number;
         unitPrice: number;
@@ -945,6 +1003,8 @@ export function createApiApp() {
           const officialProd = productMap.get(prodId)!;
           sanitizedItems.push({
             productId: officialProd.id,
+            aiCakeId: null,
+            restaurantId: null,
             name: officialProd.name,
             quantity: qty,
             unitPrice: Number(officialProd.price),
@@ -952,22 +1012,49 @@ export function createApiApp() {
           });
         } else if (aiCakeId && aiCakeMap.has(aiCakeId)) {
           const cake = aiCakeMap.get(aiCakeId)!;
+          if (cake.quoteStatus !== "quoted" || !cake.ownerQuotedPrice || Number(cake.ownerQuotedPrice) <= 0) {
+            return res.status(400).json({
+              error: `AI tort (#${cake.id}) uchun restoran egasi narxi hali tasdiqlanmagan.`,
+            });
+          }
           sanitizedItems.push({
             productId: null,
+            aiCakeId: cake.id,
+            restaurantId: cake.matchedRestaurantId || null,
             name: `AI Tort: ${cake.flavor} (${cake.size})`,
             quantity: qty,
-            unitPrice: CAKE_SIZE_PRICES[cake.size] ?? Number(cake.price || 210000),
+            unitPrice: Number(cake.ownerQuotedPrice),
             image: cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
           });
         } else if (reqName && cartByTitleMap.has(reqName)) {
           const verifiedCartRow = cartByTitleMap.get(reqName)!;
-          sanitizedItems.push({
-            productId: verifiedCartRow.productId,
-            name: verifiedCartRow.customTitle || reqName,
-            quantity: qty,
-            unitPrice: Number(verifiedCartRow.unitPrice),
-            image: verifiedCartRow.imageUrl || undefined,
-          });
+          if (verifiedCartRow.aiCakeId && aiCakeMap.has(verifiedCartRow.aiCakeId)) {
+            const linkedCake = aiCakeMap.get(verifiedCartRow.aiCakeId)!;
+            if (linkedCake.quoteStatus !== "quoted" || !linkedCake.ownerQuotedPrice || Number(linkedCake.ownerQuotedPrice) <= 0) {
+              return res.status(400).json({
+                error: "AI tort narxi hali restoran egasi tomonidan tasdiqlanmagan.",
+              });
+            }
+            sanitizedItems.push({
+              productId: null,
+              aiCakeId: linkedCake.id,
+              restaurantId: linkedCake.matchedRestaurantId || null,
+              name: verifiedCartRow.customTitle || reqName,
+              quantity: qty,
+              unitPrice: Number(linkedCake.ownerQuotedPrice),
+              image: verifiedCartRow.imageUrl || undefined,
+            });
+          } else {
+            sanitizedItems.push({
+              productId: verifiedCartRow.productId,
+              aiCakeId: null,
+              restaurantId: null,
+              name: verifiedCartRow.customTitle || reqName,
+              quantity: qty,
+              unitPrice: Number(verifiedCartRow.unitPrice),
+              image: verifiedCartRow.imageUrl || undefined,
+            });
+          }
         }
       }
 
@@ -978,21 +1065,31 @@ export function createApiApp() {
       const settingsRows = await db.select().from(storeSettings).limit(1);
       const settings = settingsRows[0];
       const freeThreshold = settings?.freeDeliveryThreshold ?? 200000;
-      const baseDeliveryFee = settings?.deliveryFee ?? 15000;
       const cashbackPct = settings?.cashbackPercent ?? 5;
+      const deliverySpeed = normalizeDeliverySpeed(req.body?.deliverySpeed);
 
       const subtotalAmount = sanitizedItems.reduce(
         (sum, item) => sum + item.quantity * item.unitPrice,
         0
       );
-      const deliveryFee = subtotalAmount >= freeThreshold ? 0 : baseDeliveryFee;
+
+      const { deliveryFee, serviceFee } = computeAuthoritativeOrderCharges({
+        subtotalAmount,
+        deliverySpeed,
+        freeDeliveryThreshold: freeThreshold,
+        expressDeliveryFee: settings?.expressDeliveryFee ?? 35000,
+        standardDeliveryFee: settings?.standardDeliveryFee ?? settings?.deliveryFee ?? 15000,
+        slowDeliveryFee: settings?.slowDeliveryFee ?? 8000,
+        serviceFeePercent: settings?.serviceFeePercent ?? 5,
+        serviceFeeMax: settings?.serviceFeeMax ?? 35000,
+      });
 
       const useBonus = Boolean(req.body?.useBonus);
       const bonusUsed = useBonus
         ? Math.min(Math.max(0, user.bonusCoins), Math.floor(subtotalAmount * 0.5))
         : 0;
 
-      // Optional order-level percent/fixed promo code (strictly validated & atomically incremented)
+      // Optional order-level percent/fixed promo code (discounts ONLY subtotalAmount, never delivery/service fees)
       let promoCodeApplied: string | null = null;
       let promoDiscount = 0;
       const promoInput =
@@ -1043,7 +1140,8 @@ export function createApiApp() {
         }
       }
 
-      const totalAmount = Math.max(0, subtotalAmount + deliveryFee - bonusUsed - promoDiscount);
+      const discountedSubtotal = Math.max(0, subtotalAmount - bonusUsed - promoDiscount);
+      const totalAmount = discountedSubtotal + deliveryFee + serviceFee;
 
       // Single atomic deduction of spent bonusCoins BEFORE inserting order (prevents race/double deduction)
       let authoritativeBonus = user.bonusCoins;
@@ -1081,6 +1179,12 @@ export function createApiApp() {
           : null;
       const orderNumber = `#SW-${crypto.randomInt(10000, 99999)}`;
 
+      const speedLabels: Record<string, string> = {
+        fast: "Tez (Ekspress)",
+        medium: "O'rtacha (Standart)",
+        slow: "Loob (Rejali)",
+      };
+
       let telegramNotified = false;
       if (user.telegramId && isTelegramConfigured()) {
         const lines = sanitizedItems.map(
@@ -1089,7 +1193,7 @@ export function createApiApp() {
         );
         const sent = await sendTelegramMessage(
           user.telegramId,
-          `🎉 <b>Yangi buyurtma qabul qilindi: ${orderNumber}</b>\n\n${lines.join("\n")}\n\n💳 <b>To'lov:</b> ${paymentMethod}\n💰 <b>Jami:</b> ${totalAmount.toLocaleString()} so'm\n📍 <b>Manzil:</b> ${deliveryAddress}`
+          `🎉 <b>Yangi buyurtma qabul qilindi: ${orderNumber}</b>\n\n${lines.join("\n")}\n\n🚚 <b>Yetkazish (${speedLabels[deliverySpeed]}):</b> ${deliveryFee === 0 ? "Bepul" : deliveryFee.toLocaleString() + " so'm"}\n🛡 <b>Xizmat haqi:</b> ${serviceFee.toLocaleString()} so'm\n💳 <b>To'lov:</b> ${paymentMethod}\n💰 <b>Jami:</b> ${totalAmount.toLocaleString()} so'm\n📍 <b>Manzil:</b> ${deliveryAddress}`
         );
         telegramNotified = Boolean(sent);
       }
@@ -1100,15 +1204,19 @@ export function createApiApp() {
         unitPrice: i.unitPrice,
         image: i.image,
       }));
+      const primaryRestaurantId = sanitizedItems.find((i) => i.restaurantId)?.restaurantId || null;
 
       const created = await db
         .insert(orders)
         .values({
           orderNumber,
           userId,
+          restaurantId: primaryRestaurantId,
           itemsJson: snapshotItems,
           subtotalAmount,
+          deliverySpeed,
           deliveryFee,
+          serviceFee,
           bonusUsed,
           promoCode: promoCodeApplied,
           promoDiscount,
@@ -1123,7 +1231,7 @@ export function createApiApp() {
         })
         .returning();
 
-      // Deduct stock & increment salesCount for catalog products
+      // Deduct stock, mark quoted AI cakes as ordered & increment salesCount
       for (const item of sanitizedItems) {
         if (item.productId && Number.isInteger(item.productId)) {
           await db
@@ -1133,6 +1241,12 @@ export function createApiApp() {
               stock: sql`GREATEST(0, ${products.stock} - ${item.quantity})`,
             })
             .where(eq(products.id, item.productId));
+        }
+        if (item.aiCakeId && Number.isInteger(item.aiCakeId)) {
+          await db
+            .update(aiCakes)
+            .set({ quoteStatus: "ordered", status: "ordered" })
+            .where(eq(aiCakes.id, item.aiCakeId));
         }
       }
 
@@ -1474,7 +1588,18 @@ export function createApiApp() {
         };
       }
 
-      const cakePrice = CAKE_SIZE_PRICES[size] ?? 210000;
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      const db = dbReady ? getDb() : null;
+      const allRestaurants = db
+        ? await db.select().from(restaurants).where(eq(restaurants.isActive, true)).orderBy(restaurants.id)
+        : [];
+
+      const advisory = await estimateAdvisoryCakePriceAndMatchRestaurant(
+        { flavor, size, topping, occasion, customPrompt },
+        allRestaurants
+      );
+      const matchedRestaurant = allRestaurants.find((r) => r.id === advisory.matchedRestaurantId) || null;
+
       const aiTextNote = `${providerUsed} (${modelUsed}): ${flavor}, ${size}, ${topping}`;
       let savedCake: any = {
         flavor,
@@ -1485,11 +1610,18 @@ export function createApiApp() {
         aiModel: modelUsed,
         aiDescription: aiTextNote,
         imageUrl: finalImageUrl,
-        price: cakePrice,
+        price: 0,
+        estimatedMinPrice: advisory.estimatedMinPrice,
+        estimatedMaxPrice: advisory.estimatedMaxPrice,
+        matchedRestaurantId: matchedRestaurant?.id ?? null,
+        matchedRestaurantName: matchedRestaurant?.name ?? null,
+        aiMatchReason: advisory.aiMatchReason,
+        ownerQuotedPrice: null,
+        quoteStatus: "generated",
+        status: "generated",
       };
 
-      if (isDatabaseConfigured() && (await ensureDatabaseReady())) {
-        const db = getDb();
+      if (dbReady && db) {
         const userId =
           req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null;
 
@@ -1517,13 +1649,19 @@ export function createApiApp() {
             aiModel: modelUsed,
             aiDescription: aiTextNote,
             imageUrl: savedBlobInfo ? savedBlobInfo.url : null,
-            price: cakePrice,
+            price: 0,
+            estimatedMinPrice: advisory.estimatedMinPrice,
+            estimatedMaxPrice: advisory.estimatedMaxPrice,
+            matchedRestaurantId: matchedRestaurant?.id ?? null,
+            aiMatchReason: advisory.aiMatchReason,
+            quoteStatus: "generated",
             status: "generated",
           })
           .returning();
 
         savedCake = {
           ...inserted[0],
+          matchedRestaurantName: matchedRestaurant?.name ?? null,
           imageUrl: finalImageUrl,
         };
 
@@ -1532,12 +1670,21 @@ export function createApiApp() {
           action: "ai_cake_generated",
           entityType: "ai_cakes",
           entityId: String(inserted[0].id),
-          details: `${modelUsed}: ${flavor}, ${size}, ${topping}`,
+          details: `${modelUsed}: ${flavor}, ${size} -> Restoran: ${matchedRestaurant?.name || "Tanlanmadi"}`,
         });
       }
 
       res.json({
         cake: savedCake,
+        matchedRestaurant: matchedRestaurant
+          ? {
+              id: matchedRestaurant.id,
+              name: matchedRestaurant.name,
+              address: matchedRestaurant.address,
+              rating: matchedRestaurant.rating,
+              specialties: matchedRestaurant.specialties,
+            }
+          : null,
         imageUrl: finalImageUrl,
         modelUsed,
         providerUsed,
@@ -1551,7 +1698,268 @@ export function createApiApp() {
     }
   });
 
-  // Save custom AI Cake manually into Neon
+  // Submit AI Cake as an Application (Ariza) to the AI-matched or user-selected Restaurant Owner
+  app.post("/api/ai-cakes/:id/submit-quote", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const cakeId = Number(req.params.id);
+      if (!Number.isInteger(cakeId) || cakeId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz AI tort ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userId = req.auth!.userId;
+
+      const cakeRows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
+      if (!cakeRows.length) {
+        return res.status(404).json({ error: "AI tort topilmadi." });
+      }
+      const cake = cakeRows[0];
+      if (cake.userId && cake.userId !== userId) {
+        return res.status(403).json({ error: "Bu tort dizayni boshqa foydalanuvchiga tegishli." });
+      }
+
+      const requestedRestId = req.body?.restaurantId ? Number(req.body.restaurantId) : cake.matchedRestaurantId;
+      const customerRequestNote =
+        typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 260) : null;
+
+      let chosenRest: any = null;
+      if (requestedRestId && Number.isInteger(requestedRestId)) {
+        const rRows = await db
+          .select()
+          .from(restaurants)
+          .where(and(eq(restaurants.id, requestedRestId), eq(restaurants.isActive, true)))
+          .limit(1);
+        chosenRest = rRows[0] || null;
+      }
+      if (!chosenRest) {
+        const firstActive = await db
+          .select()
+          .from(restaurants)
+          .where(eq(restaurants.isActive, true))
+          .limit(1);
+        chosenRest = firstActive[0] || null;
+      }
+
+      const nextPrompt = customerRequestNote
+        ? [cake.prompt, `Mijoz ilovasi: ${customerRequestNote}`].filter(Boolean).join(" | ").slice(0, 500)
+        : cake.prompt;
+
+      const updated = await db
+        .update(aiCakes)
+        .set({
+          userId: cake.userId || userId,
+          matchedRestaurantId: chosenRest?.id ?? cake.matchedRestaurantId,
+          prompt: nextPrompt,
+          quoteStatus: "pending_quote",
+          status: "pending_quote",
+        })
+        .where(eq(aiCakes.id, cakeId))
+        .returning();
+
+      const custRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+      const customer = custRows[0];
+
+      // Notify Restaurant Owner & Master Admin via Telegram Bot with interactive quote instructions
+      const notifyTargets = new Set<string>();
+      if (chosenRest?.ownerTelegramId) notifyTargets.add(String(chosenRest.ownerTelegramId).trim());
+      const masterIds = getEnvAdminTelegramIds();
+      if (masterIds[0]) notifyTargets.add(masterIds[0]);
+
+      let ownerNotified = false;
+      if (isTelegramConfigured() && notifyTargets.size > 0) {
+        const caption = [
+          `📩 <b>YANGI AI TORT ARIZASI (#${cake.id})</b>`,
+          chosenRest ? `🏪 <b>Restoran:</b> ${chosenRest.name}` : "",
+          `👤 <b>Mijoz:</b> ${customer?.firstName || "Mijoz"} ${customer?.phone ? "(" + customer.phone + ")" : ""}`,
+          `🎂 <b>Ta'm & Vazn:</b> ${cake.flavor} · ${cake.size}`,
+          `✨ <b>Bezak:</b> ${cake.topping}`,
+          cake.occasion ? `🎉 <b>Tadbir:</b> ${cake.occasion}` : "",
+          nextPrompt ? `📝 <b>Izoh:</b> ${nextPrompt}` : "",
+          `💡 <b>AI Taxminiy baho:</b> ~${cake.estimatedMinPrice.toLocaleString()} – ${cake.estimatedMaxPrice.toLocaleString()} so'm`,
+          ``,
+          `💰 <b>Narx qo'yish uchun yozing:</b>\n<code>/narx ${cake.id} 320000 3 soat</code>`,
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const markup = {
+          inline_keyboard: [
+            [
+              { text: "💰 Narx Qo'yish Yo'riqnomasi", callback_data: `quote_prompt:${cake.id}` },
+              { text: "❌ Rad Etish", callback_data: `quote_reject:${cake.id}` },
+            ],
+          ],
+        };
+
+        for (const tgTarget of notifyTargets) {
+          const sent = await sendTelegramPhoto(tgTarget, cake.imageUrl, caption, {
+            reply_markup: markup,
+          });
+          if (sent) ownerNotified = true;
+        }
+      }
+
+      await db.insert(auditLogs).values({
+        actor: customer?.firstName || "Mijoz",
+        action: "ai_cake_quote_requested",
+        entityType: "ai_cakes",
+        entityId: String(cakeId),
+        details: `${chosenRest?.name || "Restoran"} ga ariza yuborildi`,
+      });
+
+      res.json({
+        cake: {
+          ...updated[0],
+          matchedRestaurantName: chosenRest?.name ?? null,
+        },
+        ownerNotified,
+      });
+    } catch (error) {
+      console.error("Submit AI cake quote error:", error);
+      res.status(500).json({ error: "Restoranga ariza yuborib bo'lmadi." });
+    }
+  });
+
+  // Partner Restaurant Owner Portal (authenticated user who owns a restaurant in DB)
+  app.get("/api/partner/quotes", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const uRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+      const user = uRows[0];
+      if (!user || user.isBlocked) {
+        return res.status(403).json({ error: "Ruxsat yo'q." });
+      }
+
+      const allRestaurants = await db.select().from(restaurants);
+      const owned = allRestaurants.filter(
+        (r) =>
+          (r.ownerUserId && r.ownerUserId === userId) ||
+          (r.ownerTelegramId && user.telegramId && r.ownerTelegramId.trim() === user.telegramId)
+      );
+
+      if (!owned.length && user.role !== "admin" && user.role !== "manager") {
+        return res.status(403).json({ error: "Sizga biriktirilgan restoran topilmadi." });
+      }
+
+      const ownedIds = new Set(owned.map((r) => r.id));
+      const allCakes = await db.select().from(aiCakes).orderBy(desc(aiCakes.createdAt));
+      const relevantCakes =
+        user.role === "admin" || user.role === "manager"
+          ? allCakes
+          : allCakes.filter((c) => c.matchedRestaurantId && ownedIds.has(c.matchedRestaurantId));
+
+      const restMap = new Map(allRestaurants.map((r) => [r.id, r.name]));
+      const allUsers = await db.select().from(users);
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+
+      res.json({
+        restaurants: owned,
+        quotes: relevantCakes.map((c) => ({
+          ...c,
+          matchedRestaurantName: c.matchedRestaurantId ? restMap.get(c.matchedRestaurantId) || null : null,
+          creatorName: c.userId ? userMap.get(c.userId)?.firstName || "Mijoz" : "Mehmon",
+          creatorPhone: c.userId ? userMap.get(c.userId)?.phone || null : null,
+        })),
+      });
+    } catch (error) {
+      console.error("Partner quotes fetch error:", error);
+      res.status(500).json({ error: "Arizalarni yuklab bo'lmadi." });
+    }
+  });
+
+  app.post("/api/partner/quotes/:id/quote", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const cakeId = Number(req.params.id);
+      if (!Number.isInteger(cakeId) || cakeId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz ariza ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const uRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+      const actor = uRows[0];
+      if (!actor || actor.isBlocked) {
+        return res.status(403).json({ error: "Ruxsat yo'q." });
+      }
+
+      const cakeRows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
+      if (!cakeRows.length) {
+        return res.status(404).json({ error: "Ariza topilmadi." });
+      }
+      const cake = cakeRows[0];
+
+      const isAdminActor = actor.role === "admin" || actor.role === "manager" || isEnvAdminTelegramId(actor.telegramId);
+      let isRestOwner = false;
+      if (cake.matchedRestaurantId) {
+        const rRows = await db.select().from(restaurants).where(eq(restaurants.id, cake.matchedRestaurantId)).limit(1);
+        if (rRows.length > 0) {
+          isRestOwner = Boolean(
+            (rRows[0].ownerUserId && rRows[0].ownerUserId === actor.id) ||
+              (rRows[0].ownerTelegramId && actor.telegramId && rRows[0].ownerTelegramId.trim() === actor.telegramId)
+          );
+        }
+      }
+
+      if (!isAdminActor && !isRestOwner) {
+        return res.status(403).json({ error: "Bu arizaga faqat tayinlangan restoran egasi narx qo'ya oladi." });
+      }
+
+      const action = req.body?.action === "reject" ? "reject" : "quote";
+      if (action === "reject") {
+        const ownerNote = typeof req.body?.ownerNote === "string" ? req.body.ownerNote.trim().slice(0, 260) : "Hozircha buyurtma qabul qila olmaymiz.";
+        const updated = await db
+          .update(aiCakes)
+          .set({ quoteStatus: "rejected", status: "rejected", ownerNote })
+          .where(eq(aiCakes.id, cakeId))
+          .returning();
+        return res.json({ quote: updated[0] });
+      }
+
+      const quotedPrice = Math.round(Number(req.body?.quotedPrice || 0));
+      if (!Number.isFinite(quotedPrice) || quotedPrice < 50000 || quotedPrice > 50000000) {
+        return res.status(400).json({ error: "Yakuniy narx kamida 50,000 so'm bo'lishi kerak." });
+      }
+      const ownerPrepTime =
+        typeof req.body?.ownerPrepTime === "string" && req.body.ownerPrepTime.trim()
+          ? req.body.ownerPrepTime.trim().slice(0, 60)
+          : "2–3 soat";
+      const ownerNote =
+        typeof req.body?.ownerNote === "string" ? req.body.ownerNote.trim().slice(0, 260) : null;
+
+      const updated = await db
+        .update(aiCakes)
+        .set({
+          ownerQuotedPrice: quotedPrice,
+          price: quotedPrice,
+          ownerPrepTime,
+          ownerNote,
+          quoteStatus: "quoted",
+          status: "quoted",
+          quotedAt: new Date(),
+        })
+        .where(eq(aiCakes.id, cakeId))
+        .returning();
+
+      if (cake.userId) {
+        const custRows = await db.select().from(users).where(eq(users.id, cake.userId)).limit(1);
+        if (custRows[0]?.telegramId && isTelegramConfigured()) {
+          await sendTelegramMessage(
+            custRows[0].telegramId,
+            `🎂 <b>Restoran AI Tortingizga Narx Qo'ydi!</b>\n\n• <b>Tort:</b> ${cake.flavor} (${cake.size})\n• <b>Tasdiqlangan narx:</b> <b>${quotedPrice.toLocaleString()} so'm</b>\n• <b>Tayyorlash vaqti:</b> ${ownerPrepTime}${ownerNote ? `\n• <b>Izoh:</b> ${ownerNote}` : ""}\n\nIlovani ochib savatga qo'shishingiz mumkin!`
+          );
+        }
+      }
+
+      res.json({ quote: updated[0] });
+    } catch (error) {
+      console.error("Partner quote error:", error);
+      res.status(500).json({ error: "Narxni saqlab bo'lmadi." });
+    }
+  });
+
+  // Save custom AI Cake manually into Neon (advisory only, never directly purchasable without quote)
   app.post("/api/ai-cakes", optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const flavor = String(req.body?.flavor || "Shokoladli").slice(0, 80);
@@ -1561,17 +1969,22 @@ export function createApiApp() {
         typeof req.body?.imageUrl === "string" && req.body.imageUrl.startsWith("https://")
           ? req.body.imageUrl.slice(0, 500)
           : null;
-      const price = CAKE_SIZE_PRICES[size] ?? 210000;
 
       if (!isDatabaseConfigured()) {
         return res.json({
           saved: false,
-          cake: { flavor, size, topping, imageUrl, price },
+          cake: { flavor, size, topping, imageUrl, price: 0, quoteStatus: "generated" },
         });
       }
 
       await ensureDatabaseReady();
       const db = getDb();
+      const activeRestaurants = await db.select().from(restaurants).where(eq(restaurants.isActive, true));
+      const advisory = await estimateAdvisoryCakePriceAndMatchRestaurant(
+        { flavor, size, topping, occasion: "Tantana" },
+        activeRestaurants
+      );
+
       const inserted = await db
         .insert(aiCakes)
         .values({
@@ -1580,7 +1993,13 @@ export function createApiApp() {
           size,
           topping,
           imageUrl,
-          price,
+          price: 0,
+          estimatedMinPrice: advisory.estimatedMinPrice,
+          estimatedMaxPrice: advisory.estimatedMaxPrice,
+          matchedRestaurantId: advisory.matchedRestaurantId,
+          aiMatchReason: advisory.aiMatchReason,
+          quoteStatus: "generated",
+          status: "generated",
         })
         .returning();
 

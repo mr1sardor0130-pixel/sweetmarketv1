@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { desc, eq } from "drizzle-orm";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
-import { orders, telegramAuthSessions, users } from "../db/schema.ts";
+import { aiCakes, auditLogs, orders, restaurants, telegramAuthSessions, users } from "../db/schema.ts";
 import { isEnvAdminTelegramId } from "./auth.ts";
 
 let lastConfiguredWebhookUrl: string | null = null;
@@ -155,6 +155,29 @@ export async function sendTelegramMessage(
     console.error("Telegram sendMessage failed:", error);
     return null;
   }
+}
+
+export async function sendTelegramPhoto(
+  chatId: string | number,
+  photoUrl: string | null | undefined,
+  caption: string,
+  extra: Record<string, unknown> = {}
+) {
+  if (!isTelegramConfigured()) return null;
+  if (photoUrl && /^https:\/\//i.test(photoUrl)) {
+    try {
+      return await callTelegramBotApi("sendPhoto", {
+        chat_id: chatId,
+        photo: photoUrl,
+        caption: caption.slice(0, 1020),
+        parse_mode: "HTML",
+        ...extra,
+      });
+    } catch (error) {
+      console.warn("Telegram sendPhoto fallback to sendMessage:", error);
+    }
+  }
+  return await sendTelegramMessage(chatId, caption, extra);
 }
 
 export async function ensureTelegramWebhook(publicHttpsOrigin: string) {
@@ -318,7 +341,81 @@ export async function verifyCodeSessionFromBot(
   return { session, user };
 }
 
+async function canTelegramUserQuoteCake(
+  tgId: string,
+  cake: { matchedRestaurantId: number | null }
+): Promise<boolean> {
+  if (isEnvAdminTelegramId(tgId)) return true;
+  const db = getDb();
+  const uRows = await db.select().from(users).where(eq(users.telegramId, tgId)).limit(1);
+  if (uRows.length > 0 && (uRows[0].role === "admin" || uRows[0].role === "manager") && !uRows[0].isBlocked) {
+    return true;
+  }
+  if (cake.matchedRestaurantId) {
+    const rRows = await db
+      .select()
+      .from(restaurants)
+      .where(eq(restaurants.id, cake.matchedRestaurantId))
+      .limit(1);
+    if (rRows.length > 0) {
+      if (rRows[0].ownerTelegramId && rRows[0].ownerTelegramId.trim() === tgId) {
+        return true;
+      }
+      if (uRows.length > 0 && rRows[0].ownerUserId && rRows[0].ownerUserId === uRows[0].id) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export async function handleTelegramUpdate(update: any, publicOrigin: string | null) {
+  // Handle inline button clicks on AI Cake quote applications
+  if (update?.callback_query) {
+    const cq = update.callback_query;
+    const fromId = String(cq.from?.id || "");
+    const chatId = cq.message?.chat?.id || fromId;
+    const data = String(cq.data || "");
+
+    try {
+      await callTelegramBotApi("answerCallbackQuery", { callback_query_id: cq.id });
+    } catch {
+      // Ignore callback answer timeout
+    }
+
+    if (data.startsWith("quote_prompt:")) {
+      const cakeId = Number(data.split(":")[1]);
+      if (Number.isInteger(cakeId) && cakeId > 0) {
+        await sendTelegramMessage(
+          chatId,
+          `💬 <b>Ariza #${cakeId} uchun narx qo'yish:</b>\n\nQuyidagi formatda xabar yuboring:\n<code>/narx ${cakeId} 320000 3 soat</code>\n\n<i>(Birinchi raqam — ariza ID, ikkinchi raqam — yakuniy narx so'mda, qolgani tayyorlash vaqti)</i>`
+        );
+      }
+      return { handled: true, action: "quote_prompt" };
+    }
+
+    if (data.startsWith("quote_reject:") && isDatabaseConfigured()) {
+      const cakeId = Number(data.split(":")[1]);
+      if (Number.isInteger(cakeId) && cakeId > 0) {
+        await ensureDatabaseReady();
+        const db = getDb();
+        const rows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
+        if (rows.length > 0 && (await canTelegramUserQuoteCake(fromId, rows[0]))) {
+          await db
+            .update(aiCakes)
+            .set({ quoteStatus: "rejected", status: "rejected", ownerNote: "Restoran hozircha band." })
+            .where(eq(aiCakes.id, cakeId));
+          await logAuditTelegram(cq.from?.first_name || "Restoran", "ai_cake_rejected", cakeId, "Telegram bot orqali rad etildi");
+          await sendTelegramMessage(chatId, `❌ Ariza #${cakeId} rad etildi.`);
+        } else {
+          await sendTelegramMessage(chatId, "⛔ Sizda bu arizani boshqarish huquqi yo'q.");
+        }
+      }
+      return { handled: true, action: "quote_reject" };
+    }
+    return { handled: false };
+  }
+
   const message = update?.message;
   if (!message || !message.from) {
     return { handled: false };
@@ -451,7 +548,73 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     return { handled: true, action: "orders_listed" };
   }
 
-  // 5. 6-digit special numeric verification code sent directly to the bot
+  // 5. Restaurant owner / Admin quote command: /narx <cakeId> <price> [prepTime]
+  if (text.startsWith("/narx")) {
+    if (!isDatabaseConfigured()) {
+      await sendTelegramMessage(chatId, "Ma'lumotlar bazasi hali ulanmagan.");
+      return { handled: true, action: "narx_no_db" };
+    }
+    const parts = text.replace(/^\/narx\s*/i, "").trim().split(/\s+/);
+    const cakeId = Number(parts[0]);
+    const priceRaw = Number((parts[1] || "").replace(/[^\d]/g, ""));
+    const prepTime = parts.slice(2).join(" ").trim().slice(0, 60) || "2–3 soat";
+
+    if (!Number.isInteger(cakeId) || cakeId <= 0 || !Number.isFinite(priceRaw) || priceRaw < 50000 || priceRaw > 50000000) {
+      await sendTelegramMessage(
+        chatId,
+        "⚠️ Noto'g'ri format. Namuna:\n<code>/narx 12 320000 3 soat</code>"
+      );
+      return { handled: true, action: "narx_invalid" };
+    }
+
+    await ensureDatabaseReady();
+    const db = getDb();
+    const cakeRows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
+    if (!cakeRows.length) {
+      await sendTelegramMessage(chatId, `❌ Ariza #${cakeId} topilmadi.`);
+      return { handled: true, action: "narx_not_found" };
+    }
+    const cake = cakeRows[0];
+    if (!(await canTelegramUserQuoteCake(tgUser.id, cake))) {
+      await sendTelegramMessage(chatId, "⛔ Sizda ushbu arizaga narx qo'yish ruxsati yo'q.");
+      return { handled: true, action: "narx_forbidden" };
+    }
+
+    const quotedPrice = Math.round(priceRaw);
+    await db
+      .update(aiCakes)
+      .set({
+        ownerQuotedPrice: quotedPrice,
+        price: quotedPrice,
+        ownerPrepTime: prepTime,
+        quoteStatus: "quoted",
+        status: "quoted",
+        quotedAt: new Date(),
+      })
+      .where(eq(aiCakes.id, cakeId));
+
+    await logAuditTelegram(tgUser.firstName, "ai_cake_quoted_telegram", cakeId, `${quotedPrice.toLocaleString()} so'm`);
+
+    // Notify customer via Telegram if linked
+    if (cake.userId) {
+      const custRows = await db.select().from(users).where(eq(users.id, cake.userId)).limit(1);
+      if (custRows.length > 0 && custRows[0].telegramId) {
+        await sendTelegramMessage(
+          custRows[0].telegramId,
+          `🎂 <b>Maxsus AI Tortingiz Narxi Tasdiqlandi!</b>\n\n• <b>Tort:</b> ${cake.flavor} (${cake.size})\n• <b>Tasdiqlangan narx:</b> <b>${quotedPrice.toLocaleString()} so'm</b>\n• <b>Tayyorlash vaqti:</b> ${prepTime}\n\nIlovani ochib savatchaga qo'shishingiz va buyurtma berishingiz mumkin!`,
+          { reply_markup: webAppMarkup }
+        );
+      }
+    }
+
+    await sendTelegramMessage(
+      chatId,
+      `✅ <b>Ariza #${cakeId} narxi tasdiqlandi!</b>\n💰 Narx: <b>${quotedPrice.toLocaleString()} so'm</b>\n⏱ Tayyorlash: ${prepTime}\nMijozga xabar yuborildi.`
+    );
+    return { handled: true, action: "narx_quoted" };
+  }
+
+  // 6. 6-digit special numeric verification code sent directly to the bot
   if (/^\d{6}$/.test(text)) {
     const verified = await verifyCodeSessionFromBot(text, tgUser);
     if (verified) {
@@ -476,4 +639,19 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     { reply_markup: webAppMarkup }
   );
   return { handled: true, action: "fallback" };
+}
+
+async function logAuditTelegram(actor: string, action: string, entityId: number, details: string) {
+  try {
+    const db = getDb();
+    await db.insert(auditLogs).values({
+      actor,
+      action,
+      entityType: "ai_cakes",
+      entityId: String(entityId),
+      details,
+    });
+  } catch {
+    // Non-critical audit skip
+  }
 }

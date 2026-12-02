@@ -32,6 +32,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Store,
   Tag,
   Trash2,
   Truck,
@@ -45,6 +46,7 @@ type AdminSection =
   | "orders"
   | "products"
   | "customers"
+  | "restaurants"
   | "ai_cakes"
   | "marketing"
   | "media"
@@ -72,10 +74,11 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   orders: "Buyurtmalar CRM",
   products: "Mahsulotlar va Kategoriyalar",
   customers: "Mijozlar CRM & Rollar",
-  ai_cakes: "AI Tortlar Studiyasi",
+  restaurants: "Hamkor Restoranlar & Qandolatxonalar",
+  ai_cakes: "AI Tort Arizalari & Narxlash",
   marketing: "Promokodlar, Bonuslar va Bannerlar",
   media: "Vercel Blob Media",
-  settings: "Xavfsizlik, 2FA va Bot Sozlamalari",
+  settings: "Tariflar, Xavfsizlik & Bot Sozlamalari",
 };
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number | null | undefined)[][]) {
@@ -144,11 +147,34 @@ export default function AdminPanel({
   const [products, setProducts] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
+  const [restaurants, setRestaurants] = useState<any[]>([]);
   const [aiCakes, setAiCakes] = useState<any[]>([]);
   const [promos, setPromos] = useState<any[]>([]);
   const [banners, setBanners] = useState<any[]>([]);
   const [mediaFiles, setMediaFiles] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>(null);
+
+  // AI Cake Quote & Partner Restaurant forms
+  const [aiCakeStatusFilter, setAiCakeStatusFilter] = useState<string>("all");
+  const [quoteTargetCake, setQuoteTargetCake] = useState<any | null>(null);
+  const [quotePriceInput, setQuotePriceInput] = useState<string>("");
+  const [quotePrepInput, setQuotePrepInput] = useState<string>("2–3 soat");
+  const [quoteNoteInput, setQuoteNoteInput] = useState<string>("");
+  const [quoteRestaurantInput, setQuoteRestaurantInput] = useState<string>("");
+
+  const [editingRestaurantId, setEditingRestaurantId] = useState<number | null>(null);
+  const [restForm, setRestForm] = useState({
+    name: "",
+    description: "",
+    address: "",
+    phone: "",
+    specialtiesText: "",
+    ownerTelegramId: "",
+    ownerUserId: "",
+    prepCapacity: "12",
+    rating: "4.9",
+    isActive: true,
+  });
 
   // Filters & Selection
   const [orderSearch, setOrderSearch] = useState("");
@@ -314,9 +340,13 @@ export default function AdminPanel({
       } else if (targetSection === "customers") {
         const data = await apiFetch("/api/admin/customers");
         setCustomers(data.customers || []);
+      } else if (targetSection === "restaurants") {
+        const data = await apiFetch("/api/admin/restaurants");
+        setRestaurants(data.restaurants || []);
       } else if (targetSection === "ai_cakes") {
         const data = await apiFetch("/api/admin/ai-cakes");
         setAiCakes(data.aiCakes || []);
+        setRestaurants(data.restaurants || []);
       } else if (targetSection === "marketing") {
         const [pData, bData] = await Promise.all([
           apiFetch("/api/admin/promos"),
@@ -871,10 +901,11 @@ export default function AdminPanel({
               { id: "orders", label: "Buyurtmalar", icon: ShoppingBag },
               { id: "products", label: "Mahsulotlar", icon: Package },
               { id: "customers", label: "Mijozlar CRM", icon: Users },
-              { id: "ai_cakes", label: "AI Tortlar Studiyasi", icon: Sparkles },
+              { id: "restaurants", label: "Hamkor Restoranlar", icon: Store },
+              { id: "ai_cakes", label: "AI Tort Arizalari", icon: Sparkles },
               { id: "marketing", label: "Marketing & Promolar", icon: Tag },
               { id: "media", label: "Blob Media Kutubxona", icon: FolderOpen },
-              { id: "settings", label: "Bot va Sozlamalar", icon: Settings },
+              { id: "settings", label: "Tariflar va Sozlamalar", icon: Settings },
             ].map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -1737,78 +1768,452 @@ export default function AdminPanel({
             </div>
           )}
 
-          {/* 5. AI CAKES STUDIO SECTION */}
-          {section === "ai_cakes" && (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-              {aiCakes.length === 0 ? (
-                <div className="col-span-full bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-400">
-                  Hozircha AI tort dizaynlari yaratilmagan.
-                </div>
-              ) : (
-                aiCakes.map((cake) => (
-                  <div
-                    key={cake.id}
-                    className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
-                  >
-                    <div className="h-52 bg-slate-100 relative overflow-hidden">
-                      {cake.imageUrl ? (
-                        <img
-                          src={cake.imageUrl}
-                          alt={cake.flavor}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-slate-400 text-xs">
-                          Rasm saqlanmagan
-                        </div>
-                      )}
+          {/* 4B. PARTNER RESTAURANTS SECTION */}
+          {section === "restaurants" && (
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+                <h2 className="text-sm font-bold text-slate-900">
+                  {editingRestaurantId ? "Restoranni Tahrirlash" : "Yangi Hamkor Restoran Qo'shish"}
+                </h2>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      const payload = {
+                        name: restForm.name,
+                        description: restForm.description,
+                        address: restForm.address,
+                        phone: restForm.phone,
+                        specialties: restForm.specialtiesText
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                        ownerTelegramId: restForm.ownerTelegramId.trim() || null,
+                        ownerUserId: restForm.ownerUserId ? Number(restForm.ownerUserId) : null,
+                        prepCapacity: Number(restForm.prepCapacity || 10),
+                        rating: restForm.rating || "4.9",
+                        isActive: restForm.isActive,
+                      };
+                      if (editingRestaurantId) {
+                        await apiFetch(`/api/admin/restaurants/${editingRestaurantId}`, {
+                          method: "PATCH",
+                          body: JSON.stringify(payload),
+                        });
+                        showToast("Restoran ma'lumotlari yangilandi!");
+                      } else {
+                        await apiFetch("/api/admin/restaurants", {
+                          method: "POST",
+                          body: JSON.stringify(payload),
+                        });
+                        showToast("Yangi hamkor restoran qo'shildi!");
+                      }
+                      setEditingRestaurantId(null);
+                      setRestForm({
+                        name: "",
+                        description: "",
+                        address: "",
+                        phone: "",
+                        specialtiesText: "",
+                        ownerTelegramId: "",
+                        ownerUserId: "",
+                        prepCapacity: "12",
+                        rating: "4.9",
+                        isActive: true,
+                      });
+                      loadAllAdminData("restaurants");
+                    } catch (err: any) {
+                      showToast(err.message);
+                    }
+                  }}
+                  className="space-y-3 text-xs"
+                >
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Restoran / Qandolatxona nomi</label>
+                    <input
+                      required
+                      value={restForm.name}
+                      onChange={(e) => setRestForm((p) => ({ ...p, name: e.target.value }))}
+                      placeholder="Masalan: Zira Pastry House"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Ixtisosligi (AI tanlash uchun vergul bilan)</label>
+                    <input
+                      required
+                      value={restForm.specialtiesText}
+                      onChange={(e) => setRestForm((p) => ({ ...p, specialtiesText: e.target.value }))}
+                      placeholder="shokoladli, 3 qavatli, to'y, medovik, pista"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Tavsif</label>
+                    <textarea
+                      rows={2}
+                      value={restForm.description}
+                      onChange={(e) => setRestForm((p) => ({ ...p, description: e.target.value }))}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Manzil</label>
+                      <input
+                        value={restForm.address}
+                        onChange={(e) => setRestForm((p) => ({ ...p, address: e.target.value }))}
+                        placeholder="Chilonzor 5-kv"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                      />
                     </div>
-                    <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-sm font-bold text-slate-900">
-                            {cake.flavor} · {cake.size}
-                          </h3>
-                          <span className="text-xs font-mono font-bold text-[#6F3A17] tabular-nums">
-                            {Number(cake.price).toLocaleString()} so'm
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-1">
-                          Bezak: {cake.topping} · Model: {cake.aiModel}
-                        </p>
-                        {cake.prompt && (
-                          <p className="text-xs text-slate-600 mt-2 line-clamp-2">{cake.prompt}</p>
-                        )}
-                      </div>
-
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                        <span className="text-[11px] text-slate-400">
-                          {cake.creatorName} · {cake.status}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await apiFetch(`/api/admin/ai-cakes/${cake.id}/publish`, {
-                                method: "POST",
-                                body: JSON.stringify({}),
-                              });
-                              showToast("AI tort asosiy katalogga chiqarildi!");
-                              loadAllAdminData("ai_cakes");
-                            } catch (err: any) {
-                              showToast(err.message);
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-[#5B2E10] hover:bg-[#4D2409] text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Katalogga chiqarish
-                        </button>
-                      </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Telefon</label>
+                      <input
+                        value={restForm.phone}
+                        onChange={(e) => setRestForm((p) => ({ ...p, phone: e.target.value }))}
+                        placeholder="+998 90 ..."
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                      />
                     </div>
                   </div>
-                ))
-              )}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Egasi Telegram ID</label>
+                      <input
+                        value={restForm.ownerTelegramId}
+                        onChange={(e) => setRestForm((p) => ({ ...p, ownerTelegramId: e.target.value }))}
+                        placeholder="Masalan: 123456789"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Egasi User ID (ixtiyoriy)</label>
+                      <input
+                        type="number"
+                        value={restForm.ownerUserId}
+                        onChange={(e) => setRestForm((p) => ({ ...p, ownerUserId: e.target.value }))}
+                        placeholder="DB user.id"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Kunlik quvvat</label>
+                      <input
+                        type="number"
+                        value={restForm.prepCapacity}
+                        onChange={(e) => setRestForm((p) => ({ ...p, prepCapacity: e.target.value }))}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 pt-5 cursor-pointer font-semibold text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={restForm.isActive}
+                        onChange={(e) => setRestForm((p) => ({ ...p, isActive: e.target.checked }))}
+                      />
+                      <span>Faol hamkor</span>
+                    </label>
+                  </div>
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      type="submit"
+                      className="flex-1 py-2.5 bg-[#5B2E10] text-white font-semibold rounded-lg cursor-pointer"
+                    >
+                      {editingRestaurantId ? "Yangilash" : "+ Restoran Qo'shish"}
+                    </button>
+                    {editingRestaurantId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingRestaurantId(null);
+                          setRestForm({
+                            name: "",
+                            description: "",
+                            address: "",
+                            phone: "",
+                            specialtiesText: "",
+                            ownerTelegramId: "",
+                            ownerUserId: "",
+                            prepCapacity: "12",
+                            rating: "4.9",
+                            isActive: true,
+                          });
+                        }}
+                        className="px-3 py-2 bg-slate-100 text-slate-700 font-semibold rounded-lg cursor-pointer"
+                      >
+                        Bekor
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+
+              <div className="xl:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4 content-start">
+                {restaurants.map((rest) => (
+                  <div
+                    key={rest.id}
+                    className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 text-xs flex flex-col justify-between"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">{rest.name}</h3>
+                          <p className="text-[11px] text-slate-500">{rest.address}</p>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                            rest.isActive
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-slate-100 text-slate-500 border-slate-200"
+                          }`}
+                        >
+                          {rest.isActive ? `${rest.rating}★ Faol` : "Nofaol"}
+                        </span>
+                      </div>
+                      {rest.description && <p className="text-slate-600">{rest.description}</p>}
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {(rest.specialties || []).map((sp: string) => (
+                          <span
+                            key={sp}
+                            className="px-2 py-0.5 rounded bg-amber-50 text-[#5B2E10] border border-amber-200 text-[10.5px] font-medium"
+                          >
+                            {sp}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-[11px] text-slate-500 pt-1 space-y-0.5">
+                        <div>Telefon: {rest.phone || "Kiritilmagan"}</div>
+                        <div className="font-mono">
+                          Egasi TG ID: {rest.ownerTelegramId || "Belgilanmagan"}
+                          {rest.ownerUserId ? ` · User #${rest.ownerUserId}` : ""}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingRestaurantId(rest.id);
+                          setRestForm({
+                            name: rest.name || "",
+                            description: rest.description || "",
+                            address: rest.address || "",
+                            phone: rest.phone || "",
+                            specialtiesText: Array.isArray(rest.specialties) ? rest.specialties.join(", ") : "",
+                            ownerTelegramId: rest.ownerTelegramId || "",
+                            ownerUserId: rest.ownerUserId ? String(rest.ownerUserId) : "",
+                            prepCapacity: String(rest.prepCapacity || 10),
+                            rating: String(rest.rating || "4.9"),
+                            isActive: rest.isActive !== false,
+                          });
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>Tahrirlash</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiFetch(`/api/admin/restaurants/${rest.id}`, { method: "DELETE" });
+                          showToast("Restoran o'chirildi");
+                          loadAllAdminData("restaurants");
+                        }}
+                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                        aria-label="O'chirish"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 5. AI CAKES ARIZALARI & NARXLASH SECTION */}
+          {section === "ai_cakes" && (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
+                  {[
+                    { id: "all", label: "Barchasi" },
+                    { id: "pending_quote", label: "Narx Kutilmoqda" },
+                    { id: "quoted", label: "Tasdiqlangan" },
+                    { id: "generated", label: "Yangi Dizayn" },
+                    { id: "ordered", label: "Buyurtma" },
+                    { id: "rejected", label: "Rad Etilgan" },
+                  ].map((tab) => {
+                    const count =
+                      tab.id === "all"
+                        ? aiCakes.length
+                        : aiCakes.filter((c) => (c.quoteStatus || "generated") === tab.id).length;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setAiCakeStatusFilter(tab.id)}
+                        className={`px-3 py-1.5 font-semibold rounded-md transition cursor-pointer ${
+                          aiCakeStatusFilter === tab.id
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {tab.label} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  Telegram bot buyrug&apos;i: <code className="bg-slate-100 px-1.5 py-0.5 rounded font-mono">/narx &lt;ID&gt; &lt;summa&gt; [vaqt]</code>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                {aiCakes.filter(
+                  (c) => aiCakeStatusFilter === "all" || (c.quoteStatus || "generated") === aiCakeStatusFilter
+                ).length === 0 ? (
+                  <div className="col-span-full bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-400">
+                    Ushbu bo&apos;limda AI tort arizalari topilmadi.
+                  </div>
+                ) : (
+                  aiCakes
+                    .filter(
+                      (c) =>
+                        aiCakeStatusFilter === "all" || (c.quoteStatus || "generated") === aiCakeStatusFilter
+                    )
+                    .map((cake) => {
+                      const qStatus = cake.quoteStatus || "generated";
+                      return (
+                        <div
+                          key={cake.id}
+                          className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+                        >
+                          <div className="h-48 bg-slate-100 relative overflow-hidden">
+                            {cake.imageUrl ? (
+                              <img
+                                src={cake.imageUrl}
+                                alt={cake.flavor}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-slate-400 text-xs">
+                                Rasm saqlanmagan
+                              </div>
+                            )}
+                            <span
+                              className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-[10px] font-bold shadow-xs ${
+                                qStatus === "pending_quote"
+                                  ? "bg-amber-500 text-white"
+                                  : qStatus === "quoted"
+                                  ? "bg-emerald-600 text-white"
+                                  : qStatus === "rejected"
+                                  ? "bg-rose-600 text-white"
+                                  : qStatus === "ordered"
+                                  ? "bg-sky-600 text-white"
+                                  : "bg-slate-900/80 text-white"
+                              }`}
+                            >
+                              #{cake.id} ·{" "}
+                              {qStatus === "pending_quote"
+                                ? "Narx Kutilmoqda"
+                                : qStatus === "quoted"
+                                ? "Tasdiqlangan"
+                                : qStatus === "rejected"
+                                ? "Rad Etilgan"
+                                : qStatus === "ordered"
+                                ? "Buyurtma"
+                                : "Yangi"}
+                            </span>
+                          </div>
+                          <div className="p-4 flex-1 flex flex-col justify-between space-y-3 text-xs">
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-sm font-bold text-slate-900">
+                                  {cake.flavor} · {cake.size}
+                                </h3>
+                                {cake.ownerQuotedPrice ? (
+                                  <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                                    {Number(cake.ownerQuotedPrice).toLocaleString()} so&apos;m
+                                  </span>
+                                ) : (
+                                  <span className="font-mono text-[11px] font-semibold text-amber-700 tabular-nums">
+                                    ~{Number(cake.estimatedMinPrice || 0).toLocaleString()}–
+                                    {Number(cake.estimatedMaxPrice || 0).toLocaleString()}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-slate-500">
+                                Bezak: {cake.topping} · {cake.occasion}
+                              </p>
+                              <div className="p-2 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                                <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                                  <Store className="w-3.5 h-3.5 text-[#6F3A17]" />
+                                  <span>Restoran: {cake.matchedRestaurantName || "Tanlanmagan"}</span>
+                                </div>
+                                {cake.aiMatchReason && (
+                                  <p className="text-[11px] text-slate-600">{cake.aiMatchReason}</p>
+                                )}
+                              </div>
+                              {cake.prompt && (
+                                <p className="text-slate-600 line-clamp-2">
+                                  <span className="font-semibold">Izoh:</span> {cake.prompt}
+                                </p>
+                              )}
+                              <div className="text-[11px] text-slate-500">
+                                Mijoz: {cake.creatorName} {cake.creatorPhone ? `(${cake.creatorPhone})` : ""}
+                              </div>
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuoteTargetCake(cake);
+                                  setQuotePriceInput(
+                                    cake.ownerQuotedPrice
+                                      ? String(cake.ownerQuotedPrice)
+                                      : String(cake.estimatedMaxPrice || 260000)
+                                  );
+                                  setQuotePrepInput(cake.ownerPrepTime || "2–3 soat");
+                                  setQuoteNoteInput(cake.ownerNote || "");
+                                  setQuoteRestaurantInput(
+                                    cake.matchedRestaurantId ? String(cake.matchedRestaurantId) : ""
+                                  );
+                                }}
+                                className="flex-1 px-3 py-2 rounded-lg bg-[#5B2E10] hover:bg-[#4D2409] text-white font-semibold cursor-pointer"
+                              >
+                                {cake.ownerQuotedPrice ? "Narxni Yangilash" : "Narx Qo'yish"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/api/admin/ai-cakes/${cake.id}/publish`, {
+                                      method: "POST",
+                                      body: JSON.stringify({}),
+                                    });
+                                    showToast("AI tort asosiy katalogga chiqarildi!");
+                                    loadAllAdminData("ai_cakes");
+                                  } catch (err: any) {
+                                    showToast(err.message);
+                                  }
+                                }}
+                                className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                              >
+                                Katalogga
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                )}
+              </div>
             </div>
           )}
 
@@ -2227,7 +2632,58 @@ export default function AdminPanel({
                     <div className="grid grid-cols-3 gap-3">
                       <div>
                         <label className="block font-semibold text-slate-600 mb-1">
-                          Bepul yetkazish chegarasi
+                          Tez (Ekspress) yetkazish
+                        </label>
+                        <input
+                          type="number"
+                          value={settings.expressDeliveryFee ?? 35000}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              expressDeliveryFee: Number(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          O&apos;rtacha (Standart) yetkazish
+                        </label>
+                        <input
+                          type="number"
+                          value={settings.standardDeliveryFee ?? settings.deliveryFee ?? 15000}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              standardDeliveryFee: Number(e.target.value),
+                              deliveryFee: Number(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          Loob (Rejali) yetkazish
+                        </label>
+                        <input
+                          type="number"
+                          value={settings.slowDeliveryFee ?? 8000}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              slowDeliveryFee: Number(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          Bepul chegara (O&apos;rtacha/Loob)
                         </label>
                         <input
                           type="number"
@@ -2243,13 +2699,32 @@ export default function AdminPanel({
                       </div>
                       <div>
                         <label className="block font-semibold text-slate-600 mb-1">
-                          Yetkazish narxi
+                          Xizmat haqi (%)
                         </label>
                         <input
                           type="number"
-                          value={settings.deliveryFee ?? 15000}
+                          value={settings.serviceFeePercent ?? 5}
                           onChange={(e) =>
-                            setSettings({ ...settings, deliveryFee: Number(e.target.value) })
+                            setSettings({
+                              ...settings,
+                              serviceFeePercent: Number(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          Xizmat haqi limiti (max)
+                        </label>
+                        <input
+                          type="number"
+                          value={settings.serviceFeeMax ?? 35000}
+                          onChange={(e) =>
+                            setSettings({
+                              ...settings,
+                              serviceFeeMax: Number(e.target.value),
+                            })
                           }
                           className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
                         />
@@ -2997,6 +3472,152 @@ export default function AdminPanel({
                 className="px-4 py-2 font-semibold text-white bg-[#5B2E10] rounded-lg cursor-pointer"
               >
                 Saqlash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* AI CAKE QUOTE APPROVAL MODAL */}
+      {quoteTargetCake && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  AI Tort #{quoteTargetCake.id} Narxini Tasdiqlash
+                </h3>
+                <p className="text-slate-500">
+                  {quoteTargetCake.flavor} · {quoteTargetCake.size}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuoteTargetCake(null)}
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {quoteTargetCake.imageUrl && (
+              <img
+                src={quoteTargetCake.imageUrl}
+                alt={quoteTargetCake.flavor}
+                referrerPolicy="no-referrer"
+                className="w-full h-44 object-cover rounded-xl border border-slate-200"
+              />
+            )}
+
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-1">
+              <div className="font-bold text-[#5B2E10] tabular-nums">
+                AI Taxminiy: ~{Number(quoteTargetCake.estimatedMinPrice || 0).toLocaleString()} –{" "}
+                {Number(quoteTargetCake.estimatedMaxPrice || 0).toLocaleString()} so&apos;m
+              </div>
+              {quoteTargetCake.aiMatchReason && (
+                <p className="text-[11px] text-amber-900">{quoteTargetCake.aiMatchReason}</p>
+              )}
+              {quoteTargetCake.prompt && (
+                <p className="text-[11px] text-slate-700">Mijoz izohi: {quoteTargetCake.prompt}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Restoran</label>
+              <select
+                value={quoteRestaurantInput}
+                onChange={(e) => setQuoteRestaurantInput(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <option value="">Restoran tanlanmagan</option>
+                {restaurants.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Yakuniy narx (so&apos;m)</label>
+                <input
+                  type="number"
+                  value={quotePriceInput}
+                  onChange={(e) => setQuotePriceInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tayyorlash vaqti</label>
+                <input
+                  type="text"
+                  value={quotePrepInput}
+                  onChange={(e) => setQuotePrepInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Mijozga izoh</label>
+              <input
+                type="text"
+                value={quoteNoteInput}
+                onChange={(e) => setQuoteNoteInput(e.target.value)}
+                placeholder="Masalan: Tabrik yozuvi bepul qo'shiladi"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/admin/ai-cakes/${quoteTargetCake.id}/quote`, {
+                      method: "POST",
+                      body: JSON.stringify({
+                        action: "reject",
+                        matchedRestaurantId: quoteRestaurantInput ? Number(quoteRestaurantInput) : null,
+                        ownerNote: quoteNoteInput || "Hozircha bu dizaynni qabul qila olmaymiz.",
+                      }),
+                    });
+                    setQuoteTargetCake(null);
+                    showToast("Ariza rad etildi");
+                    loadAllAdminData("ai_cakes");
+                  } catch (err: any) {
+                    showToast(err.message);
+                  }
+                }}
+                className="px-3 py-2 font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg cursor-pointer"
+              >
+                Rad Etish
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/admin/ai-cakes/${quoteTargetCake.id}/quote`, {
+                      method: "POST",
+                      body: JSON.stringify({
+                        action: "quote",
+                        quotedPrice: Number(quotePriceInput),
+                        ownerPrepTime: quotePrepInput,
+                        ownerNote: quoteNoteInput,
+                        matchedRestaurantId: quoteRestaurantInput ? Number(quoteRestaurantInput) : null,
+                      }),
+                    });
+                    setQuoteTargetCake(null);
+                    showToast("Yakuniy narx tasdiqlandi va mijozga xabar yuborildi!");
+                    loadAllAdminData("ai_cakes");
+                  } catch (err: any) {
+                    showToast(err.message);
+                  }
+                }}
+                className="px-4 py-2 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
+              >
+                Narxni Tasdiqlash
               </button>
             </div>
           </div>
