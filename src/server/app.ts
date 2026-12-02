@@ -778,15 +778,23 @@ export function createApiApp() {
       const user = userRows[0];
 
       const itemsInput = Array.isArray(req.body?.items) ? req.body.items : [];
+      const allDbProducts = await db.select().from(products);
+      const productPriceMap = new Map(allDbProducts.map((p) => [p.id, p.price]));
+
       const sanitizedItems = itemsInput
         .slice(0, 30)
-        .map((it: any) => ({
-          productId: it?.productId ? Number(it.productId) : null,
-          name: String(it?.name || "Shirinlik").slice(0, 120),
-          quantity: Math.max(1, Math.min(50, Number(it?.quantity || 1))),
-          unitPrice: Math.max(0, Number(it?.unitPrice || 0)),
-          image: typeof it?.image === "string" ? it.image.slice(0, 500) : undefined,
-        }))
+        .map((it: any) => {
+          const prodId = it?.productId ? Number(it.productId) : null;
+          const officialPrice = prodId != null ? productPriceMap.get(prodId) : null;
+          const unitPrice = officialPrice != null ? officialPrice : Math.max(1000, Number(it?.unitPrice || 0));
+          return {
+            productId: prodId,
+            name: String(it?.name || "Shirinlik").slice(0, 120),
+            quantity: Math.max(1, Math.min(50, Number(it?.quantity || 1))),
+            unitPrice,
+            image: typeof it?.image === "string" ? it.image.slice(0, 500) : undefined,
+          };
+        })
         .filter((it: any) => it.unitPrice > 0);
 
       if (!sanitizedItems.length) {
@@ -844,6 +852,14 @@ export function createApiApp() {
       }
 
       const totalAmount = Math.max(0, subtotalAmount + deliveryFee - bonusUsed - promoDiscount);
+
+      if (bonusUsed > 0) {
+        await db
+          .update(users)
+          .set({ bonusCoins: user.bonusCoins - bonusUsed, updatedAt: new Date() })
+          .where(eq(users.id, user.id));
+      }
+
       const deliveryAddress =
         typeof req.body?.deliveryAddress === "string" && req.body.deliveryAddress.trim()
           ? req.body.deliveryAddress.trim().slice(0, 200)
