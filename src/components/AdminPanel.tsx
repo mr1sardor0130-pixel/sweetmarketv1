@@ -7,12 +7,15 @@ import {
   CheckCircle2,
   ChefHat,
   Copy,
+  Crown,
   Database,
+  Download,
   Edit3,
   ExternalLink,
   FolderOpen,
   HardDrive,
   ImagePlus,
+  KeyRound,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -20,16 +23,19 @@ import {
   Menu,
   Package,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Send,
   Settings,
   Shield,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Tag,
   Trash2,
   Truck,
+  UserCheck,
   Users,
   X,
 } from "lucide-react";
@@ -47,6 +53,7 @@ type AdminSection =
 interface AdminPanelProps {
   onExitAdmin: () => void;
   initialToken?: string | null;
+  initialStorefrontToken?: string | null;
 }
 
 const ORDER_STATUS_META: Record<
@@ -61,31 +68,68 @@ const ORDER_STATUS_META: Record<
 };
 
 const SECTION_TITLES: Record<AdminSection, string> = {
-  overview: "Boshqaruv Markazi",
+  overview: "Boshqaruv Markazi CRM",
   orders: "Buyurtmalar CRM",
   products: "Mahsulotlar va Kategoriyalar",
-  customers: "Mijozlar Bazasi",
+  customers: "Mijozlar CRM & Rollar",
   ai_cakes: "AI Tortlar Studiyasi",
-  marketing: "Promokodlar va Bannerlar",
+  marketing: "Promokodlar, Bonuslar va Bannerlar",
   media: "Vercel Blob Media",
-  settings: "Telegram Bot va Sozlamalar",
+  settings: "Xavfsizlik, 2FA va Bot Sozlamalari",
 };
 
-export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPanelProps) {
+function downloadCsvFile(filename: string, headers: string[], rows: (string | number | null | undefined)[][]) {
+  const escapeCell = (val: string | number | null | undefined) => {
+    const str = String(val ?? "").replace(/"/g, '""');
+    return `"${str}"`;
+  };
+  const csvContent =
+    "\uFEFF" +
+    [headers.map(escapeCell).join(","), ...rows.map((r) => r.map(escapeCell).join(","))].join("\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export default function AdminPanel({
+  onExitAdmin,
+  initialToken = null,
+  initialStorefrontToken = null,
+}: AdminPanelProps) {
   const [adminToken, setAdminToken] = useState<string | null>(initialToken);
+  const [adminRole, setAdminRole] = useState<string>("admin");
+  const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(false);
+  const [cookieAuthenticated, setCookieAuthenticated] = useState<boolean>(false);
   const [authStatus, setAuthStatus] = useState<{
     loading: boolean;
     needsSetup: boolean;
+    envAdminIdConfigured: boolean;
     envPasscodeActive: boolean;
+    totpEnabled: boolean;
+    callerVerifiedAsAdmin: boolean;
+    callerIsMasterAdmin: boolean;
     dbConnected: boolean;
   }>({
     loading: true,
     needsSetup: false,
+    envAdminIdConfigured: false,
     envPasscodeActive: false,
+    totpEnabled: false,
+    callerVerifiedAsAdmin: false,
+    callerIsMasterAdmin: false,
     dbConnected: true,
   });
+  const [adminIdInput, setAdminIdInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
   const [confirmPasswordInput, setConfirmPasswordInput] = useState("");
+  const [totpCodeInput, setTotpCodeInput] = useState("");
+  const [totpChallengeRequired, setTotpChallengeRequired] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
 
@@ -166,9 +210,21 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
   const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
   const [isSettingUpWebhook, setIsSettingUpWebhook] = useState(false);
 
+  const [selectedCustomerOrders, setSelectedCustomerOrders] = useState<any[]>([]);
+  const [loadingCustomerOrders, setLoadingCustomerOrders] = useState(false);
+  const [totpSetupData, setTotpSetupData] = useState<{
+    secret: string;
+    otpauthUrl: string;
+    qrDataUrl: string;
+  } | null>(null);
+  const [totpEnableCode, setTotpEnableCode] = useState("");
+  const [isSettingUpTotp, setIsSettingUpTotp] = useState(false);
+
   const productFileRef = useRef<HTMLInputElement | null>(null);
   const bannerFileRef = useRef<HTMLInputElement | null>(null);
   const mediaFileRef = useRef<HTMLInputElement | null>(null);
+
+  const isAuthenticated = Boolean(adminToken || cookieAuthenticated);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -177,6 +233,7 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
 
   const apiFetch = async (url: string, options: RequestInit = {}) => {
     const headers: Record<string, string> = {
+      "X-Requested-With": "XMLHttpRequest",
       ...(options.headers as Record<string, string>),
     };
     if (adminToken) {
@@ -185,10 +242,11 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
     if (options.body && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
-    const res = await fetch(url, { ...options, headers });
+    const res = await fetch(url, { ...options, headers, credentials: "include" });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       setAdminToken(null);
+      setCookieAuthenticated(false);
       throw new Error(data.error || "Admin sessiyasi tugagan. Qayta kiring.");
     }
     if (!res.ok) {
@@ -200,23 +258,42 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
   useEffect(() => {
     const checkStatus = async () => {
       try {
-        const res = await fetch("/api/admin/auth/status");
-        const data = await res.json();
+        const headers: Record<string, string> = {};
+        if (initialStorefrontToken) {
+          headers.Authorization = `Bearer ${initialStorefrontToken}`;
+        }
+        const [statusRes, sessionRes] = await Promise.all([
+          fetch("/api/admin/auth/status", { headers, credentials: "include" }),
+          fetch("/api/admin/auth/session", { credentials: "include" }).catch(() => null),
+        ]);
+        const data = await statusRes.json();
         setAuthStatus({
           loading: false,
           needsSetup: Boolean(data.needsSetup),
+          envAdminIdConfigured: Boolean(data.envAdminIdConfigured),
           envPasscodeActive: Boolean(data.envPasscodeActive),
+          totpEnabled: Boolean(data.totpEnabled),
+          callerVerifiedAsAdmin: Boolean(data.callerVerifiedAsAdmin),
+          callerIsMasterAdmin: Boolean(data.callerIsMasterAdmin),
           dbConnected: Boolean(data.dbConnected),
         });
+        if (sessionRes && sessionRes.ok) {
+          const sessData = await sessionRes.json();
+          if (sessData.authenticated) {
+            setCookieAuthenticated(true);
+            setAdminRole(sessData.role || "admin");
+            setIsMasterAdmin(Boolean(sessData.isMasterAdmin));
+          }
+        }
       } catch {
         setAuthStatus((prev) => ({ ...prev, loading: false }));
       }
     };
     checkStatus();
-  }, []);
+  }, [initialStorefrontToken]);
 
   const loadAllAdminData = async (targetSection = section) => {
-    if (!adminToken) return;
+    if (!isAuthenticated) return;
     setLoading(true);
     try {
       if (targetSection === "overview") {
@@ -262,10 +339,10 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
   };
 
   useEffect(() => {
-    if (adminToken) {
+    if (isAuthenticated) {
       loadAllAdminData(section);
     }
-  }, [adminToken, section]);
+  }, [isAuthenticated, section]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -283,25 +360,49 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
     setIsAuthenticating(true);
     try {
       const endpoint = authStatus.needsSetup ? "/api/admin/auth/setup" : "/api/admin/auth/login";
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (initialStorefrontToken) {
+        headers.Authorization = `Bearer ${initialStorefrontToken}`;
+      }
       const res = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: passwordInput }),
+        headers,
+        credentials: "include",
+        body: JSON.stringify({
+          password: passwordInput,
+          passcode: passwordInput,
+          adminTelegramId: adminIdInput.trim() || undefined,
+          totpCode: totpCodeInput.trim() || undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.totpRequired) {
+          setTotpChallengeRequired(true);
+        }
         setAuthError(data.error || "Kirish rad etildi.");
         return;
       }
       setAdminToken(data.token);
+      setCookieAuthenticated(true);
+      setAdminRole(data.role || "admin");
+      setIsMasterAdmin(Boolean(data.isMasterAdmin));
       setPasswordInput("");
       setConfirmPasswordInput("");
-      showToast("Admin panelga muvaffaqiyatli kirdingiz!");
+      setTotpCodeInput("");
+      showToast("Admin CRM tizimiga muvaffaqiyatli kirdingiz!");
     } catch {
       setAuthError("Server bilan aloqa o'rnatib bo'lmadi.");
     } finally {
       setIsAuthenticating(false);
     }
+  };
+
+  const handleAdminLogout = async () => {
+    await fetch("/api/admin/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
+    setAdminToken(null);
+    setCookieAuthenticated(false);
+    setIsMasterAdmin(false);
   };
 
   const uploadBlobFile = async (
@@ -475,8 +576,8 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
     );
   }, [customers, customerSearch]);
 
-  // Auth Gate Screen
-  if (!adminToken) {
+  // Auth Gate Screen (Admin Telegram ID + Env Passcode / Password + optional TOTP 2FA)
+  if (!isAuthenticated) {
     return (
       <div className="min-h-screen w-full bg-[#F8FAFC] text-slate-900 flex flex-col justify-between p-6">
         <div className="max-w-7xl w-full mx-auto flex items-center justify-between">
@@ -488,7 +589,7 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
               className="h-9 w-auto object-contain"
             />
             <span className="text-sm font-semibold text-slate-500 border-l border-slate-200 pl-3">
-              Boshqaruv Konsoli
+              Web Brauzer CRM Konsoli
             </span>
           </div>
           <button
@@ -501,32 +602,83 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
           </button>
         </div>
 
-        <div className="max-w-md w-full mx-auto bg-white border border-slate-200 rounded-2xl p-8 shadow-sm my-auto">
-          <div className="flex items-center gap-3 mb-5">
+        <div className="max-w-md w-full mx-auto bg-white border border-slate-200 rounded-2xl p-8 shadow-sm my-auto space-y-5">
+          <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl bg-[#5B2E10] text-amber-200 flex items-center justify-center shrink-0">
               <Shield className="w-5 h-5" />
             </div>
             <div>
               <h1 className="text-lg font-bold text-slate-900">
                 {authStatus.needsSetup
-                  ? "Admin Parolini O'rnatish"
-                  : "Admin Panelga Kirish"}
+                  ? "Master Admin Parolini O'rnatish"
+                  : "Admin Panel CRM ga Kirish"}
               </h1>
               <p className="text-xs text-slate-500">
                 {authStatus.needsSetup
                   ? "Birinchi ishga tushirish: xavfsiz administrator parolini yarating."
-                  : "Neon bazasi va do'kon boshqaruv tizimiga kirish."}
+                  : "Passcode va tasdiqlangan Admin ID orqali CRM tizimini oching."}
               </p>
             </div>
           </div>
+
+          {!authStatus.loading && (
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {authStatus.envAdminIdConfigured && (
+                <span
+                  className={`px-2.5 py-1 rounded-md font-semibold border ${
+                    authStatus.callerVerifiedAsAdmin
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-amber-50 text-amber-800 border-amber-200"
+                  }`}
+                >
+                  {authStatus.callerVerifiedAsAdmin
+                    ? "Telegram Admin ID Tasdiqlandi"
+                    : "Admin ID Himoyasi Faol"}
+                </span>
+              )}
+              {authStatus.envPasscodeActive && (
+                <span className="px-2.5 py-1 rounded-md font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                  ENV Passcode Faol
+                </span>
+              )}
+              {(authStatus.totpEnabled || totpChallengeRequired) && (
+                <span className="px-2.5 py-1 rounded-md font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  2FA OTP Yoqilgan
+                </span>
+              )}
+            </div>
+          )}
 
           {authStatus.loading ? (
             <div className="py-8 text-center text-xs text-slate-500">Tekshirilmoqda...</div>
           ) : (
             <form onSubmit={handleAuthSubmit} className="space-y-4">
+              {authStatus.envAdminIdConfigured && !authStatus.callerVerifiedAsAdmin && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Admin Telegram ID (.env ADMIN_TELEGRAM_ID)
+                  </label>
+                  <div className="relative">
+                    <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      required
+                      value={adminIdInput}
+                      onChange={(e) => setAdminIdInput(e.target.value)}
+                      placeholder="Masalan: 123456789"
+                      className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17] focus:bg-white font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  {authStatus.needsSetup ? "Yangi Admin Paroli (kamida 6 belgi)" : "Admin Paroli"}
+                  {authStatus.needsSetup
+                    ? "Yangi Admin Paroli (kamida 6 belgi)"
+                    : authStatus.envPasscodeActive
+                    ? "Admin Passcode (.env ADMIN_PASSCODE)"
+                    : "Admin Paroli"}
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -560,6 +712,27 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                 </div>
               )}
 
+              {!authStatus.needsSetup && (authStatus.totpEnabled || totpChallengeRequired) && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Authenticator 2FA Kodi (6 xonali OTP)
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={totpCodeInput}
+                      onChange={(e) => setTotpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="123456"
+                      className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17] focus:bg-white font-mono tracking-widest"
+                    />
+                  </div>
+                </div>
+              )}
+
               {authError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-700">
                   {authError}
@@ -575,14 +748,14 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                   ? "Tekshirilmoqda..."
                   : authStatus.needsSetup
                   ? "Parolni Saqlash va Kirish"
-                  : "Tizimga Kirish"}
+                  : "CRM Panelni Ochish"}
               </button>
             </form>
           )}
         </div>
 
         <div className="text-center text-xs text-slate-400">
-          SweetMarket Do'kon Boshqaruv Tizimi · Neon PostgreSQL & Vercel Blob
+          SweetMarket Gigant CRM Tizimi · Neon PostgreSQL, HttpOnly Cookie & 2FA OTP
         </div>
       </div>
     );
@@ -713,6 +886,15 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
         </div>
 
         <div className="p-4 border-t border-slate-200 space-y-2">
+          <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-slate-700 flex items-center gap-1.5">
+              <Crown className="w-3.5 h-3.5 text-amber-600" />
+              <span>{isMasterAdmin ? "Master Admin" : adminRole === "manager" ? "Menejer" : "Admin"}</span>
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px]">
+              Faol
+            </span>
+          </div>
           <button
             type="button"
             onClick={onExitAdmin}
@@ -723,7 +905,7 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
           </button>
           <button
             type="button"
-            onClick={() => setAdminToken(null)}
+            onClick={handleAdminLogout}
             className="w-full px-3 py-2 rounded-lg text-rose-600 hover:bg-rose-50 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -746,9 +928,14 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
               <Menu className="w-4 h-4" />
             </button>
             <div className="flex items-center gap-2 text-sm truncate">
-              <span className="text-slate-400 font-medium hidden sm:inline">SweetMarket Admin</span>
+              <span className="text-slate-400 font-medium hidden sm:inline">SweetMarket CRM</span>
               <span className="text-slate-300 hidden sm:inline">/</span>
               <h1 className="font-bold text-slate-900 truncate">{SECTION_TITLES[section]}</h1>
+              {isMasterAdmin && (
+                <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-[#5B2E10] text-[10px] font-bold">
+                  <Crown className="w-3 h-3" /> Master
+                </span>
+              )}
             </div>
           </div>
 
@@ -779,8 +966,8 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
           {/* 1. OVERVIEW SECTION */}
           {section === "overview" && (
             <>
-              {/* Top KPI Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+              {/* Top KPI Grid (6 CRM Metrics) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
                 {[
                   {
                     label: "Jami Daromad",
@@ -795,12 +982,17 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                   {
                     label: "O'rtacha Chek",
                     val: `${Number(dashboard?.kpis?.avgOrderValue || 0).toLocaleString()} so'm`,
-                    sub: "Har bir buyurtma uchun",
+                    sub: "Serverda tasdiqlangan",
                   },
                   {
                     label: "Mijozlar Bazasi",
                     val: String(dashboard?.kpis?.totalCustomers || 0),
                     sub: `${dashboard?.kpis?.telegramCustomers || 0} ta Telegram ulangan`,
+                  },
+                  {
+                    label: "Promo & Bonus",
+                    val: `${Number((dashboard?.kpis?.totalPromoDiscount || 0) + (dashboard?.kpis?.totalBonusUsed || 0)).toLocaleString()} so'm`,
+                    sub: `${dashboard?.kpis?.activePromosCount || 0} ta faol kod · ${dashboard?.kpis?.promoRedemptionsCount || 0} ishlatish`,
                   },
                   {
                     label: "AI Tortlar & Media",
@@ -813,12 +1005,57 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                     className="bg-white border border-slate-200 rounded-xl p-4"
                   >
                     <p className="text-xs font-medium text-slate-500">{kpi.label}</p>
-                    <p className="text-xl font-bold text-slate-900 mt-1.5 tabular-nums">
+                    <p className="text-lg font-bold text-slate-900 mt-1.5 tabular-nums truncate">
                       {kpi.val}
                     </p>
-                    <p className="text-xs text-slate-400 mt-1 tabular-nums">{kpi.sub}</p>
+                    <p className="text-[11px] text-slate-400 mt-1 tabular-nums truncate">{kpi.sub}</p>
                   </div>
                 ))}
+              </div>
+
+              {/* Security & Quick Actions Strip */}
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-slate-800 inline-flex items-center gap-1.5 mr-1">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    <span>Himoya Holati:</span>
+                  </span>
+                  <span className={`px-2 py-0.5 rounded border font-semibold ${dashboard?.security?.envAdminIdConfigured ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-slate-50 text-slate-600 border-slate-200"}`}>
+                    Admin ID: {dashboard?.security?.envAdminIdConfigured ? "ENV Faol" : "Belgilanmagan"}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded border font-semibold ${dashboard?.security?.envPasscodeActive ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-slate-50 text-slate-600 border-slate-200"}`}>
+                    Passcode: {dashboard?.security?.envPasscodeActive ? "ENV Faol" : "DB Parol"}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded border font-semibold ${dashboard?.security?.totpEnabled ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
+                    2FA OTP: {dashboard?.security?.totpEnabled ? "Yoqilgan" : "O'chiq"}
+                  </span>
+                  <span className="px-2 py-0.5 rounded border font-semibold bg-emerald-50 text-emerald-700 border-emerald-200">
+                    Server Narx & Promo Nazorati
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSection("orders")}
+                    className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                  >
+                    Buyurtmalar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSection("marketing")}
+                    className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                  >
+                    Promokodlar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSection("settings")}
+                    className="px-3 py-1.5 rounded-lg bg-[#5B2E10] text-white font-semibold cursor-pointer"
+                  >
+                    2FA & Xavfsizlik
+                  </button>
+                </div>
               </div>
 
               {/* Revenue Trend & Status Pipeline */}
@@ -1007,28 +1244,57 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                     className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17]"
                   />
                 </div>
-                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
-                  {[
-                    { id: "all", label: "Barchasi" },
-                    { id: "pending", label: "Kutilmoqda" },
-                    { id: "preparing", label: "Tayyorlanmoqda" },
-                    { id: "delivering", label: "Yetkazilmoqda" },
-                    { id: "completed", label: "Yetkazildi" },
-                    { id: "cancelled", label: "Bekor qilingan" },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setOrderStatusFilter(tab.id)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap cursor-pointer ${
-                        orderStatusFilter === tab.id
-                          ? "bg-white text-slate-900 shadow-xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+                    {[
+                      { id: "all", label: "Barchasi" },
+                      { id: "pending", label: "Kutilmoqda" },
+                      { id: "preparing", label: "Tayyorlanmoqda" },
+                      { id: "delivering", label: "Yetkazilmoqda" },
+                      { id: "completed", label: "Yetkazildi" },
+                      { id: "cancelled", label: "Bekor qilingan" },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setOrderStatusFilter(tab.id)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap cursor-pointer ${
+                          orderStatusFilter === tab.id
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadCsvFile(
+                        `sweetmarket-orders-${new Date().toISOString().slice(0, 10)}.csv`,
+                        ["Raqam", "Sana", "Mijoz", "Telefon", "Manzil", "To'lov", "Holat", "Promokod", "Chegirma", "Bonus", "Jami (so'm)"],
+                        filteredOrders.map((o) => [
+                          o.orderNumber,
+                          new Date(o.createdAt).toLocaleString("uz-UZ"),
+                          o.customerName,
+                          o.phone || "",
+                          o.deliveryAddress,
+                          `${o.paymentMethod} (${o.paymentStatus})`,
+                          o.status,
+                          o.promoCode || "",
+                          o.promoDiscount || 0,
+                          o.bonusUsed || 0,
+                          o.totalAmount,
+                        ])
+                      );
+                      showToast("Buyurtmalar CSV fayliga eksport qilindi");
+                    }}
+                    className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV</span>
+                  </button>
                 </div>
               </div>
 
@@ -1298,8 +1564,8 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
           {/* 4. CUSTOMERS CRM SECTION */}
           {section === "customers" && (
             <div className="space-y-4">
-              <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3">
-                <div className="relative flex-1 max-w-sm">
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
@@ -1309,9 +1575,36 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                     className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
                   />
                 </div>
-                <span className="text-xs text-slate-500 tabular-nums">
-                  Jami: {filteredCustomers.length} ta mijoz
-                </span>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    Jami: {filteredCustomers.length} ta mijoz
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadCsvFile(
+                        `sweetmarket-customers-${new Date().toISOString().slice(0, 10)}.csv`,
+                        ["ID", "Ism", "Telegram", "Telefon", "Manzil", "Rol", "Buyurtmalar", "Jami Xarid", "Bonus"],
+                        filteredCustomers.map((c) => [
+                          c.id,
+                          `${c.firstName} ${c.lastName || ""}`.trim(),
+                          c.telegramUsername ? `@${c.telegramUsername}` : "",
+                          c.phone || "",
+                          c.address,
+                          c.role,
+                          c.ordersCount,
+                          c.totalSpent || 0,
+                          c.bonusCoins || 0,
+                        ])
+                      );
+                      showToast("Mijozlar CSV fayliga eksport qilindi");
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV</span>
+                  </button>
+                </div>
               </div>
 
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1341,14 +1634,28 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                           </td>
                           <td className="px-4 py-3">
                             <div className="text-slate-700">
-                              {c.telegramUsername ? `@${c.telegramUsername}` : "Veb mijoz"}
+                              {c.telegramUsername ? `@${c.telegramUsername}` : c.telegramId ? `ID: ${c.telegramId}` : "Veb mijoz"}
                             </div>
                             <div className="text-[11px] text-slate-500 tabular-nums">
                               {c.phone || "Telefon kiritilmagan"}
                             </div>
                           </td>
                           <td className="px-4 py-3">
-                            <span className="text-slate-700 font-medium">{c.role}</span>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                c.isMasterAdmin
+                                  ? "bg-amber-100 text-[#5B2E10] border-amber-300"
+                                  : c.role === "admin"
+                                  ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                  : c.role === "manager"
+                                  ? "bg-sky-50 text-sky-700 border-sky-200"
+                                  : c.role === "courier"
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                  : "bg-slate-100 text-slate-700 border-slate-200"
+                              }`}
+                            >
+                              {c.isMasterAdmin ? "Master Admin" : c.role}
+                            </span>
                             {c.isBlocked && (
                               <span className="ml-1.5 text-rose-600 font-semibold">· Bloklangan</span>
                             )}
@@ -1362,19 +1669,48 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                           <td className="px-4 py-3 text-right font-mono font-semibold text-amber-700 tabular-nums">
                             {Number(c.bonusCoins || 0).toLocaleString()}
                           </td>
-                          <td className="px-4 py-3 text-right">
+                          <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                            {isMasterAdmin && c.role !== "admin" && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/api/admin/customers/${c.id}/promote`, {
+                                      method: "POST",
+                                    });
+                                    showToast(`${c.firstName} Admin lavozimiga tayinlandi!`);
+                                    loadAllAdminData("customers");
+                                  } catch (err: any) {
+                                    showToast(err.message);
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-[#5B2E10] font-semibold cursor-pointer"
+                              >
+                                Admin qilish
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={async () => {
                                 setSelectedCustomer(c);
                                 setCustBonusInput(String(c.bonusCoins || 0));
                                 setCustRoleInput(c.role || "customer");
                                 setCustBlockedInput(Boolean(c.isBlocked));
                                 setCustNotesInput(c.notes || "");
+                                setSelectedCustomerOrders([]);
+                                setLoadingCustomerOrders(true);
+                                try {
+                                  const ordData = await apiFetch(`/api/admin/customers/${c.id}/orders`);
+                                  setSelectedCustomerOrders(ordData.orders || []);
+                                } catch {
+                                  setSelectedCustomerOrders([]);
+                                } finally {
+                                  setLoadingCustomerOrders(false);
+                                }
                               }}
                               className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
                             >
-                              Tahrirlash
+                              Boshqarish
                             </button>
                           </td>
                         </tr>
@@ -1798,12 +2134,12 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
             </div>
           )}
 
-          {/* 8. SETTINGS & TELEGRAM BOT SECTION */}
+          {/* 8. SETTINGS, SECURITY (2FA) & TELEGRAM BOT SECTION */}
           {section === "settings" && (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
               {/* Store Settings Form */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <h2 className="text-sm font-bold text-slate-900">Do'kon va Yetkazib Berish Sozlamalari</h2>
+                <h2 className="text-sm font-bold text-slate-900">Do'kon, Keshbek va Yetkazib Berish Sozlamalari</h2>
                 {settings && (
                   <form
                     onSubmit={async (e) => {
@@ -1862,7 +2198,7 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                           className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                         >
                           <option value="black-forest-labs/FLUX.1-schnell">
-                            FLUX.1 Schnell (Tezkor, Hugging Face / fal.ai)
+                            Stability AI / FLUX.1 Schnell
                           </option>
                           <option value="black-forest-labs/FLUX.1-dev">
                             FLUX.1 Dev (Fotorealistik Studio)
@@ -1923,6 +2259,167 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                     </button>
                   </form>
                 )}
+
+                {/* Security & TOTP 2FA Authenticator Card */}
+                <div className="pt-5 border-t border-slate-200 space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <QrCode className="w-4 h-4 text-[#5B2E10]" />
+                      <h3 className="text-sm font-bold text-slate-900">
+                        2FA Authenticator (OTP) va Xavfsizlik
+                      </h3>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                        dashboard?.security?.totpEnabled
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          : "bg-slate-100 text-slate-600 border-slate-200"
+                      }`}
+                    >
+                      {dashboard?.security?.totpEnabled ? "2FA Yoqilgan" : "2FA O'chiq"}
+                    </span>
+                  </div>
+
+                  <p className="text-slate-500 leading-relaxed">
+                    Google Authenticator yoki Authy ilovangizni ulang. Kalitni QR kod orqali skanerlashingiz yoki
+                    to'g'ridan-to'g'ri Admin Telegram botingizga yuborishingiz mumkin.
+                  </p>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isSettingUpTotp}
+                      onClick={async () => {
+                        setIsSettingUpTotp(true);
+                        try {
+                          const res = await apiFetch("/api/admin/auth/totp/setup", {
+                            method: "POST",
+                            body: JSON.stringify({ sendToTelegram: false }),
+                          });
+                          setTotpSetupData(res);
+                          showToast("2FA QR kodi yaratildi");
+                        } catch (err: any) {
+                          showToast(err.message);
+                        } finally {
+                          setIsSettingUpTotp(false);
+                        }
+                      }}
+                      className="px-3 py-2 bg-slate-900 text-white font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>2FA QR Yaratish</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSettingUpTotp}
+                      onClick={async () => {
+                        setIsSettingUpTotp(true);
+                        try {
+                          const res = await apiFetch("/api/admin/auth/totp/setup", {
+                            method: "POST",
+                            body: JSON.stringify({ sendToTelegram: true }),
+                          });
+                          setTotpSetupData(res);
+                          showToast(
+                            res.telegramSent
+                              ? "2FA kaliti Admin Telegram botingizga yuborildi!"
+                              : "QR yaratildi (Telegram yuborish uchun ADMIN_TELEGRAM_ID va bot kerak)"
+                          );
+                        } catch (err: any) {
+                          showToast(err.message);
+                        } finally {
+                          setIsSettingUpTotp(false);
+                        }
+                      }}
+                      className="px-3 py-2 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>QR + Telegram Botga Kalit Yuborish</span>
+                    </button>
+
+                    {dashboard?.security?.totpEnabled && isMasterAdmin && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await apiFetch("/api/admin/auth/totp/disable", { method: "POST" });
+                            setTotpSetupData(null);
+                            showToast("2FA o'chirildi");
+                            loadAllAdminData("settings");
+                          } catch (err: any) {
+                            showToast(err.message);
+                          }
+                        }}
+                        className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold rounded-lg cursor-pointer"
+                      >
+                        2FA ni O'chirish
+                      </button>
+                    )}
+                  </div>
+
+                  {totpSetupData && (
+                    <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row gap-4 items-center">
+                      <img
+                        src={totpSetupData.qrDataUrl}
+                        alt="2FA QR Code"
+                        className="w-32 h-32 rounded-lg border border-slate-200 bg-white p-1 shrink-0"
+                      />
+                      <div className="space-y-2 flex-1 min-w-0 w-full">
+                        <div>
+                          <p className="text-[11px] font-semibold text-slate-600">Maxfiy kalit (Base32):</p>
+                          <div className="flex items-center gap-2 mt-1">
+                            <code className="px-2 py-1 bg-white border border-slate-200 rounded font-mono text-[11px] truncate flex-1">
+                              {totpSetupData.secret}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(totpSetupData.secret);
+                                showToast("2FA kalit nusxalandi");
+                              }}
+                              className="p-1.5 bg-white border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
+                              aria-label="Nusxalash"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={totpEnableCode}
+                            onChange={(e) => setTotpEnableCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                            placeholder="6 xonali kod"
+                            className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono tracking-widest"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiFetch("/api/admin/auth/totp/verify-enable", {
+                                  method: "POST",
+                                  body: JSON.stringify({ code: totpEnableCode }),
+                                });
+                                setTotpEnableCode("");
+                                setTotpSetupData(null);
+                                showToast("2FA Authenticator muvaffaqiyatli faollashtirildi!");
+                                loadAllAdminData("settings");
+                              } catch (err: any) {
+                                showToast(err.message);
+                              }
+                            }}
+                            className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg cursor-pointer"
+                          >
+                            Tasdiqlash
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Telegram Bot Webhook & Broadcast */}
@@ -1967,7 +2464,7 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                       <span className="font-semibold text-slate-800">
                         {dashboard?.services?.imageAiConfigured
                           ? dashboard?.services?.imageProvider || "Ulangan"
-                          : "HF_TOKEN / FAL_KEY / OPENAI kerak"}
+                          : "STABILITY_API_KEY / HF_TOKEN kerak"}
                       </span>
                     </div>
                     <div className="col-span-2 truncate">
@@ -2332,10 +2829,10 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
         </div>
       )}
 
-      {/* CUSTOMER EDIT MODAL */}
+      {/* CUSTOMER 360 EDIT & ORDER HISTORY MODAL */}
       {selectedCustomer && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-xl text-xs max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
@@ -2344,6 +2841,8 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                 <p className="text-slate-500">
                   {selectedCustomer.telegramUsername
                     ? `@${selectedCustomer.telegramUsername}`
+                    : selectedCustomer.telegramId
+                    ? `TG ID: ${selectedCustomer.telegramId}`
                     : selectedCustomer.phone || "Veb mijoz"}
                 </p>
               </div>
@@ -2365,19 +2864,41 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
                   onChange={(e) => setCustBonusInput(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
                 />
+                <div className="flex gap-1 mt-1.5">
+                  {[10000, 50000, -10000].map((delta) => (
+                    <button
+                      key={delta}
+                      type="button"
+                      onClick={() =>
+                        setCustBonusInput((prev) => String(Math.max(0, Number(prev || 0) + delta)))
+                      }
+                      className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-[#5B2E10] font-semibold cursor-pointer tabular-nums"
+                    >
+                      {delta > 0 ? `+${(delta / 1000).toFixed(0)}k` : `${(delta / 1000).toFixed(0)}k`}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Rol</label>
                 <select
                   value={custRoleInput}
+                  disabled={selectedCustomer.role === "admin" || selectedCustomer.isMasterAdmin}
                   onChange={(e) => setCustRoleInput(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg disabled:opacity-60"
                 >
                   <option value="customer">Mijoz</option>
                   <option value="courier">Kuryer</option>
                   <option value="manager">Menejer</option>
-                  <option value="admin">Admin</option>
+                  {(isMasterAdmin || selectedCustomer.role === "admin") && (
+                    <option value="admin">Admin</option>
+                  )}
                 </select>
+                {(selectedCustomer.role === "admin" || selectedCustomer.isMasterAdmin) && (
+                  <p className="text-[10px] text-amber-700 mt-1">
+                    Admin maqomini oddiy foydalanuvchiga tushirib bo'lmaydi.
+                  </p>
+                )}
               </div>
             </div>
 
@@ -2391,14 +2912,44 @@ export default function AdminPanel({ onExitAdmin, initialToken = null }: AdminPa
               />
             </div>
 
-            <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-rose-600">
-              <input
-                type="checkbox"
-                checked={custBlockedInput}
-                onChange={(e) => setCustBlockedInput(e.target.checked)}
-              />
-              <span>Hisobni bloklash</span>
-            </label>
+            {!selectedCustomer.isMasterAdmin && (
+              <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-rose-600">
+                <input
+                  type="checkbox"
+                  checked={custBlockedInput}
+                  onChange={(e) => setCustBlockedInput(e.target.checked)}
+                />
+                <span>Hisobni bloklash</span>
+              </label>
+            )}
+
+            <div className="border-t border-slate-100 pt-3 space-y-2">
+              <p className="font-semibold text-slate-700">Mijozning So'nggi Buyurtmalari</p>
+              {loadingCustomerOrders ? (
+                <p className="text-slate-400">Yuklanmoqda...</p>
+              ) : selectedCustomerOrders.length === 0 ? (
+                <p className="text-slate-400">Buyurtmalar topilmadi</p>
+              ) : (
+                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                  {selectedCustomerOrders.map((co) => (
+                    <div
+                      key={co.id}
+                      className="p-2 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between"
+                    >
+                      <div>
+                        <span className="font-mono font-bold text-slate-800">{co.orderNumber}</span>
+                        <span className="text-slate-400 ml-2">
+                          {new Date(co.createdAt).toLocaleDateString("uz-UZ")} · {co.status}
+                        </span>
+                      </div>
+                      <span className="font-mono font-bold text-slate-900 tabular-nums">
+                        {Number(co.totalAmount).toLocaleString()} so'm
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button

@@ -20,10 +20,16 @@ import {
   users,
 } from "../db/schema.ts";
 import {
+  ADMIN_COOKIE_NAME,
   AuthenticatedRequest,
+  USER_COOKIE_NAME,
+  clearSessionCookie,
   createSessionToken,
+  getEnvAdminTelegramIds,
+  isEnvAdminTelegramId,
   optionalAuth,
   requireAuth,
+  setSessionCookie,
 } from "../lib/auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
 import {
@@ -48,6 +54,40 @@ const CAKE_SIZE_PRICES: Record<string, number> = {
   "2.5 kg": 320000,
   "3 Qavatli VIP": 550000,
 };
+
+function detectImageProvider(): string | null {
+  if ((process.env.STABILITY_API_KEY || "").trim()) {
+    return "Stability AI (Stable Image Core)";
+  }
+  if ((process.env.HF_TOKEN || "").trim()) {
+    return "Hugging Face (FLUX.1)";
+  }
+  if ((process.env.FAL_KEY || "").trim()) {
+    return "fal.ai (FLUX.1)";
+  }
+  if ((process.env.OPENAI_API_KEY || "").trim()) {
+    return "OpenAI (GPT Image)";
+  }
+  return null;
+}
+
+function getAdminAccessFlags(user: any): { canAccessAdmin: boolean; isMasterAdmin: boolean } {
+  if (!user || user.isBlocked) {
+    return { canAccessAdmin: false, isMasterAdmin: false };
+  }
+  const envIds = getEnvAdminTelegramIds();
+  const matchesEnvId = isEnvAdminTelegramId(user.telegramId);
+  const isMasterAdmin = Boolean(user.isMasterAdmin || matchesEnvId);
+  const isDbAdmin = user.role === "admin" || user.role === "manager";
+  const canAccessAdmin = envIds.length > 0 ? matchesEnvId || isDbAdmin : isDbAdmin;
+  return { canAccessAdmin, isMasterAdmin };
+}
+
+function sanitizeUser(user: any) {
+  if (!user) return null;
+  const { totpSecret: _totpSecret, authCode: _authCode, ...safe } = user;
+  return safe;
+}
 
 export function createApiApp() {
   const app = express();
@@ -101,13 +141,7 @@ export function createApiApp() {
       }
     }
     const webhookStatus = await tryAutoSetupWebhook(req);
-    const imageProvider = (process.env.HF_TOKEN || "").trim()
-      ? "Hugging Face (FLUX.1)"
-      : (process.env.FAL_KEY || "").trim()
-      ? "fal.ai (FLUX.1)"
-      : (process.env.OPENAI_API_KEY || "").trim()
-      ? "OpenAI (GPT Image)"
-      : null;
+    const imageProvider = detectImageProvider();
 
     res.json({
       ok: true,
@@ -128,13 +162,7 @@ export function createApiApp() {
     try {
       await tryAutoSetupWebhook(req);
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      const imageProvider = (process.env.HF_TOKEN || "").trim()
-        ? "Hugging Face (FLUX.1)"
-        : (process.env.FAL_KEY || "").trim()
-        ? "fal.ai (FLUX.1)"
-        : (process.env.OPENAI_API_KEY || "").trim()
-        ? "OpenAI (GPT Image)"
-        : null;
+      const imageProvider = detectImageProvider();
 
       if (!dbReady) {
         return res.json({
@@ -149,6 +177,8 @@ export function createApiApp() {
           banners: [],
           storeSettings: null,
           user: null,
+          canAccessAdmin: false,
+          isMasterAdmin: false,
           favoriteProductIds: [],
           favoriteOccasions: {},
           cartItems: [],
@@ -190,6 +220,14 @@ export function createApiApp() {
 
         if (foundUsers.length > 0) {
           currentUser = foundUsers[0];
+          if (isEnvAdminTelegramId(currentUser.telegramId) && (currentUser.role !== "admin" || !currentUser.isMasterAdmin)) {
+            const promoted = await db
+              .update(users)
+              .set({ role: "admin", isMasterAdmin: true, updatedAt: new Date() })
+              .where(eq(users.id, currentUser.id))
+              .returning();
+            currentUser = promoted[0] || currentUser;
+          }
           const [favRows, cartRows, orderRows, cakeRows] = await Promise.all([
             db.select().from(favorites).where(eq(favorites.userId, currentUser.id)),
             db
@@ -227,6 +265,8 @@ export function createApiApp() {
         .orderBy(desc(mediaFiles.createdAt))
         .limit(12);
 
+      const adminFlags = getAdminAccessFlags(currentUser);
+
       res.json({
         dbConnected: true,
         blobConfigured: isBlobConfigured(),
@@ -238,7 +278,9 @@ export function createApiApp() {
         categories: activeCategories,
         banners: activeBanners,
         storeSettings: settingsRows[0] || null,
-        user: currentUser,
+        user: sanitizeUser(currentUser),
+        canAccessAdmin: adminFlags.canAccessAdmin,
+        isMasterAdmin: adminFlags.isMasterAdmin,
         favoriteProductIds: favoriteIds,
         favoriteOccasions,
         cartItems: userCart,
@@ -304,8 +346,15 @@ export function createApiApp() {
         userId: user.id,
         telegramId: null,
         role: user.role,
+        isMasterAdmin: false,
       });
-      res.json({ token, user });
+      setSessionCookie(res, USER_COOKIE_NAME, token);
+      res.json({
+        token,
+        user: sanitizeUser(user),
+        canAccessAdmin: false,
+        isMasterAdmin: false,
+      });
     } catch (error) {
       console.error("Guest session creation error:", error);
       res.status(500).json({ error: "Sessiya ochib bo'lmadi." });
@@ -333,17 +382,31 @@ export function createApiApp() {
       }
 
       const user = await upsertTelegramUser(tgUser);
+      const flags = getAdminAccessFlags(user);
       const token = createSessionToken({
         userId: user.id,
         telegramId: user.telegramId,
         role: user.role,
+        isMasterAdmin: flags.isMasterAdmin,
       });
+      setSessionCookie(res, USER_COOKIE_NAME, token);
 
-      res.json({ token, user });
+      res.json({
+        token,
+        user: sanitizeUser(user),
+        canAccessAdmin: flags.canAccessAdmin,
+        isMasterAdmin: flags.isMasterAdmin,
+      });
     } catch (error) {
       console.error("Telegram WebApp auth failed:", error);
       res.status(500).json({ error: "Telegram orqali kirishda xatolik yuz berdi." });
     }
+  });
+
+  app.post("/api/auth/logout", (_req, res) => {
+    clearSessionCookie(res, USER_COOKIE_NAME);
+    clearSessionCookie(res, ADMIN_COOKIE_NAME);
+    res.json({ ok: true });
   });
 
   // Create special 6-digit numeric login code for Telegram Bot Auth
@@ -427,12 +490,21 @@ export function createApiApp() {
 
         if (userRows.length > 0) {
           const user = userRows[0];
+          const flags = getAdminAccessFlags(user);
           const token = createSessionToken({
             userId: user.id,
             telegramId: user.telegramId,
             role: user.role,
+            isMasterAdmin: flags.isMasterAdmin,
           });
-          return res.json({ status: "verified", token, user });
+          setSessionCookie(res, USER_COOKIE_NAME, token);
+          return res.json({
+            status: "verified",
+            token,
+            user: sanitizeUser(user),
+            canAccessAdmin: flags.canAccessAdmin,
+            isMasterAdmin: flags.isMasterAdmin,
+          });
         }
       }
 
@@ -651,52 +723,105 @@ export function createApiApp() {
     }
   });
 
-  // Add item to Neon cart
+  // Add item to Neon cart (strict server-side pricing from DB)
   app.post("/api/cart/add", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const productId = req.body?.productId ? Number(req.body.productId) : null;
-      const customTitle =
+      const aiCakeId = req.body?.aiCakeId ? Number(req.body.aiCakeId) : null;
+      const reorderOrderId = req.body?.reorderOrderId ? Number(req.body.reorderOrderId) : null;
+      const requestedName =
         typeof req.body?.customTitle === "string"
           ? req.body.customTitle.trim().slice(0, 120)
           : null;
-      const imageUrl =
-        typeof req.body?.imageUrl === "string" ? req.body.imageUrl.trim().slice(0, 600) : null;
-      const unitPrice = Number(req.body?.unitPrice);
-
-      if (!Number.isInteger(unitPrice) || unitPrice <= 0) {
-        return res.status(400).json({ error: "Narx noto'g'ri." });
-      }
 
       await ensureDatabaseReady();
       const db = getDb();
       const userId = req.auth!.userId;
 
-      if (productId) {
+      let resolvedPrice = 0;
+      let resolvedTitle: string | null = null;
+      let resolvedImage: string | null = null;
+      let resolvedProductId: number | null = null;
+
+      if (productId && Number.isInteger(productId) && productId > 0) {
+        const prodRows = await db
+          .select()
+          .from(products)
+          .where(and(eq(products.id, productId), eq(products.isActive, true)))
+          .limit(1);
+        if (!prodRows.length) {
+          return res.status(404).json({ error: "Mahsulot topilmadi yoki sotuvda emas." });
+        }
+        resolvedProductId = prodRows[0].id;
+        resolvedPrice = Number(prodRows[0].price);
+        resolvedTitle = prodRows[0].name;
+        resolvedImage = prodRows[0].imageUrl;
+      } else if (aiCakeId && Number.isInteger(aiCakeId) && aiCakeId > 0) {
+        const cakeRows = await db
+          .select()
+          .from(aiCakes)
+          .where(eq(aiCakes.id, aiCakeId))
+          .limit(1);
+        if (!cakeRows.length) {
+          return res.status(404).json({ error: "AI tort dizayni topilmadi." });
+        }
+        const cake = cakeRows[0];
+        if (cake.userId && cake.userId !== userId) {
+          return res.status(403).json({ error: "Ushbu AI tort dizayniga ruxsat yo'q." });
+        }
+        resolvedPrice = CAKE_SIZE_PRICES[cake.size] ?? Number(cake.price || 210000);
+        resolvedTitle = `AI Tort: ${cake.flavor} (${cake.size})`;
+        resolvedImage = cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+      } else if (reorderOrderId && Number.isInteger(reorderOrderId) && reorderOrderId > 0 && requestedName) {
+        const ordRows = await db
+          .select()
+          .from(orders)
+          .where(and(eq(orders.id, reorderOrderId), eq(orders.userId, userId)))
+          .limit(1);
+        if (!ordRows.length) {
+          return res.status(404).json({ error: "Buyurtma topilmadi." });
+        }
+        const matchItem = (ordRows[0].itemsJson || []).find((it) => it.name === requestedName);
+        if (!matchItem) {
+          return res.status(400).json({ error: "Buyurtmada bunday mahsulot topilmadi." });
+        }
+        resolvedPrice = Number(matchItem.unitPrice);
+        resolvedTitle = matchItem.name;
+        resolvedImage = matchItem.image || "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+      } else {
+        return res.status(400).json({ error: "Mahsulot narxini serverda tasdiqlab bo'lmadi." });
+      }
+
+      if (!Number.isInteger(resolvedPrice) || resolvedPrice <= 0) {
+        return res.status(400).json({ error: "Mahsulot narxi noto'g'ri." });
+      }
+
+      if (resolvedProductId) {
         const existing = await db
           .select()
           .from(cartItems)
-          .where(and(eq(cartItems.userId, userId), eq(cartItems.productId, productId)))
+          .where(and(eq(cartItems.userId, userId), eq(cartItems.productId, resolvedProductId)))
           .limit(1);
 
         if (existing.length > 0) {
           const updated = await db
             .update(cartItems)
-            .set({ quantity: existing[0].quantity + 1 })
+            .set({ quantity: Math.min(50, existing[0].quantity + 1), unitPrice: resolvedPrice })
             .where(eq(cartItems.id, existing[0].id))
             .returning();
           return res.json({ item: updated[0] });
         }
-      } else if (customTitle) {
+      } else if (resolvedTitle) {
         const existingCustom = await db
           .select()
           .from(cartItems)
-          .where(and(eq(cartItems.userId, userId), eq(cartItems.customTitle, customTitle)))
+          .where(and(eq(cartItems.userId, userId), eq(cartItems.customTitle, resolvedTitle)))
           .limit(1);
 
         if (existingCustom.length > 0) {
           const updated = await db
             .update(cartItems)
-            .set({ quantity: existingCustom[0].quantity + 1 })
+            .set({ quantity: Math.min(50, existingCustom[0].quantity + 1), unitPrice: resolvedPrice })
             .where(eq(cartItems.id, existingCustom[0].id))
             .returning();
           return res.json({ item: updated[0] });
@@ -707,10 +832,10 @@ export function createApiApp() {
         .insert(cartItems)
         .values({
           userId,
-          productId,
-          customTitle,
-          imageUrl,
-          unitPrice,
+          productId: resolvedProductId,
+          customTitle: resolvedTitle,
+          imageUrl: resolvedImage,
+          unitPrice: resolvedPrice,
           quantity: 1,
         })
         .returning();
@@ -764,7 +889,7 @@ export function createApiApp() {
     }
   });
 
-  // Create Order in Neon + Calculate Real Delivery/Promo/Bonus + Update Inventory + Notify Telegram
+  // Create Order in Neon + Strict Server-Side Pricing + Atomic Bonus/Promo + Update Inventory + Notify Telegram
   app.post("/api/orders", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       await ensureDatabaseReady();
@@ -776,29 +901,70 @@ export function createApiApp() {
         return res.status(404).json({ error: "Foydalanuvchi topilmadi." });
       }
       const user = userRows[0];
+      if (user.isBlocked) {
+        return res.status(403).json({ error: "Hisobingiz bloklangan. Administratorga murojaat qiling." });
+      }
 
       const itemsInput = Array.isArray(req.body?.items) ? req.body.items : [];
-      const allDbProducts = await db.select().from(products);
-      const productPriceMap = new Map(allDbProducts.map((p) => [p.id, p.price]));
+      const [allDbProducts, userCartRows, userAiCakeRows] = await Promise.all([
+        db.select().from(products).where(eq(products.isActive, true)),
+        db.select().from(cartItems).where(eq(cartItems.userId, userId)),
+        db.select().from(aiCakes).where(eq(aiCakes.userId, userId)),
+      ]);
+      const productMap = new Map(allDbProducts.map((p) => [p.id, p]));
+      const aiCakeMap = new Map(userAiCakeRows.map((c) => [c.id, c]));
+      const cartByTitleMap = new Map(
+        userCartRows
+          .filter((c) => c.customTitle)
+          .map((c) => [String(c.customTitle), c])
+      );
 
-      const sanitizedItems = itemsInput
-        .slice(0, 30)
-        .map((it: any) => {
-          const prodId = it?.productId ? Number(it.productId) : null;
-          const officialPrice = prodId != null ? productPriceMap.get(prodId) : null;
-          const unitPrice = officialPrice != null ? officialPrice : Math.max(1000, Number(it?.unitPrice || 0));
-          return {
-            productId: prodId,
-            name: String(it?.name || "Shirinlik").slice(0, 120),
-            quantity: Math.max(1, Math.min(50, Number(it?.quantity || 1))),
-            unitPrice,
-            image: typeof it?.image === "string" ? it.image.slice(0, 500) : undefined,
-          };
-        })
-        .filter((it: any) => it.unitPrice > 0);
+      const sanitizedItems: {
+        productId: number | null;
+        name: string;
+        quantity: number;
+        unitPrice: number;
+        image?: string;
+      }[] = [];
+
+      for (const it of itemsInput.slice(0, 30)) {
+        const prodId = it?.productId ? Number(it.productId) : null;
+        const aiCakeId = it?.aiCakeId ? Number(it.aiCakeId) : null;
+        const qty = Math.max(1, Math.min(50, Math.floor(Number(it?.quantity || 1))));
+        const reqName = String(it?.name || "").trim().slice(0, 120);
+
+        if (prodId && productMap.has(prodId)) {
+          const officialProd = productMap.get(prodId)!;
+          sanitizedItems.push({
+            productId: officialProd.id,
+            name: officialProd.name,
+            quantity: qty,
+            unitPrice: Number(officialProd.price),
+            image: officialProd.imageUrl,
+          });
+        } else if (aiCakeId && aiCakeMap.has(aiCakeId)) {
+          const cake = aiCakeMap.get(aiCakeId)!;
+          sanitizedItems.push({
+            productId: null,
+            name: `AI Tort: ${cake.flavor} (${cake.size})`,
+            quantity: qty,
+            unitPrice: CAKE_SIZE_PRICES[cake.size] ?? Number(cake.price || 210000),
+            image: cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+          });
+        } else if (reqName && cartByTitleMap.has(reqName)) {
+          const verifiedCartRow = cartByTitleMap.get(reqName)!;
+          sanitizedItems.push({
+            productId: verifiedCartRow.productId,
+            name: verifiedCartRow.customTitle || reqName,
+            quantity: qty,
+            unitPrice: Number(verifiedCartRow.unitPrice),
+            image: verifiedCartRow.imageUrl || undefined,
+          });
+        }
+      }
 
       if (!sanitizedItems.length) {
-        return res.status(400).json({ error: "Savatcha bo'sh." });
+        return res.status(400).json({ error: "Savatchadagi mahsulotlar narxi tasdiqlanmadi yoki savatcha bo'sh." });
       }
 
       const settingsRows = await db.select().from(storeSettings).limit(1);
@@ -808,17 +974,17 @@ export function createApiApp() {
       const cashbackPct = settings?.cashbackPercent ?? 5;
 
       const subtotalAmount = sanitizedItems.reduce(
-        (sum: number, item: any) => sum + item.quantity * item.unitPrice,
+        (sum, item) => sum + item.quantity * item.unitPrice,
         0
       );
       const deliveryFee = subtotalAmount >= freeThreshold ? 0 : baseDeliveryFee;
 
       const useBonus = Boolean(req.body?.useBonus);
       const bonusUsed = useBonus
-        ? Math.min(user.bonusCoins, Math.floor(subtotalAmount * 0.5))
+        ? Math.min(Math.max(0, user.bonusCoins), Math.floor(subtotalAmount * 0.5))
         : 0;
 
-      // Optional order-level percent/fixed promo code
+      // Optional order-level percent/fixed promo code (strictly validated & atomically incremented)
       let promoCodeApplied: string | null = null;
       let promoDiscount = 0;
       const promoInput =
@@ -832,32 +998,61 @@ export function createApiApp() {
         if (promoRows.length > 0) {
           const p = promoRows[0];
           const notExpired = !p.expiresAt || new Date(p.expiresAt) > new Date();
+          const alreadyRedeemed = await db
+            .select()
+            .from(promoRedemptions)
+            .where(and(eq(promoRedemptions.promoId, p.id), eq(promoRedemptions.userId, userId)))
+            .limit(1);
+
           if (
             notExpired &&
+            alreadyRedeemed.length === 0 &&
             p.usedCount < p.maxUses &&
             subtotalAmount >= p.minOrderAmount &&
             (p.discountType === "percent" || p.discountType === "fixed")
           ) {
-            promoCodeApplied = p.code;
-            promoDiscount =
-              p.discountType === "percent"
-                ? Math.round((subtotalAmount * p.value) / 100)
-                : Math.min(subtotalAmount, p.value);
-            await db
+            const incremented = await db
               .update(promoCodes)
-              .set({ usedCount: p.usedCount + 1 })
-              .where(eq(promoCodes.id, p.id));
+              .set({ usedCount: sql`${promoCodes.usedCount} + 1` })
+              .where(
+                and(
+                  eq(promoCodes.id, p.id),
+                  eq(promoCodes.isActive, true),
+                  sql`${promoCodes.usedCount} < ${promoCodes.maxUses}`
+                )
+              )
+              .returning();
+
+            if (incremented.length > 0) {
+              promoCodeApplied = p.code;
+              promoDiscount =
+                p.discountType === "percent"
+                  ? Math.round((subtotalAmount * p.value) / 100)
+                  : Math.min(subtotalAmount, p.value);
+              await db.insert(promoRedemptions).values({ promoId: p.id, userId });
+            }
           }
         }
       }
 
       const totalAmount = Math.max(0, subtotalAmount + deliveryFee - bonusUsed - promoDiscount);
 
+      // Single atomic deduction of spent bonusCoins BEFORE inserting order (prevents race/double deduction)
+      let authoritativeBonus = user.bonusCoins;
       if (bonusUsed > 0) {
-        await db
+        const deductedUser = await db
           .update(users)
-          .set({ bonusCoins: user.bonusCoins - bonusUsed, updatedAt: new Date() })
-          .where(eq(users.id, user.id));
+          .set({
+            bonusCoins: sql`${users.bonusCoins} - ${bonusUsed}`,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(users.id, user.id), sql`${users.bonusCoins} >= ${bonusUsed}`))
+          .returning({ bonusCoins: users.bonusCoins });
+
+        if (!deductedUser.length) {
+          return res.status(409).json({ error: "Bonus balansingiz yetarli emas." });
+        }
+        authoritativeBonus = deductedUser[0].bonusCoins;
       }
 
       const deliveryAddress =
@@ -881,7 +1076,7 @@ export function createApiApp() {
       let telegramNotified = false;
       if (user.telegramId && isTelegramConfigured()) {
         const lines = sanitizedItems.map(
-          (i: any) =>
+          (i) =>
             `• ${i.name} × ${i.quantity} — ${(i.unitPrice * i.quantity).toLocaleString()} so'm`
         );
         const sent = await sendTelegramMessage(
@@ -891,7 +1086,7 @@ export function createApiApp() {
         telegramNotified = Boolean(sent);
       }
 
-      const snapshotItems = sanitizedItems.map((i: any) => ({
+      const snapshotItems = sanitizedItems.map((i) => ({
         name: i.name,
         quantity: i.quantity,
         unitPrice: i.unitPrice,
@@ -912,7 +1107,7 @@ export function createApiApp() {
           totalAmount,
           status: "pending",
           paymentMethod,
-          paymentStatus: paymentMethod === "Naqd pul" ? "pending" : "pending",
+          paymentStatus: "pending",
           deliveryAddress,
           phone,
           customerNote,
@@ -933,18 +1128,19 @@ export function createApiApp() {
         }
       }
 
-      // Update user bonus coins (deduct spent bonus OR award cashback)
+      // Award cashback if no bonus was used, and persist latest phone/address
       const earnedCashback = bonusUsed > 0 ? 0 : Math.round((totalAmount * cashbackPct) / 100);
-      const nextBonus = Math.max(0, user.bonusCoins - bonusUsed + earnedCashback);
-      await db
+      const updatedUserRows = await db
         .update(users)
         .set({
-          bonusCoins: nextBonus,
+          bonusCoins: sql`${users.bonusCoins} + ${earnedCashback}`,
           phone: phone || user.phone,
           address: deliveryAddress,
           updatedAt: new Date(),
         })
-        .where(eq(users.id, userId));
+        .where(eq(users.id, userId))
+        .returning({ bonusCoins: users.bonusCoins });
+      const nextBonus = updatedUserRows[0]?.bonusCoins ?? authoritativeBonus + earnedCashback;
 
       await db.delete(cartItems).where(eq(cartItems.userId, userId));
       await db.insert(auditLogs).values({
@@ -1001,7 +1197,7 @@ export function createApiApp() {
         .where(eq(users.id, userId))
         .returning();
 
-      res.json({ user: updated[0] || null });
+      res.json({ user: sanitizeUser(updated[0]) });
     } catch (error) {
       console.error("Profile update error:", error);
       res.status(500).json({ error: "Profilni yangilab bo'lmadi." });
@@ -1056,31 +1252,48 @@ export function createApiApp() {
       if (!userRows.length) {
         return res.status(404).json({ error: "Foydalanuvchi topilmadi." });
       }
+      if (userRows[0].isBlocked) {
+        return res.status(403).json({ error: "Hisobingiz bloklangan." });
+      }
 
       if (promo.discountType === "bonus_coins") {
-        const nextBonus = userRows[0].bonusCoins + promo.value;
-        await db.insert(promoRedemptions).values({ promoId: promo.id, userId });
-        await db
+        const incremented = await db
           .update(promoCodes)
-          .set({ usedCount: promo.usedCount + 1 })
-          .where(eq(promoCodes.id, promo.id));
+          .set({ usedCount: sql`${promoCodes.usedCount} + 1` })
+          .where(
+            and(
+              eq(promoCodes.id, promo.id),
+              eq(promoCodes.isActive, true),
+              sql`${promoCodes.usedCount} < ${promoCodes.maxUses}`
+            )
+          )
+          .returning();
+
+        if (!incremented.length) {
+          return res.status(400).json({ error: "Promokoddan foydalanish limiti tugagan." });
+        }
+
+        await db.insert(promoRedemptions).values({ promoId: promo.id, userId });
 
         const updated = await db
           .update(users)
-          .set({ bonusCoins: nextBonus, updatedAt: new Date() })
+          .set({
+            bonusCoins: sql`${users.bonusCoins} + ${promo.value}`,
+            updatedAt: new Date(),
+          })
           .where(eq(users.id, userId))
           .returning();
 
         return res.json({
-          user: updated[0],
-          promo,
+          user: sanitizeUser(updated[0]),
+          promo: incremented[0],
           addedBonus: promo.value,
         });
       }
 
       // Percent/fixed promo validated for checkout
       res.json({
-        user: userRows[0],
+        user: sanitizeUser(userRows[0]),
         promo,
         addedBonus: 0,
       });
@@ -1108,7 +1321,7 @@ export function createApiApp() {
         ? (req.body.model as (typeof allowedModels)[number])
         : "black-forest-labs/FLUX.1-schnell";
 
-      const stabilityKey = (process.env.STABILITY_API_KEY || "").trim() || "sk-PoiNZ5JzWL0VNoIitf4ZByppG7dxaP1WJKUnKXhhJVGUErYF";
+      const stabilityKey = (process.env.STABILITY_API_KEY || "").trim();
       const hfToken = (process.env.HF_TOKEN || "").trim();
       const falKey = (process.env.FAL_KEY || "").trim();
       const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
@@ -1117,7 +1330,7 @@ export function createApiApp() {
         return res.status(400).json({
           errorCode: "IMAGE_PROVIDER_KEY_REQUIRED",
           error:
-            "Rasm yaratish modeli ulanmagan.",
+            "Rasm yaratish modeli ulanmagan. STABILITY_API_KEY, HF_TOKEN, FAL_KEY yoki OPENAI_API_KEY ni .env da sozlang.",
         });
       }
 
@@ -1138,28 +1351,94 @@ export function createApiApp() {
       let modelUsed: string = requestedModel;
       let providerUsed = "";
 
-      modelUsed = "stability-ai/stable-image-core";
-      providerUsed = "Stability AI";
+      if (stabilityKey) {
+        modelUsed = "stability-ai/stable-image-core";
+        providerUsed = "Stability AI";
 
-      const formData = new FormData();
-      formData.append("prompt", promptText);
-      formData.append("output_format", "jpeg");
-      formData.append("aspect_ratio", "1:1");
+        const formData = new FormData();
+        formData.append("prompt", promptText);
+        formData.append("output_format", "jpeg");
+        formData.append("aspect_ratio", "1:1");
 
-      const stabRes = await fetch("https://api.stability.ai/v2beta/stable-image/generate/core", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${stabilityKey}`,
-          Accept: "application/json",
-        },
-        body: formData,
-      });
-      const stabJson: any = await stabRes.json().catch(() => ({}));
-      if (!stabRes.ok || !stabJson?.image) {
-        throw new Error(stabJson?.message || stabJson?.errors?.[0] || `Stability AI error (HTTP ${stabRes.status})`);
+        const stabRes = await fetch("https://api.stability.ai/v2beta/stable-image/generate/core", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${stabilityKey}`,
+            Accept: "application/json",
+          },
+          body: formData,
+        });
+        const stabJson: any = await stabRes.json().catch(() => ({}));
+        if (!stabRes.ok || !stabJson?.image) {
+          throw new Error(
+            stabJson?.message || stabJson?.errors?.[0] || `Stability AI error (HTTP ${stabRes.status})`
+          );
+        }
+        generatedBase64 = stabJson.image;
+        generatedMime = "image/jpeg";
+      } else if (hfToken) {
+        const hfModel =
+          requestedModel === "black-forest-labs/FLUX.1-dev"
+            ? "black-forest-labs/FLUX.1-dev"
+            : "black-forest-labs/FLUX.1-schnell";
+        modelUsed = hfModel;
+        providerUsed = "Hugging Face";
+
+        const hfRes = await fetch(`https://router.huggingface.co/hf-inference/models/${hfModel}`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${hfToken}`,
+            "Content-Type": "application/json",
+            Accept: "image/png",
+          },
+          body: JSON.stringify({ inputs: promptText }),
+        });
+        if (!hfRes.ok) {
+          const errText = await hfRes.text().catch(() => "");
+          throw new Error(`Hugging Face xatosi (${hfRes.status}): ${errText.slice(0, 140)}`);
+        }
+        const arrayBuf = await hfRes.arrayBuffer();
+        generatedBase64 = Buffer.from(arrayBuf).toString("base64");
+        generatedMime = hfRes.headers.get("content-type") || "image/png";
+      } else if (falKey) {
+        modelUsed = "fal-ai/flux/schnell";
+        providerUsed = "fal.ai";
+        const falRes = await fetch("https://fal.run/fal-ai/flux/schnell", {
+          method: "POST",
+          headers: {
+            Authorization: `Key ${falKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ prompt: promptText, image_size: "square_hd" }),
+        });
+        const falJson: any = await falRes.json().catch(() => ({}));
+        const imgUrl = falJson?.images?.[0]?.url;
+        if (!falRes.ok || !imgUrl) {
+          throw new Error(falJson?.detail || `fal.ai error (HTTP ${falRes.status})`);
+        }
+        const imgFetch = await fetch(imgUrl);
+        const buf = await imgFetch.arrayBuffer();
+        generatedBase64 = Buffer.from(buf).toString("base64");
+        generatedMime = imgFetch.headers.get("content-type") || "image/png";
+      } else if (openAiKey) {
+        modelUsed = "gpt-image-1";
+        providerUsed = "OpenAI";
+        const oaRes = await fetch("https://api.openai.com/v1/images/generations", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${openAiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ model: "gpt-image-1", prompt: promptText, size: "1024x1024" }),
+        });
+        const oaJson: any = await oaRes.json().catch(() => ({}));
+        const b64 = oaJson?.data?.[0]?.b64_json;
+        if (!oaRes.ok || !b64) {
+          throw new Error(oaJson?.error?.message || `OpenAI image error (HTTP ${oaRes.status})`);
+        }
+        generatedBase64 = b64;
+        generatedMime = "image/png";
       }
-      generatedBase64 = stabJson.image;
-      generatedMime = "image/jpeg";
 
       if (!generatedBase64) {
         return res.status(502).json({

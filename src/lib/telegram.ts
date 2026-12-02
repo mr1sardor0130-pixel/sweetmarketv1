@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { desc, eq } from "drizzle-orm";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import { orders, telegramAuthSessions, users } from "../db/schema.ts";
+import { isEnvAdminTelegramId } from "./auth.ts";
 
 let lastConfiguredWebhookUrl: string | null = null;
 
@@ -213,6 +214,7 @@ export async function upsertTelegramUser(tgUser: VerifiedTelegramUser, phone?: s
     throw new Error("Neon ma'lumotlar bazasi ulanmagan.");
   }
   const db = getDb();
+  const isEnvMaster = isEnvAdminTelegramId(tgUser.id);
 
   const existing = await db
     .select()
@@ -222,6 +224,10 @@ export async function upsertTelegramUser(tgUser: VerifiedTelegramUser, phone?: s
 
   if (existing.length > 0) {
     const current = existing[0];
+    const preserveAdmin = current.role === "admin" || isEnvMaster;
+    const nextRole = preserveAdmin ? "admin" : current.role;
+    const nextIsMaster = Boolean(current.isMasterAdmin || isEnvMaster);
+
     const updated = await db
       .update(users)
       .set({
@@ -230,6 +236,8 @@ export async function upsertTelegramUser(tgUser: VerifiedTelegramUser, phone?: s
         telegramUsername: tgUser.username ?? current.telegramUsername,
         photoUrl: current.photoUrl || tgUser.photoUrl || null,
         phone: phone || current.phone,
+        role: nextRole,
+        isMasterAdmin: nextIsMaster,
         updatedAt: new Date(),
       })
       .where(eq(users.id, current.id))
@@ -246,6 +254,8 @@ export async function upsertTelegramUser(tgUser: VerifiedTelegramUser, phone?: s
       lastName: tgUser.lastName ?? null,
       photoUrl: tgUser.photoUrl ?? null,
       phone: phone ?? null,
+      role: isEnvMaster ? "admin" : "customer",
+      isMasterAdmin: isEnvMaster,
     })
     .returning();
   return inserted[0];

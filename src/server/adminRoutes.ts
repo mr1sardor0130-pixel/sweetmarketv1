@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
+import { generateSecret, generateURI, verifySync } from "otplib";
+import QRCode from "qrcode";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   adminCredentials,
@@ -11,16 +13,25 @@ import {
   orders,
   products,
   promoCodes,
+  promoRedemptions,
   storeSettings,
   users,
 } from "../db/schema.ts";
 import {
+  ADMIN_COOKIE_NAME,
   AuthenticatedRequest,
+  clearSessionCookie,
   createSessionToken,
+  extractAuthToken,
+  getEnvAdminTelegramIds,
   hashPassword,
+  isEnvAdminTelegramId,
+  optionalAuth,
   requireAdmin,
+  setSessionCookie,
   timingSafeStringMatch,
   verifyPassword,
+  verifySessionToken,
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured } from "../lib/blob.ts";
 import {
@@ -65,24 +76,54 @@ async function logAudit(
 export function createAdminRouter() {
   const router = Router();
 
-  // Check admin auth configuration & first-run claim status
-  router.get("/auth/status", async (_req, res) => {
+  // Check admin auth configuration, TOTP state & caller eligibility
+  router.get("/auth/status", optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+      const envAdminIds = getEnvAdminTelegramIds();
+      const envAdminIdConfigured = envAdminIds.length > 0;
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       let hasClaimedCredential = false;
+      let hasPasswordHash = false;
+      let totpEnabled = false;
 
       if (dbReady) {
         const db = getDb();
         const existing = await db.select().from(adminCredentials).limit(1);
-        hasClaimedCredential = existing.length > 0;
+        if (existing.length > 0) {
+          hasClaimedCredential = true;
+          hasPasswordHash = Boolean(existing[0].passwordHash);
+          totpEnabled = Boolean(existing[0].isTotpEnabled && existing[0].totpSecret);
+        }
       }
+
+      const { token: adminCookieToken } = extractAuthToken(req, ADMIN_COOKIE_NAME);
+      const adminPayload = adminCookieToken ? verifySessionToken(adminCookieToken) : null;
+      const hasAdminSession = Boolean(
+        adminPayload && (adminPayload.role === "admin" || adminPayload.role === "manager")
+      );
+
+      const callerVerifiedAsAdmin = Boolean(
+        req.auth &&
+          (isEnvAdminTelegramId(req.auth.telegramId) ||
+            req.auth.role === "admin" ||
+            req.auth.role === "manager")
+      );
+      const callerIsMasterAdmin = Boolean(
+        req.auth?.isMasterAdmin || isEnvAdminTelegramId(req.auth?.telegramId)
+      );
 
       res.json({
         dbConnected: dbReady,
+        envAdminIdConfigured,
         envPasscodeActive: envPasscode.length > 0,
         hasClaimedCredential,
-        needsSetup: !envPasscode && !hasClaimedCredential,
+        hasPasswordHash,
+        totpEnabled,
+        hasAdminSession,
+        callerVerifiedAsAdmin,
+        callerIsMasterAdmin,
+        needsSetup: !envPasscode && !hasPasswordHash,
       });
     } catch (error) {
       console.error("Admin auth status error:", error);
@@ -90,14 +131,45 @@ export function createAdminRouter() {
     }
   });
 
+  // Restore / inspect current Admin session
+  router.get("/auth/session", requireAdmin, async (req: AuthenticatedRequest, res) => {
+    res.json({
+      authenticated: true,
+      role: req.auth!.role,
+      isMasterAdmin: Boolean(
+        req.auth!.isMasterAdmin || isEnvAdminTelegramId(req.auth!.telegramId)
+      ),
+      telegramId: req.auth!.telegramId || null,
+    });
+  });
+
+  // Logout & clear HttpOnly admin cookie
+  router.post("/auth/logout", (_req, res) => {
+    clearSessionCookie(res, ADMIN_COOKIE_NAME);
+    res.json({ ok: true });
+  });
+
   // One-time atomic first-run admin password setup (locked once claimed or if ADMIN_PASSCODE is set)
-  router.post("/auth/setup", async (req, res) => {
+  router.post("/auth/setup", optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
       if (envPasscode) {
         return res.status(409).json({
           error: "ADMIN_PASSCODE muhit o'zgaruvchisi orqali allaqachon sozlangan.",
         });
+      }
+
+      const envAdminIds = getEnvAdminTelegramIds();
+      const bodyAdminId =
+        typeof req.body?.adminTelegramId === "string" ? req.body.adminTelegramId.trim() : "";
+      if (envAdminIds.length > 0) {
+        const verifiedCaller =
+          isEnvAdminTelegramId(req.auth?.telegramId) || isEnvAdminTelegramId(bodyAdminId);
+        if (!verifiedCaller) {
+          return res.status(403).json({
+            error: "Admin Telegram ID .env dagi ADMIN_TELEGRAM_ID ga mos kelishi shart.",
+          });
+        }
       }
 
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
@@ -112,67 +184,174 @@ export function createAdminRouter() {
 
       const db = getDb();
       const existing = await db.select().from(adminCredentials).limit(1);
-      if (existing.length > 0) {
+      if (existing.length > 0 && existing[0].passwordHash) {
         return res.status(409).json({ error: "Admin paroli allaqachon o'rnatilgan. Kirish oynasidan foydalaning." });
       }
 
       const passwordHash = hashPassword(password);
-      await db.insert(adminCredentials).values({
-        label: "SweetMarket Admin",
-        passwordHash,
+      if (existing.length > 0) {
+        await db
+          .update(adminCredentials)
+          .set({ passwordHash, isMasterAdmin: true, updatedAt: new Date() })
+          .where(eq(adminCredentials.id, existing[0].id));
+      } else {
+        await db.insert(adminCredentials).values({
+          label: "SweetMarket Master Admin",
+          passwordHash,
+          isMasterAdmin: true,
+        });
+      }
+
+      const effectiveTgId = req.auth?.telegramId || bodyAdminId || null;
+      const token = createSessionToken({
+        userId: req.auth?.userId || 0,
+        telegramId: effectiveTgId,
+        role: "admin",
+        isMasterAdmin: true,
       });
+      setSessionCookie(res, ADMIN_COOKIE_NAME, token);
+      await logAudit("Master Admin", "admin_setup", "admin_credentials", 1, "Birinchi admin paroli yaratildi");
 
-      const token = createSessionToken({ userId: 0, role: "admin" });
-      await logAudit("Admin", "admin_setup", "admin_credentials", 1, "Birinchi admin paroli yaratildi");
-
-      res.json({ token, role: "admin" });
+      res.json({ token, role: "admin", isMasterAdmin: true });
     } catch (error) {
       console.error("Admin setup error:", error);
       res.status(500).json({ error: "Admin parolini saqlab bo'lmadi." });
     }
   });
 
-  // Admin Login
-  router.post("/auth/login", async (req, res) => {
+  // Admin Login (verifies ADMIN_TELEGRAM_ID if set, ADMIN_PASSCODE / DB password, and TOTP 2FA if enabled)
+  router.post("/auth/login", optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
-      const password = typeof req.body?.password === "string" ? req.body.password.trim() : "";
-      if (!password) {
-        return res.status(400).json({ error: "Parolni kiriting." });
+      const secretInput =
+        typeof req.body?.passcode === "string"
+          ? req.body.passcode.trim()
+          : typeof req.body?.password === "string"
+          ? req.body.password.trim()
+          : "";
+      const inputAdminId =
+        typeof req.body?.adminTelegramId === "string" ? req.body.adminTelegramId.trim() : "";
+      const totpCode =
+        typeof req.body?.totpCode === "string" ? req.body.totpCode.replace(/\s+/g, "").trim() : "";
+
+      if (!secretInput) {
+        return res.status(400).json({ error: "Passcode yoki parolni kiriting." });
       }
 
+      const envAdminIds = getEnvAdminTelegramIds();
       const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      const db = dbReady ? getDb() : null;
+
+      let effectiveRole = "admin";
+      let effectiveUserId = req.auth?.userId || 0;
+      let effectiveTelegramId: string | null = req.auth?.telegramId || null;
+      let isMasterAdmin = false;
+
+      // 1. Verify Admin Telegram ID / DB Admin identity when ADMIN_TELEGRAM_ID is configured
+      if (envAdminIds.length > 0) {
+        const callerIsEnvMaster = isEnvAdminTelegramId(req.auth?.telegramId);
+        const inputIsEnvMaster = isEnvAdminTelegramId(inputAdminId);
+        let callerIsPromotedDbAdmin = false;
+
+        if (!callerIsEnvMaster && !inputIsEnvMaster && req.auth?.userId && db) {
+          const uRows = await db
+            .select()
+            .from(users)
+            .where(eq(users.id, req.auth.userId))
+            .limit(1);
+          if (
+            uRows.length > 0 &&
+            !uRows[0].isBlocked &&
+            (uRows[0].role === "admin" || uRows[0].role === "manager")
+          ) {
+            callerIsPromotedDbAdmin = true;
+            effectiveRole = uRows[0].role;
+            effectiveUserId = uRows[0].id;
+            effectiveTelegramId = uRows[0].telegramId;
+            isMasterAdmin = Boolean(uRows[0].isMasterAdmin);
+          }
+        }
+
+        if (!callerIsEnvMaster && !inputIsEnvMaster && !callerIsPromotedDbAdmin) {
+          return res.status(401).json({
+            error:
+              "Admin Telegram ID tasdiqlanmadi. .env dagi ADMIN_TELEGRAM_ID ni kiriting yoki Telegram orqali kiring.",
+          });
+        }
+
+        if (callerIsEnvMaster || inputIsEnvMaster) {
+          isMasterAdmin = true;
+          effectiveRole = "admin";
+          effectiveTelegramId = callerIsEnvMaster
+            ? req.auth?.telegramId || inputAdminId || envAdminIds[0]
+            : inputAdminId;
+        }
+      } else {
+        isMasterAdmin = true;
+      }
+
+      // 2. Verify Passcode (env) or Password (DB)
+      const creds = db ? await db.select().from(adminCredentials).limit(1) : [];
+
       if (envPasscode) {
-        if (!timingSafeStringMatch(password, envPasscode)) {
+        if (!timingSafeStringMatch(secretInput, envPasscode)) {
+          return res.status(401).json({ error: "Admin passcode noto'g'ri." });
+        }
+      } else {
+        if (!dbReady || !db) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        if (!creds.length || !creds[0].passwordHash) {
+          return res.status(409).json({
+            error: "Admin paroli hali yaratilmagan.",
+            needsSetup: true,
+          });
+        }
+        if (!verifyPassword(secretInput, creds[0].passwordHash)) {
           return res.status(401).json({ error: "Parol noto'g'ri." });
         }
-        const token = createSessionToken({ userId: 0, role: "admin" });
-        if (isDatabaseConfigured() && (await ensureDatabaseReady())) {
-          await logAudit("Admin", "admin_login", "session", null, "ADMIN_PASSCODE orqali kirdi");
+      }
+
+      // 3. Verify TOTP 2FA if enabled in adminCredentials
+      if (creds.length > 0 && creds[0].isTotpEnabled && creds[0].totpSecret) {
+        if (!totpCode || !/^\d{6}$/.test(totpCode)) {
+          return res.status(401).json({
+            error: "6 xonali Authenticator (2FA OTP) kodini kiriting.",
+            totpRequired: true,
+          });
         }
-        return res.json({ token, role: "admin" });
-      }
-
-      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      if (!dbReady) {
-        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
-      }
-
-      const db = getDb();
-      const creds = await db.select().from(adminCredentials).limit(1);
-      if (!creds.length) {
-        return res.status(409).json({
-          error: "Admin paroli hali yaratilmagan.",
-          needsSetup: true,
+        const totpResult = verifySync({
+          secret: creds[0].totpSecret,
+          token: totpCode,
+          epochTolerance: 30,
         });
+        if (!totpResult.valid) {
+          return res.status(401).json({
+            error: "Authenticator 2FA kodi noto'g'ri yoki muddati o'tgan.",
+            totpRequired: true,
+          });
+        }
       }
 
-      if (creds[0].passwordHash && !verifyPassword(password, creds[0].passwordHash)) {
-        return res.status(401).json({ error: "Parol noto'g'ri." });
+      const token = createSessionToken({
+        userId: effectiveUserId,
+        telegramId: effectiveTelegramId,
+        role: effectiveRole,
+        isMasterAdmin,
+      });
+      setSessionCookie(res, ADMIN_COOKIE_NAME, token);
+
+      if (dbReady && db) {
+        await logAudit(
+          isMasterAdmin ? "Master Admin" : "Admin",
+          "admin_login",
+          "session",
+          effectiveUserId || null,
+          envPasscode ? "ADMIN_PASSCODE + ID orqali kirdi" : "Parol orqali kirdi"
+        );
       }
 
-      const token = createSessionToken({ userId: 0, role: "admin" });
-      await logAudit("Admin", "admin_login", "session", null, "Admin panelga kirdi");
-      res.json({ token, role: "admin" });
+      res.json({ token, role: effectiveRole, isMasterAdmin });
     } catch (error) {
       console.error("Admin login error:", error);
       res.status(500).json({ error: "Kirishda xatolik yuz berdi." });
@@ -181,6 +360,116 @@ export function createAdminRouter() {
 
   // Protect all following routes
   router.use(requireAdmin);
+
+  // TOTP 2FA Setup (generates QR code & optionally sends secret key to Admin's Telegram Bot)
+  router.post("/auth/totp/setup", async (req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const secret = generateSecret();
+      const label = req.auth?.telegramId ? `Admin_${req.auth.telegramId}` : "SweetMarketMaster";
+      const otpauthUrl = generateURI({
+        strategy: "totp",
+        issuer: "SweetMarket CRM",
+        label,
+        secret,
+      });
+      const qrDataUrl = await QRCode.toDataURL(otpauthUrl);
+
+      const existing = await db.select().from(adminCredentials).limit(1);
+      if (existing.length > 0) {
+        await db
+          .update(adminCredentials)
+          .set({ totpSecret: secret, isTotpEnabled: false, updatedAt: new Date() })
+          .where(eq(adminCredentials.id, existing[0].id));
+      } else {
+        await db.insert(adminCredentials).values({
+          label: "SweetMarket Master Admin",
+          passwordHash: null,
+          totpSecret: secret,
+          isTotpEnabled: false,
+          isMasterAdmin: true,
+        });
+      }
+
+      let telegramSent = false;
+      if (req.body?.sendToTelegram && isTelegramConfigured()) {
+        const targetTgId = req.auth?.telegramId || getEnvAdminTelegramIds()[0];
+        if (targetTgId) {
+          const sent = await sendTelegramMessage(
+            targetTgId,
+            `🔐 <b>SweetMarket Admin CRM — 2FA Authenticator Kaliti</b>\n\nGoogle Authenticator / Authy ilovasida hisob qo'shish uchun ushbu maxfiy kalitni kiriting:\n\n<code>${secret}</code>\n\nSo'ngra Admin Paneldagi <b>6 xonali tasdiqlash kodi</b> maydoniga ilovadagi kodni kiritib faollashtiring.`
+          );
+          telegramSent = Boolean(sent);
+        }
+      }
+
+      await logAudit("Master Admin", "totp_setup_started", "admin_credentials", 1, telegramSent ? "Telegramga kalit yuborildi" : "QR yaratildi");
+      res.json({ secret, otpauthUrl, qrDataUrl, telegramSent });
+    } catch (error) {
+      console.error("TOTP setup error:", error);
+      res.status(500).json({ error: "2FA Authenticator kalitini yaratib bo'lmadi." });
+    }
+  });
+
+  router.post("/auth/totp/verify-enable", async (req: AuthenticatedRequest, res) => {
+    try {
+      const code =
+        typeof req.body?.code === "string" ? req.body.code.replace(/\s+/g, "").trim() : "";
+      if (!/^\d{6}$/.test(code)) {
+        return res.status(400).json({ error: "6 xonali Authenticator kodini kiriting." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const existing = await db.select().from(adminCredentials).limit(1);
+      if (!existing.length || !existing[0].totpSecret) {
+        return res.status(400).json({ error: "Avval 2FA QR kodini yarating." });
+      }
+      const check = verifySync({
+        secret: existing[0].totpSecret,
+        token: code,
+        epochTolerance: 30,
+      });
+      if (!check.valid) {
+        return res.status(400).json({ error: "6 xonali kod noto'g'ri. Qayta tekshiring." });
+      }
+
+      await db
+        .update(adminCredentials)
+        .set({ isTotpEnabled: true, updatedAt: new Date() })
+        .where(eq(adminCredentials.id, existing[0].id));
+
+      await logAudit("Master Admin", "totp_enabled", "admin_credentials", existing[0].id);
+      res.json({ totpEnabled: true });
+    } catch (error) {
+      console.error("TOTP verify error:", error);
+      res.status(500).json({ error: "2FA ni faollashtirib bo'lmadi." });
+    }
+  });
+
+  router.post("/auth/totp/disable", async (req: AuthenticatedRequest, res) => {
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin 2FA ni o'chira oladi." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const existing = await db.select().from(adminCredentials).limit(1);
+      if (!existing.length) {
+        return res.json({ totpEnabled: false });
+      }
+      await db
+        .update(adminCredentials)
+        .set({ isTotpEnabled: false, totpSecret: null, updatedAt: new Date() })
+        .where(eq(adminCredentials.id, existing[0].id));
+
+      await logAudit("Master Admin", "totp_disabled", "admin_credentials", existing[0].id);
+      res.json({ totpEnabled: false });
+    } catch (error) {
+      console.error("TOTP disable error:", error);
+      res.status(500).json({ error: "2FA ni o'chirib bo'lmadi." });
+    }
+  });
 
   // Full Dashboard Analytics from real Neon PostgreSQL tables
   router.get("/dashboard", async (_req, res) => {
@@ -198,8 +487,10 @@ export function createAdminRouter() {
         allAiCakes,
         allMedia,
         allPromos,
+        allRedemptions,
         recentLogs,
         settingsRows,
+        adminCredRows,
       ] = await Promise.all([
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(products).orderBy(desc(products.salesCount)),
@@ -207,12 +498,16 @@ export function createAdminRouter() {
         db.select().from(aiCakes).orderBy(desc(aiCakes.createdAt)),
         db.select().from(mediaFiles).orderBy(desc(mediaFiles.createdAt)),
         db.select().from(promoCodes),
-        db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(20),
+        db.select().from(promoRedemptions),
+        db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(30),
         db.select().from(storeSettings).limit(1),
+        db.select().from(adminCredentials).limit(1),
       ]);
 
       const nonCancelledOrders = allOrders.filter((o) => o.status !== "cancelled");
       const totalRevenue = nonCancelledOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+      const totalPromoDiscount = nonCancelledOrders.reduce((s, o) => s + Number(o.promoDiscount || 0), 0);
+      const totalBonusUsed = nonCancelledOrders.reduce((s, o) => s + Number(o.bonusUsed || 0), 0);
       const totalOrdersCount = allOrders.length;
       const activeOrdersCount = allOrders.filter(
         (o) => o.status === "pending" || o.status === "preparing" || o.status === "delivering"
@@ -225,6 +520,7 @@ export function createAdminRouter() {
 
       const totalMediaBytes = allMedia.reduce((s, m) => s + Number(m.sizeBytes || 0), 0);
       const telegramUsersCount = allUsers.filter((u) => Boolean(u.telegramId)).length;
+      const totalOutstandingBonus = allUsers.reduce((s, u) => s + Number(u.bonusCoins || 0), 0);
 
       // Build 14-day revenue & order count series
       const today = new Date();
@@ -276,6 +572,16 @@ export function createAdminRouter() {
         ? await getTelegramWebhookInfo().catch(() => null)
         : null;
 
+      const imageProvider = (process.env.STABILITY_API_KEY || "").trim()
+        ? "Stability AI (Stable Image Core)"
+        : (process.env.HF_TOKEN || "").trim()
+        ? "Hugging Face (FLUX.1)"
+        : (process.env.FAL_KEY || "").trim()
+        ? "fal.ai (FLUX.1)"
+        : (process.env.OPENAI_API_KEY || "").trim()
+        ? "OpenAI (GPT Image)"
+        : null;
+
       res.json({
         kpis: {
           totalRevenue,
@@ -291,6 +597,10 @@ export function createAdminRouter() {
           mediaCount: allMedia.length,
           totalMediaBytes,
           activePromosCount: allPromos.filter((p) => p.isActive).length,
+          promoRedemptionsCount: allRedemptions.length,
+          totalPromoDiscount,
+          totalBonusUsed,
+          totalOutstandingBonus,
         },
         revenueSeries: Array.from(dayBuckets.entries()).map(([date, val]) => ({
           date,
@@ -303,23 +613,20 @@ export function createAdminRouter() {
         recentAiCakes: allAiCakes.slice(0, 6),
         auditLogs: recentLogs,
         settings: settingsRows[0] || null,
+        security: {
+          envAdminIdConfigured: getEnvAdminTelegramIds().length > 0,
+          envPasscodeActive: Boolean((process.env.ADMIN_PASSCODE || "").trim()),
+          totpEnabled: Boolean(adminCredRows[0]?.isTotpEnabled && adminCredRows[0]?.totpSecret),
+          httpOnlyCookieAuth: true,
+          serverPriceEnforcement: true,
+        },
         services: {
           database: true,
           blob: isBlobConfigured(),
           telegram: isTelegramConfigured(),
           botUsername: getTelegramBotUsername() || null,
-          imageAiConfigured: Boolean(
-            (process.env.HF_TOKEN || "").trim() ||
-              (process.env.FAL_KEY || "").trim() ||
-              (process.env.OPENAI_API_KEY || "").trim()
-          ),
-          imageProvider: (process.env.HF_TOKEN || "").trim()
-            ? "Hugging Face (FLUX.1)"
-            : (process.env.FAL_KEY || "").trim()
-            ? "fal.ai (FLUX.1)"
-            : (process.env.OPENAI_API_KEY || "").trim()
-            ? "OpenAI (GPT Image)"
-            : null,
+          imageAiConfigured: Boolean(imageProvider),
+          imageProvider,
           webhookInfo,
         },
       });
@@ -657,7 +964,7 @@ export function createAdminRouter() {
     }
   });
 
-  // Customers CRM
+  // Customers CRM (strict role isolation & sensitive field stripping)
   router.get("/customers", async (_req, res) => {
     try {
       await ensureDatabaseReady();
@@ -677,9 +984,10 @@ export function createAdminRouter() {
       });
 
       const enriched = allUsers.map((u) => {
+        const { totpSecret: _totp, authCode: _auth, ...safeUser } = u;
         const stats = orderStats.get(u.id) || { count: 0, totalSpent: 0 };
         return {
-          ...u,
+          ...safeUser,
           ordersCount: stats.count,
           totalSpent: stats.totalSpent,
         };
@@ -692,7 +1000,7 @@ export function createAdminRouter() {
     }
   });
 
-  router.patch("/customers/:id", async (req, res) => {
+  router.get("/customers/:id/orders", async (req, res) => {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) {
@@ -700,6 +1008,36 @@ export function createAdminRouter() {
       }
       await ensureDatabaseReady();
       const db = getDb();
+      const customerOrders = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.userId, id))
+        .orderBy(desc(orders.createdAt))
+        .limit(30);
+      res.json({ orders: customerOrders });
+    } catch (error) {
+      console.error("Customer orders fetch error:", error);
+      res.status(500).json({ error: "Mijoz buyurtmalarini yuklab bo'lmadi." });
+    }
+  });
+
+  router.patch("/customers/:id", async (req: AuthenticatedRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz mijoz ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const targetRows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      if (!targetRows.length) {
+        return res.status(404).json({ error: "Mijoz topilmadi." });
+      }
+      const target = targetRows[0];
+      const callerIsMaster = Boolean(
+        req.auth?.isMasterAdmin || isEnvAdminTelegramId(req.auth?.telegramId)
+      );
 
       const patch: Record<string, unknown> = { updatedAt: new Date() };
       if (req.body?.bonusCoins != null && Number.isFinite(Number(req.body.bonusCoins))) {
@@ -709,9 +1047,26 @@ export function createAdminRouter() {
         typeof req.body?.role === "string" &&
         ["customer", "admin", "manager", "courier"].includes(req.body.role)
       ) {
-        patch.role = req.body.role;
+        const nextRole = req.body.role;
+        // Strict Role Hierarchy:
+        // 1) Admins can NEVER be demoted to normal users/lower roles
+        if ((target.role === "admin" || target.isMasterAdmin) && nextRole !== "admin") {
+          return res.status(403).json({
+            error: "Administrator maqomini oddiy foydalanuvchiga tushirish taqiqlangan.",
+          });
+        }
+        // 2) Only Master Admin can promote someone to admin
+        if (nextRole === "admin" && target.role !== "admin" && !callerIsMaster) {
+          return res.status(403).json({
+            error: "Faqat Master Admin boshqa foydalanuvchini Admin qila oladi.",
+          });
+        }
+        patch.role = nextRole;
       }
       if (typeof req.body?.isBlocked === "boolean") {
+        if ((target.isMasterAdmin || isEnvAdminTelegramId(target.telegramId)) && req.body.isBlocked) {
+          return res.status(403).json({ error: "Master Admin hisobini bloklab bo'lmaydi." });
+        }
         patch.isBlocked = req.body.isBlocked;
       }
       if (typeof req.body?.notes === "string") {
@@ -719,14 +1074,46 @@ export function createAdminRouter() {
       }
 
       const updated = await db.update(users).set(patch).where(eq(users.id, id)).returning();
-      if (!updated.length) {
-        return res.status(404).json({ error: "Mijoz topilmadi." });
-      }
+      const { totpSecret: _totp, authCode: _auth, ...safeUpdated } = updated[0];
       await logAudit("Admin", "customer_updated", "users", id, updated[0].firstName);
-      res.json({ customer: updated[0] });
+      res.json({ customer: safeUpdated });
     } catch (error) {
       console.error("Admin customer update error:", error);
       res.status(500).json({ error: "Mijozni yangilab bo'lmadi." });
+    }
+  });
+
+  // Master-Admin-only explicit promotion to Admin
+  router.post("/customers/:id/promote", async (req: AuthenticatedRequest, res) => {
+    try {
+      const callerIsMaster = Boolean(
+        req.auth?.isMasterAdmin || isEnvAdminTelegramId(req.auth?.telegramId)
+      );
+      if (!callerIsMaster) {
+        return res.status(403).json({
+          error: "Faqat Master Admin foydalanuvchini Admin lavozimiga tayinlay oladi.",
+        });
+      }
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz mijoz ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const updated = await db
+        .update(users)
+        .set({ role: "admin", isBlocked: false, updatedAt: new Date() })
+        .where(eq(users.id, id))
+        .returning();
+      if (!updated.length) {
+        return res.status(404).json({ error: "Foydalanuvchi topilmadi." });
+      }
+      const { totpSecret: _totp, authCode: _auth, ...safeUpdated } = updated[0];
+      await logAudit("Master Admin", "customer_promoted_admin", "users", id, safeUpdated.firstName);
+      res.json({ customer: safeUpdated });
+    } catch (error) {
+      console.error("Promote admin error:", error);
+      res.status(500).json({ error: "Foydalanuvchini admin qilib bo'lmadi." });
     }
   });
 

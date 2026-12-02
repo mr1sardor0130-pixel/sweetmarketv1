@@ -141,6 +141,7 @@ interface ActiveCheckoutPromo {
 interface CartEntry {
   id: string;
   productId?: number | null;
+  aiCakeId?: number | null;
   name: string;
   image: string;
   unitPrice: number;
@@ -253,6 +254,8 @@ export default function App() {
   const guestSessionPromiseRef = useRef<Promise<string | null> | null>(null);
 
   const [isTelegramVerified, setIsTelegramVerified] = useState<boolean>(false);
+  const [canAccessAdmin, setCanAccessAdmin] = useState<boolean>(false);
+  const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(false);
   const [telegramUsername, setTelegramUsername] = useState<string | null>(null);
   const [botUsername, setBotUsername] = useState<string | null>(null);
   const [telegramAuthSession, setTelegramAuthSession] = useState<TelegramAuthSessionUI | null>(null);
@@ -407,10 +410,12 @@ export default function App() {
       if (activeToken) {
         headers.Authorization = `Bearer ${activeToken}`;
       }
-      const res = await fetch("/api/bootstrap", { headers });
+      const res = await fetch("/api/bootstrap", { headers, credentials: "include" });
       if (!res.ok) return;
       const data = await res.json();
       setDbConnected(Boolean(data.dbConnected));
+      setCanAccessAdmin(Boolean(data.canAccessAdmin));
+      setIsMasterAdmin(Boolean(data.isMasterAdmin));
       if (data.botUsername) setBotUsername(data.botUsername);
 
       if (data.storeSettings) {
@@ -565,6 +570,8 @@ export default function App() {
           if (authRes.ok) {
             const authData = await authRes.json();
             applyAuthenticatedUser(authData.user, authData.token);
+            setCanAccessAdmin(Boolean(authData.canAccessAdmin));
+            setIsMasterAdmin(Boolean(authData.isMasterAdmin));
             await fetchBootstrap(authData.token);
             return;
           }
@@ -591,6 +598,8 @@ export default function App() {
         const data = await res.json();
         if (data.status === "verified" && data.token && data.user) {
           applyAuthenticatedUser(data.user, data.token);
+          setCanAccessAdmin(Boolean(data.canAccessAdmin));
+          setIsMasterAdmin(Boolean(data.isMasterAdmin));
           setShowTelegramAuthModal(false);
           setTelegramAuthSession(null);
           showToastMsg("Telegram orqali muvaffaqiyatli kirdingiz!");
@@ -752,7 +761,8 @@ export default function App() {
     productName: string,
     unitPrice = 145000,
     image = DEFAULT_FOOD_IMAGE,
-    productId?: string
+    productId?: string,
+    extra?: { aiCakeId?: number; reorderOrderId?: number }
   ) => {
     setCartItemsList((prev) => {
       const idx = prev.findIndex((i) => i.name === productName);
@@ -766,6 +776,7 @@ export default function App() {
         {
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           productId: productId && /^\d+$/.test(productId) ? Number(productId) : null,
+          aiCakeId: extra?.aiCakeId ?? null,
           name: productName,
           image,
           unitPrice,
@@ -786,9 +797,10 @@ export default function App() {
         },
         body: JSON.stringify({
           productId: productId && /^\d+$/.test(productId) ? Number(productId) : null,
+          aiCakeId: extra?.aiCakeId ?? null,
+          reorderOrderId: extra?.reorderOrderId ?? null,
           customTitle: productName,
           imageUrl: image,
-          unitPrice,
         }),
       });
       if (res.ok) {
@@ -797,7 +809,12 @@ export default function App() {
           setCartItemsList((prev) =>
             prev.map((entry) =>
               entry.name === productName
-                ? { ...entry, id: String(data.item.id), quantity: Number(data.item.quantity) }
+                ? {
+                    ...entry,
+                    id: String(data.item.id),
+                    unitPrice: Number(data.item.unitPrice || entry.unitPrice),
+                    quantity: Number(data.item.quantity),
+                  }
                 : entry
             )
           );
@@ -850,17 +867,18 @@ export default function App() {
   };
 
   const handleReorder = async (ord: OrderEntry) => {
+    const numericOrderId = /^\d+$/.test(ord.id) ? Number(ord.id) : undefined;
     if (!ord.items || !ord.items.length) {
-      await addToCart(ord.summary, ord.totalAmount, ord.image);
+      await addToCart(ord.summary, ord.totalAmount, ord.image, undefined, {
+        reorderOrderId: numericOrderId,
+      });
       setActiveTab("cart");
       return;
     }
     for (const ordItem of ord.items) {
-      await addToCart(
-        ordItem.name,
-        ordItem.unitPrice,
-        ordItem.image || ord.image
-      );
+      await addToCart(ordItem.name, ordItem.unitPrice, ordItem.image || ord.image, undefined, {
+        reorderOrderId: numericOrderId,
+      });
     }
     showToastMsg(`${ord.orderNumber} mahsulotlari savatchaga qo'shildi!`);
     setActiveTab("cart");
@@ -1049,6 +1067,7 @@ export default function App() {
 
       const snapshotItems = cartItemsList.map((i) => ({
         productId: i.productId ?? null,
+        aiCakeId: i.aiCakeId ?? null,
         name: i.name,
         quantity: i.quantity,
         unitPrice: i.unitPrice,
@@ -1125,7 +1144,7 @@ export default function App() {
   });
 
   if (isAdminMode) {
-    return <AdminPanel onExitAdmin={exitAdminPanel} />;
+    return <AdminPanel onExitAdmin={exitAdminPanel} initialStorefrontToken={authToken} />;
   }
 
   return (
@@ -1442,8 +1461,21 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Top Icons: Buyurtmalarim & Sevimlilar */}
+              {/* Top Icons: Admin CRM (admin-only), Buyurtmalarim & Sevimlilar */}
               <div className="flex items-center space-x-1.5 shrink-0 pt-0.5">
+                {canAccessAdmin && (
+                  <button
+                    type="button"
+                    onClick={openAdminPanel}
+                    aria-label="Admin Panel CRM"
+                    className="px-2.5 sm:px-3 h-9 rounded-2xl active:scale-95 transition flex items-center space-x-1.5 bg-amber-300 text-[#4D2409] border border-amber-100 shadow-sm hover:bg-amber-200 cursor-pointer shrink-0"
+                  >
+                    <Shield className="w-3.5 h-3.5 shrink-0" />
+                    <span className="text-[11px] font-black whitespace-nowrap">
+                      {isMasterAdmin ? "Master CRM" : "Admin CRM"}
+                    </span>
+                  </button>
+                )}
                 <button
                   onClick={() => setActiveTab(activeTab === "orders" ? "home" : "orders")}
                   aria-label="Buyurtmalarim"
@@ -2102,7 +2134,9 @@ export default function App() {
                       addToCart(
                         `AI Tort: ${generatedCakeResult.flavor} (${generatedCakeResult.size})`,
                         generatedCakeResult.price,
-                        generatedCakeResult.imageUrl || DEFAULT_FOOD_IMAGE
+                        generatedCakeResult.imageUrl || DEFAULT_FOOD_IMAGE,
+                        undefined,
+                        { aiCakeId: generatedCakeResult.id }
                       )
                     }
                     className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-2xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2"
@@ -2142,7 +2176,9 @@ export default function App() {
                             addToCart(
                               `AI Tort: ${cake.flavor} (${cake.size})`,
                               Number(cake.price || 210000),
-                              cake.imageUrl || DEFAULT_FOOD_IMAGE
+                              cake.imageUrl || DEFAULT_FOOD_IMAGE,
+                              undefined,
+                              { aiCakeId: cake.id }
                             )
                           }
                           className="w-full py-1.5 bg-[#FAF4EE] hover:bg-amber-100 text-[#5B2E10] text-[10.5px] font-extrabold rounded-xl transition cursor-pointer"
@@ -3086,6 +3122,38 @@ export default function App() {
               )}
 
 
+              {/* Admin-Only Web Brauzer CRM Launch Card (Hidden from normal customers & guests) */}
+              {canAccessAdmin && (
+                <button
+                  type="button"
+                  onClick={openAdminPanel}
+                  className="w-full p-4 rounded-[24px] bg-gradient-to-r from-[#291204] via-[#5B2E10] to-[#7B4018] text-white shadow-lg border border-amber-300/40 flex items-center justify-between gap-3 cursor-pointer hover:brightness-105 active:scale-[0.99] transition"
+                >
+                  <div className="flex items-center gap-3 text-left min-w-0">
+                    <div className="w-10 h-10 rounded-2xl bg-amber-300 text-[#3D1C07] flex items-center justify-center shrink-0 shadow-xs">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h4 className="text-xs font-black truncate">Web Brauzer Admin Panel CRM</h4>
+                        {isMasterAdmin && (
+                          <span className="px-2 py-0.5 text-[9px] font-black uppercase bg-amber-300 text-[#3D1C07] rounded-full shrink-0">
+                            Master
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-amber-100/90 truncate">
+                        Passcode orqali kengaytirilgan CRM boshqaruv tizimini ochish
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black bg-white text-[#5B2E10] px-3 py-1.5 rounded-xl shrink-0 inline-flex items-center gap-1 shadow-xs">
+                    <span>Ochish</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </span>
+                </button>
+              )}
+
               {botUsername && (
                 <a
                   href={`https://t.me/${botUsername}`}
@@ -3408,9 +3476,12 @@ export default function App() {
               {/* Logout button */}
               <button
                 onClick={() => {
+                  fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
                   authTokenRef.current = null;
                   setAuthToken(null);
                   setIsTelegramVerified(false);
+                  setCanAccessAdmin(false);
+                  setIsMasterAdmin(false);
                   setTelegramUsername(null);
                   setUserName("Mehmon");
                   setUserPhone("Kiritilmagan");
