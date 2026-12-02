@@ -1121,125 +1121,29 @@ export function createApiApp() {
       let modelUsed: string = requestedModel;
       let providerUsed = "";
 
-      const useOpenAi =
-        (requestedModel === "gpt-image-2.5-flare" && Boolean(openAiKey)) ||
-        (!hfToken && !falKey && Boolean(openAiKey));
+      const stabilityKey = (process.env.STABILITY_API_KEY || "").trim() || "sk-PoiNZ5JzWL0VNoIitf4ZByppG7dxaP1WJKUnKXhhJVGUErYF";
+      modelUsed = "stability-ai/stable-image-core";
+      providerUsed = "Stability AI";
 
-      if (useOpenAi) {
-        modelUsed = "gpt-image-2.5-flare";
-        providerUsed = "OpenAI";
-        const oaRes = await fetch("https://api.openai.com/v1/images/generations", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${openAiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model: "gpt-image-2.5-flare",
-            prompt: promptText,
-            n: 1,
-            size: "1024x1024",
-            response_format: "b64_json",
-          }),
-        });
-        const oaJson: any = await oaRes.json().catch(() => ({}));
-        if (!oaRes.ok) {
-          throw new Error(
-            oaJson?.error?.message || `OpenAI image error (HTTP ${oaRes.status})`
-          );
-        }
-        const b64 = oaJson?.data?.[0]?.b64_json;
-        if (!b64) {
-          throw new Error("OpenAI rasm ma'lumotini qaytarmadi.");
-        }
-        generatedBase64 = b64;
-        generatedMime = "image/png";
-      } else if (hfToken) {
-        const hfModelId =
-          requestedModel === "black-forest-labs/FLUX.1-dev"
-            ? "black-forest-labs/FLUX.1-dev"
-            : "black-forest-labs/FLUX.1-schnell";
-        modelUsed = hfModelId;
-        providerUsed = "Hugging Face FLUX";
+      const formData = new FormData();
+      formData.append("prompt", promptText);
+      formData.append("output_format", "jpeg");
+      formData.append("aspect_ratio", "1:1");
 
-        const hfRes = await fetch(
-          `https://router.huggingface.co/hf-inference/models/${hfModelId}`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${hfToken}`,
-              "Content-Type": "application/json",
-              Accept: "image/png",
-            },
-            body: JSON.stringify({
-              inputs: promptText,
-              parameters: {
-                num_inference_steps:
-                  hfModelId === "black-forest-labs/FLUX.1-dev" ? 24 : 4,
-              },
-            }),
-          }
-        );
-
-        if (!hfRes.ok) {
-          const errText = await hfRes.text().catch(() => "");
-          throw new Error(
-            `Hugging Face FLUX xatosi (HTTP ${hfRes.status}): ${errText.slice(0, 180)}`
-          );
-        }
-
-        const contentType = hfRes.headers.get("content-type") || "image/png";
-        generatedMime = contentType.startsWith("image/") ? contentType : "image/png";
-        const buf = Buffer.from(await hfRes.arrayBuffer());
-        generatedBase64 = buf.toString("base64");
-      } else if (falKey) {
-        const isDev = requestedModel === "black-forest-labs/FLUX.1-dev";
-        modelUsed = isDev ? "black-forest-labs/FLUX.1-dev" : "black-forest-labs/FLUX.1-schnell";
-        providerUsed = "fal.ai FLUX";
-
-        const falEndpoint = isDev
-          ? "https://fal.run/fal-ai/flux/dev"
-          : "https://fal.run/fal-ai/flux/schnell";
-
-        const falRes = await fetch(falEndpoint, {
-          method: "POST",
-          headers: {
-            Authorization: `Key ${falKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            prompt: promptText,
-            image_size: "square_hd",
-            num_images: 1,
-            sync_mode: true,
-          }),
-        });
-        const falJson: any = await falRes.json().catch(() => ({}));
-        if (!falRes.ok) {
-          throw new Error(
-            falJson?.detail || falJson?.message || `fal.ai xatosi (HTTP ${falRes.status})`
-          );
-        }
-        const imgEntry = falJson?.images?.[0]?.url;
-        if (typeof imgEntry === "string" && imgEntry.startsWith("data:image/")) {
-          const [meta, b64] = imgEntry.split(",");
-          const mimeMatch = meta.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64$/);
-          generatedMime = mimeMatch?.[1] || "image/jpeg";
-          generatedBase64 = b64 || null;
-        } else if (typeof imgEntry === "string") {
-          const parsedUrl = new URL(imgEntry);
-          if (
-            parsedUrl.protocol === "https:" &&
-            (parsedUrl.hostname === "fal.media" ||
-              parsedUrl.hostname.endsWith(".fal.media"))
-          ) {
-            const imgResp = await fetch(parsedUrl.toString());
-            if (!imgResp.ok) throw new Error("fal.ai rasm faylini yuklab bo'lmadi.");
-            generatedMime = imgResp.headers.get("content-type") || "image/jpeg";
-            generatedBase64 = Buffer.from(await imgResp.arrayBuffer()).toString("base64");
-          }
-        }
+      const stabRes = await fetch("https://api.stability.ai/v2beta/stable-image/generate/core", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${stabilityKey}`,
+          Accept: "application/json",
+        },
+        body: formData,
+      });
+      const stabJson: any = await stabRes.json().catch(() => ({}));
+      if (!stabRes.ok || !stabJson?.image) {
+        throw new Error(stabJson?.message || stabJson?.errors?.[0] || `Stability AI error (HTTP ${stabRes.status})`);
       }
+      generatedBase64 = stabJson.image;
+      generatedMime = "image/jpeg";
 
       if (!generatedBase64) {
         return res.status(502).json({
