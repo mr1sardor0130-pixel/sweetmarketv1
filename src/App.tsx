@@ -1130,8 +1130,8 @@ export default function App() {
 
   return (
     <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
-      {/* Adaptive Mobile Shell & Desktop iPhone 15 Pro Enclosure */}
-      <main className="w-full h-full max-w-full sm:max-w-[420px] sm:h-[min(915px,calc(var(--app-vh)-2rem))] bg-[#FAF8F5] rounded-none sm:rounded-[52px] shadow-[0_25px_60px_-15px_rgba(40,20,10,0.35)] relative overflow-hidden flex flex-col border-0 sm:border-[7px] sm:border-[#1D1B1A]">
+      {/* Adaptive Mobile Shell & Widescreen Desktop Storefront */}
+      <main className="w-full h-full max-w-[420px] md:max-w-[1380px] h-[min(915px,calc(var(--app-vh)-2rem))] md:h-[min(920px,calc(var(--app-vh)-2rem))] bg-[#FAF8F5] rounded-[52px] md:rounded-[36px] shadow-[0_30px_70px_-15px_rgba(40,20,10,0.4)] relative overflow-hidden flex flex-col border-[7px] border-[#1D1B1A] md:border md:border-amber-200/80">
         
         {/* Toast Notification */}
         {toast && (
@@ -1620,8 +1620,7 @@ export default function App() {
                       }`}
                     >
                       <div
-                        style={{ animationDelay: `${idx * 350}ms` }}
-                        className={`animate-droplet-live relative w-full aspect-square max-w-[72px] overflow-hidden shadow-md group-hover:shadow-lg transition-all transform group-active:scale-90 border-2 ${
+                        className={`relative w-full aspect-square max-w-[72px] overflow-hidden shadow-md rounded-[28px] group-hover:shadow-lg transition-all transform group-active:scale-90 border-2 ${
                           selectedCategory === cat.name ? "border-[#6F3A17] ring-2 ring-[#6F3A17]/30" : "border-white/90"
                         }`}
                       >

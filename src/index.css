@@ -56,13 +56,13 @@
 }
 
 .animate-droplet-live {
-  animation: droplet-live-wobble 3.1s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
-  will-change: transform, border-radius;
+  animation: none !important;
+  will-change: auto !important;
 }
 
 .animate-droplet-sheen {
-  animation: droplet-sheen 4s ease-in-out infinite;
-  will-change: transform, opacity;
+  animation: none !important;
+  will-change: auto !important;
 }
 
 @keyframes fadeIn {
