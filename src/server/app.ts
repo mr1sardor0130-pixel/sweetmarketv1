@@ -1134,9 +1134,14 @@ export function createApiApp() {
         method: "POST",
         headers: {
           Authorization: `Bearer ${stabilityKey}`,
+          "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: formData,
+        body: JSON.stringify({
+          prompt: promptText,
+          output_format: "jpeg",
+          aspect_ratio: "1:1",
+        }),
       });
       const stabJson: any = await stabRes.json().catch(() => ({}));
       if (!stabRes.ok || !stabJson?.image) {
