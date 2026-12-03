@@ -11,6 +11,10 @@ export interface Product {
   description?: string;
   tags?: string[];
   stock?: number;
+  restaurantId?: number | null;
+  sellerVerified?: boolean;
+  sellerLogoUrl?: string | null;
+  sellerSlug?: string | null;
   isSpecialOffer?: boolean;
 }
 
@@ -54,6 +58,11 @@ export interface PartnerRestaurant {
   description?: string | null;
   address: string;
   phone?: string | null;
+  logoUrl?: string | null;
+  isVerified?: boolean;
+  workingHours?: string;
+  isAcceptingOrders?: boolean;
+  minOrderAmount?: number;
   specialties: string[];
   rating: string;
   isActive: boolean;

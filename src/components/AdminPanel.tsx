@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  BadgeCheck,
   BarChart3,
   Bot,
   Check,
   CheckCircle2,
   ChefHat,
+  Clock,
   Copy,
   Crown,
   Database,
@@ -17,6 +19,7 @@ import {
   ImagePlus,
   KeyRound,
   LayoutDashboard,
+  Link2,
   Lock,
   LogOut,
   Megaphone,
@@ -166,14 +169,26 @@ export default function AdminPanel({
   const [quoteRestaurantInput, setQuoteRestaurantInput] = useState<string>("");
 
   const [editingRestaurantId, setEditingRestaurantId] = useState<number | null>(null);
+  const [restaurantFilter, setRestaurantFilter] = useState<"all" | "pending_brand" | "verified">("all");
+  const [brandRejectNotes, setBrandRejectNotes] = useState<Record<number, string>>({});
+  const [lastCreatedCredentials, setLastCreatedCredentials] = useState<{
+    name: string;
+    url: string;
+    login: string;
+    password?: string;
+  } | null>(null);
   const [restForm, setRestForm] = useState({
     name: "",
+    slug: "",
     description: "",
     address: "",
     phone: "",
     specialtiesText: "",
     ownerTelegramId: "",
     ownerUserId: "",
+    loginUsername: "",
+    loginPassword: "",
+    isVerified: false,
     prepCapacity: "12",
     rating: "4.9",
     isActive: true,
@@ -190,6 +205,7 @@ export default function AdminPanel({
 
   const [productSearch, setProductSearch] = useState("");
   const [productCategoryFilter, setProductCategoryFilter] = useState("Barchasi");
+  const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<number | null>(null);
   const [showProductModal, setShowProductModal] = useState(false);
   const [editingProduct, setEditingProduct] = useState<any | null>(null);
   const [prodForm, setProdForm] = useState({
@@ -631,7 +647,9 @@ export default function AdminPanel({
   const deleteProduct = async (id: number) => {
     try {
       await apiFetch(`/api/admin/products/${id}`, { method: "DELETE" });
-      showToast("Mahsulot o'chirildi");
+      setConfirmDeleteProductId(null);
+      setShowProductModal(false);
+      showToast("Mahsulot butunlay o'chirildi");
       loadAllAdminData("products");
     } catch (err: any) {
       showToast(err.message);
@@ -971,7 +989,14 @@ export default function AdminPanel({
               { id: "orders", label: "Buyurtmalar", icon: ShoppingBag, badge: 0 },
               { id: "products", label: "Mahsulotlar", icon: Package, badge: 0 },
               { id: "customers", label: "Mijozlar CRM", icon: Users, badge: 0 },
-              { id: "restaurants", label: "Hamkor Restoranlar", icon: Store, badge: 0 },
+              {
+                id: "restaurants",
+                label: "Hamkor Restoranlar",
+                icon: Store,
+                badge:
+                  restaurants.filter((r) => r.brandStatus === "pending").length ||
+                  Number(dashboard?.kpis?.pendingBrandCount || 0),
+              },
               { id: "ai_cakes", label: "AI Tort Arizalari", icon: Sparkles, badge: 0 },
               {
                 id: "chats",
@@ -1668,22 +1693,44 @@ export default function AdminPanel({
                             </button>
                           </td>
                           <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => openEditProductModal(p)}
-                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
-                              aria-label="Tahrirlash"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => deleteProduct(p.id)}
-                              className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                              aria-label="O'chirish"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {confirmDeleteProductId === p.id ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => deleteProduct(p.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Tasdiqlash
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteProductId(null)}
+                                  className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Yo'q
+                                </button>
+                              </span>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditProductModal(p)}
+                                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                                  aria-label="Tahrirlash"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteProductId(p.id)}
+                                  className="px-2 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer inline-flex items-center gap-1 text-[11px] font-semibold"
+                                  aria-label="O'chirish"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>O'chirish</span>
+                                </button>
+                              </>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -1855,19 +1902,79 @@ export default function AdminPanel({
             </div>
           )}
 
-          {/* 4B. PARTNER RESTAURANTS SECTION */}
+          {/* 4B. PARTNER RESTAURANTS + CREDENTIALS + BRAND & LOGO VERIFICATION SECTION */}
           {section === "restaurants" && (
             <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <h2 className="text-sm font-bold text-slate-900">
-                  {editingRestaurantId ? "Restoranni Tahrirlash" : "Yangi Hamkor Restoran Qo'shish"}
-                </h2>
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 self-start">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {editingRestaurantId
+                      ? "Restoran va Kirish Ma'lumotlarini Tahrirlash"
+                      : "Yangi Hamkor Restoran va Login Yaratish"}
+                  </h2>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Har bir restoranga alohida havola (/restorant_nomi), login va parol beriladi.
+                  </p>
+                </div>
+
+                {lastCreatedCredentials && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg space-y-1.5 text-[11px]">
+                    <div className="font-bold text-emerald-800 flex items-center justify-between">
+                      <span>Kirish ma&apos;lumotlari tayyor!</span>
+                      <button
+                        type="button"
+                        onClick={() => setLastCreatedCredentials(null)}
+                        className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="text-slate-700 break-all">
+                      Havola: <span className="font-mono font-semibold">{lastCreatedCredentials.url}</span>
+                    </div>
+                    <div className="text-slate-700">
+                      Login: <span className="font-mono font-semibold">{lastCreatedCredentials.login}</span>
+                      {lastCreatedCredentials.password && (
+                        <>
+                          {" "}
+                          · Parol:{" "}
+                          <span className="font-mono font-semibold">{lastCreatedCredentials.password}</span>
+                        </>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text =
+                          `SweetMarket Hamkor Kabineti (${lastCreatedCredentials.name})\n` +
+                          `Havola: ${lastCreatedCredentials.url}\n` +
+                          `Login: ${lastCreatedCredentials.login}\n` +
+                          (lastCreatedCredentials.password ? `Parol: ${lastCreatedCredentials.password}` : "");
+                        navigator.clipboard.writeText(text);
+                        showToast("Havola, login va parol nusxalandi!");
+                      }}
+                      className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-md inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Hamkor uchun nusxalash</span>
+                    </button>
+                  </div>
+                )}
+
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
                     try {
-                      const payload = {
+                      const cleanSlug = (restForm.slug || restForm.name)
+                        .toLowerCase()
+                        .replace(/['’`]/g, "")
+                        .replace(/[^a-z0-9_-]+/g, "_")
+                        .replace(/^[_-]+|[_-]+$/g, "")
+                        .slice(0, 50);
+
+                      const payload: Record<string, unknown> = {
                         name: restForm.name,
+                        slug: cleanSlug || undefined,
                         description: restForm.description,
                         address: restForm.address,
                         phone: restForm.phone,
@@ -1877,32 +1984,53 @@ export default function AdminPanel({
                           .filter(Boolean),
                         ownerTelegramId: restForm.ownerTelegramId.trim() || null,
                         ownerUserId: restForm.ownerUserId ? Number(restForm.ownerUserId) : null,
+                        loginUsername: restForm.loginUsername.trim() || undefined,
+                        loginPassword: restForm.loginPassword.trim() || undefined,
+                        isVerified: restForm.isVerified,
                         prepCapacity: Number(restForm.prepCapacity || 10),
                         rating: restForm.rating || "4.9",
                         isActive: restForm.isActive,
                       };
+
+                      let savedRest: any = null;
                       if (editingRestaurantId) {
-                        await apiFetch(`/api/admin/restaurants/${editingRestaurantId}`, {
+                        const res = await apiFetch(`/api/admin/restaurants/${editingRestaurantId}`, {
                           method: "PATCH",
                           body: JSON.stringify(payload),
                         });
-                        showToast("Restoran ma'lumotlari yangilandi!");
+                        savedRest = res.restaurant;
+                        showToast("Restoran va login ma'lumotlari yangilandi!");
                       } else {
-                        await apiFetch("/api/admin/restaurants", {
+                        const res = await apiFetch("/api/admin/restaurants", {
                           method: "POST",
                           body: JSON.stringify(payload),
                         });
-                        showToast("Yangi hamkor restoran qo'shildi!");
+                        savedRest = res.restaurant;
+                        showToast("Yangi hamkor restoran va kabinet yaratildi!");
                       }
+
+                      if (savedRest && (restForm.loginUsername.trim() || savedRest.loginUsername)) {
+                        setLastCreatedCredentials({
+                          name: savedRest.name,
+                          url: `${window.location.origin}/${savedRest.slug}`,
+                          login: savedRest.loginUsername || restForm.loginUsername.trim(),
+                          password: restForm.loginPassword.trim() || undefined,
+                        });
+                      }
+
                       setEditingRestaurantId(null);
                       setRestForm({
                         name: "",
+                        slug: "",
                         description: "",
                         address: "",
                         phone: "",
                         specialtiesText: "",
                         ownerTelegramId: "",
                         ownerUserId: "",
+                        loginUsername: "",
+                        loginPassword: "",
+                        isVerified: false,
                         prepCapacity: "12",
                         rating: "4.9",
                         isActive: true,
@@ -1915,17 +2043,118 @@ export default function AdminPanel({
                   className="space-y-3 text-xs"
                 >
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Restoran / Qandolatxona nomi</label>
+                    <label className="block font-semibold text-slate-600 mb-1">Restoran / Brend nomi</label>
                     <input
                       required
                       value={restForm.name}
-                      onChange={(e) => setRestForm((p) => ({ ...p, name: e.target.value }))}
-                      placeholder="Masalan: Zira Pastry House"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setRestForm((p) => ({
+                          ...p,
+                          name: val,
+                          slug:
+                            !editingRestaurantId && !p.slug
+                              ? val
+                                  .toLowerCase()
+                                  .replace(/['’`]/g, "")
+                                  .replace(/[^a-z0-9]+/g, "_")
+                                  .replace(/^_+|_+$/g, "")
+                                  .slice(0, 40)
+                              : p.slug,
+                        }));
+                      }}
+                      placeholder="Masalan: Asalli Tortlar"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                     />
                   </div>
+
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Ixtisosligi (AI tanlash uchun vergul bilan)</label>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Kabinet Havolasi (URL slug)
+                    </label>
+                    <div className="flex items-center bg-slate-50 border border-slate-200 rounded-lg overflow-hidden">
+                      <span className="px-2.5 py-2 text-[11px] text-slate-400 bg-slate-100 border-r border-slate-200 font-mono shrink-0">
+                        /
+                      </span>
+                      <input
+                        value={restForm.slug}
+                        onChange={(e) =>
+                          setRestForm((p) => ({
+                            ...p,
+                            slug: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""),
+                          }))
+                        }
+                        placeholder="restorant_nomi"
+                        className="flex-1 px-2.5 py-2 bg-transparent font-mono text-slate-900 focus:outline-none"
+                      />
+                    </div>
+                    <p className="text-[10.5px] text-slate-400 mt-1 font-mono truncate">
+                      {typeof window !== "undefined" ? window.location.origin : "https://sweetmarket.uz"}/
+                      {restForm.slug || "restorant_nomi"}
+                    </p>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-[#5B2E10]" />
+                        <span>Hamkor Login va Paroli</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const baseLogin = (restForm.slug || restForm.name || "partner")
+                            .toLowerCase()
+                            .replace(/[^a-z0-9_]/g, "")
+                            .slice(0, 14);
+                          const randPass = `SM${Math.floor(100000 + Math.random() * 900000)}`;
+                          setRestForm((p) => ({
+                            ...p,
+                            loginUsername: p.loginUsername || `${baseLogin}_admin`,
+                            loginPassword: randPass,
+                          }));
+                        }}
+                        className="text-[11px] font-semibold text-[#5B2E10] hover:underline cursor-pointer"
+                      >
+                        Tasodifiy yaratish
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          Login
+                        </label>
+                        <input
+                          value={restForm.loginUsername}
+                          onChange={(e) =>
+                            setRestForm((p) => ({
+                              ...p,
+                              loginUsername: e.target.value.toLowerCase().replace(/[^a-z0-9_.-]/g, ""),
+                            }))
+                          }
+                          placeholder="zira_admin"
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-md font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          {editingRestaurantId ? "Yangi parol (ixtiyoriy)" : "Parol"}
+                        </label>
+                        <input
+                          type="text"
+                          value={restForm.loginPassword}
+                          onChange={(e) => setRestForm((p) => ({ ...p, loginPassword: e.target.value }))}
+                          placeholder={editingRestaurantId ? "O'zgartirish uchun..." : "Kamida 4 belgi"}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-md font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Ixtisosligi (AI tanlash uchun vergul bilan)
+                    </label>
                     <input
                       required
                       value={restForm.specialtiesText}
@@ -1974,18 +2203,6 @@ export default function AdminPanel({
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Egasi User ID (ixtiyoriy)</label>
-                      <input
-                        type="number"
-                        value={restForm.ownerUserId}
-                        onChange={(e) => setRestForm((p) => ({ ...p, ownerUserId: e.target.value }))}
-                        placeholder="DB user.id"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
                       <label className="block font-semibold text-slate-600 mb-1">Kunlik quvvat</label>
                       <input
                         type="number"
@@ -1994,7 +2211,9 @@ export default function AdminPanel({
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                       />
                     </div>
-                    <label className="flex items-center gap-2 pt-5 cursor-pointer font-semibold text-slate-700">
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 pt-1">
+                    <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
                       <input
                         type="checkbox"
                         checked={restForm.isActive}
@@ -2002,13 +2221,21 @@ export default function AdminPanel({
                       />
                       <span>Faol hamkor</span>
                     </label>
+                    <label className="flex items-center gap-2 cursor-pointer font-semibold text-sky-700">
+                      <input
+                        type="checkbox"
+                        checked={restForm.isVerified}
+                        onChange={(e) => setRestForm((p) => ({ ...p, isVerified: e.target.checked }))}
+                      />
+                      <span>Tasdiqlangan belgi (✓)</span>
+                    </label>
                   </div>
                   <div className="flex gap-2 pt-1">
                     <button
                       type="submit"
                       className="flex-1 py-2.5 bg-[#5B2E10] text-white font-semibold rounded-lg cursor-pointer"
                     >
-                      {editingRestaurantId ? "Yangilash" : "+ Restoran Qo'shish"}
+                      {editingRestaurantId ? "Yangilash" : "+ Restoran va Login Yaratish"}
                     </button>
                     {editingRestaurantId && (
                       <button
@@ -2017,12 +2244,16 @@ export default function AdminPanel({
                           setEditingRestaurantId(null);
                           setRestForm({
                             name: "",
+                            slug: "",
                             description: "",
                             address: "",
                             phone: "",
                             specialtiesText: "",
                             ownerTelegramId: "",
                             ownerUserId: "",
+                            loginUsername: "",
+                            loginPassword: "",
+                            isVerified: false,
                             prepCapacity: "12",
                             rating: "4.9",
                             isActive: true,
@@ -2037,86 +2268,355 @@ export default function AdminPanel({
                 </form>
               </div>
 
-              <div className="xl:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4 content-start">
-                {restaurants.map((rest) => (
-                  <div
-                    key={rest.id}
-                    className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5 text-xs flex flex-col justify-between"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <h3 className="text-sm font-bold text-slate-900">{rest.name}</h3>
-                          <p className="text-[11px] text-slate-500">{rest.address}</p>
-                        </div>
-                        <span
-                          className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
-                            rest.isActive
-                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                              : "bg-slate-100 text-slate-500 border-slate-200"
+              <div className="xl:col-span-2 space-y-4">
+                {/* Filter Bar */}
+                <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
+                    {[
+                      { id: "all", label: `Barchasi (${restaurants.length})` },
+                      {
+                        id: "pending_brand",
+                        label: `Brend Arizalari (${
+                          restaurants.filter((r) => r.brandStatus === "pending").length
+                        })`,
+                      },
+                      {
+                        id: "verified",
+                        label: `Tasdiqlangan ✓ (${restaurants.filter((r) => r.isVerified).length})`,
+                      },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setRestaurantFilter(tab.id as any)}
+                        className={`px-3 py-1.5 font-semibold rounded-md transition cursor-pointer whitespace-nowrap ${
+                          restaurantFilter === tab.id
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 content-start">
+                  {restaurants
+                    .filter((r) => {
+                      if (restaurantFilter === "pending_brand") return r.brandStatus === "pending";
+                      if (restaurantFilter === "verified") return Boolean(r.isVerified);
+                      return true;
+                    })
+                    .map((rest) => {
+                      const hasPendingBrand = rest.brandStatus === "pending";
+                      const portalUrl =
+                        typeof window !== "undefined"
+                          ? `${window.location.origin}/${rest.slug}`
+                          : `/${rest.slug}`;
+
+                      return (
+                        <div
+                          key={rest.id}
+                          className={`bg-white rounded-xl p-4 space-y-3 text-xs flex flex-col justify-between border ${
+                            hasPendingBrand ? "border-amber-300 bg-amber-50/20" : "border-slate-200"
                           }`}
                         >
-                          {rest.isActive ? `${rest.rating}★ Faol` : "Nofaol"}
-                        </span>
-                      </div>
-                      {rest.description && <p className="text-slate-600">{rest.description}</p>}
-                      <div className="flex flex-wrap gap-1 pt-1">
-                        {(rest.specialties || []).map((sp: string) => (
-                          <span
-                            key={sp}
-                            className="px-2 py-0.5 rounded bg-amber-50 text-[#5B2E10] border border-amber-200 text-[10.5px] font-medium"
-                          >
-                            {sp}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="text-[11px] text-slate-500 pt-1 space-y-0.5">
-                        <div>Telefon: {rest.phone || "Kiritilmagan"}</div>
-                        <div className="font-mono">
-                          Egasi TG ID: {rest.ownerTelegramId || "Belgilanmagan"}
-                          {rest.ownerUserId ? ` · User #${rest.ownerUserId}` : ""}
-                        </div>
-                      </div>
-                    </div>
+                          <div className="space-y-2.5">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                {rest.logoUrl ? (
+                                  <img
+                                    src={rest.logoUrl}
+                                    alt={rest.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-11 h-11 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 font-bold shrink-0">
+                                    {String(rest.name || "R").slice(0, 2).toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <h3 className="text-sm font-bold text-slate-900 truncate">
+                                      {rest.name}
+                                    </h3>
+                                    {rest.isVerified && (
+                                      <BadgeCheck
+                                        className="w-4 h-4 text-sky-600 shrink-0"
+                                        aria-label="Tasdiqlangan brend"
+                                      />
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 truncate">{rest.address}</p>
+                                </div>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10px] font-bold shrink-0 ${
+                                  rest.isActive
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : "bg-slate-100 text-slate-500 border-slate-200"
+                                }`}
+                              >
+                                {rest.isActive ? `${rest.rating}★ Faol` : "Nofaol"}
+                              </span>
+                            </div>
 
-                    <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingRestaurantId(rest.id);
-                          setRestForm({
-                            name: rest.name || "",
-                            description: rest.description || "",
-                            address: rest.address || "",
-                            phone: rest.phone || "",
-                            specialtiesText: Array.isArray(rest.specialties) ? rest.specialties.join(", ") : "",
-                            ownerTelegramId: rest.ownerTelegramId || "",
-                            ownerUserId: rest.ownerUserId ? String(rest.ownerUserId) : "",
-                            prepCapacity: String(rest.prepCapacity || 10),
-                            rating: String(rest.rating || "4.9"),
-                            isActive: rest.isActive !== false,
-                          });
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <Edit3 className="w-3 h-3" />
-                        <span>Tahrirlash</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await apiFetch(`/api/admin/restaurants/${rest.id}`, { method: "DELETE" });
-                          showToast("Restoran o'chirildi");
-                          loadAllAdminData("restaurants");
-                        }}
-                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
-                        aria-label="O'chirish"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                            {/* Dedicated Link & Credentials Box */}
+                            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-[11px] text-slate-800 truncate flex items-center gap-1">
+                                  <Link2 className="w-3 h-3 text-slate-400 shrink-0" />
+                                  <span>/{rest.slug}</span>
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(portalUrl);
+                                      showToast(`/${rest.slug} havolasi nusxalandi`);
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 text-[10.5px] font-semibold text-slate-700 cursor-pointer"
+                                  >
+                                    Nusxa
+                                  </button>
+                                  <a
+                                    href={`/${rest.slug}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="px-2 py-0.5 rounded bg-[#5B2E10] text-white text-[10.5px] font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <span>Ochish</span>
+                                    <ExternalLink className="w-2.5 h-2.5" />
+                                  </a>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                                <span>
+                                  Login:{" "}
+                                  <strong className="font-mono text-slate-900">
+                                    {rest.loginUsername || "Yaratilmagan"}
+                                  </strong>
+                                </span>
+                                {rest.lastLoginAt && (
+                                  <span className="text-[10.5px] text-slate-500 tabular-nums">
+                                    Oxirgi kirish:{" "}
+                                    {new Date(rest.lastLoginAt).toLocaleString("uz-UZ", {
+                                      day: "2-digit",
+                                      month: "2-digit",
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Pending Brand & Logo Verification Application */}
+                            {hasPendingBrand && (
+                              <div className="p-3 bg-white border border-amber-300 rounded-lg space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-bold text-amber-800 inline-flex items-center gap-1">
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>Brend & Logotip Arizasi Kutilmoqda</span>
+                                  </span>
+                                  {rest.brandSubmittedAt && (
+                                    <span className="text-[10.5px] font-mono text-slate-500 tabular-nums">
+                                      {new Date(rest.brandSubmittedAt).toLocaleString("uz-UZ", {
+                                        day: "2-digit",
+                                        month: "2-digit",
+                                        year: "numeric",
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                      })}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-3">
+                                  {rest.pendingLogoUrl && (
+                                    <img
+                                      src={rest.pendingLogoUrl}
+                                      alt={rest.pendingBrandName || rest.name}
+                                      referrerPolicy="no-referrer"
+                                      className="w-14 h-14 rounded-xl object-cover border border-amber-200 shrink-0"
+                                    />
+                                  )}
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="font-bold text-slate-900 text-xs truncate">
+                                      Yangi brend: {rest.pendingBrandName || rest.name}
+                                    </div>
+                                    {rest.pendingDescription && (
+                                      <p className="text-[11px] text-slate-600 line-clamp-2">
+                                        {rest.pendingDescription}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <input
+                                  type="text"
+                                  value={brandRejectNotes[rest.id] || ""}
+                                  onChange={(e) =>
+                                    setBrandRejectNotes((prev) => ({ ...prev, [rest.id]: e.target.value }))
+                                  }
+                                  placeholder="Izoh (ixtiyoriy, rad etilganda sabab)..."
+                                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-[11px]"
+                                />
+
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await apiFetch(`/api/admin/restaurants/${rest.id}/brand-review`, {
+                                          method: "POST",
+                                          body: JSON.stringify({
+                                            action: "approve",
+                                            note: brandRejectNotes[rest.id] || undefined,
+                                          }),
+                                        });
+                                        showToast("Brend va logotip tasdiqlandi! Galochka (✓) berildi.");
+                                        loadAllAdminData("restaurants");
+                                      } catch (err: any) {
+                                        showToast(err.message);
+                                      }
+                                    }}
+                                    className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                  >
+                                    <BadgeCheck className="w-3.5 h-3.5" />
+                                    <span>Brend & Logotipni Tasdiqlash (✓)</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await apiFetch(`/api/admin/restaurants/${rest.id}/brand-review`, {
+                                          method: "POST",
+                                          body: JSON.stringify({
+                                            action: "reject",
+                                            note: brandRejectNotes[rest.id] || undefined,
+                                          }),
+                                        });
+                                        showToast("Ariza rad etildi");
+                                        loadAllAdminData("restaurants");
+                                      } catch (err: any) {
+                                        showToast(err.message);
+                                      }
+                                    }}
+                                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold rounded-lg cursor-pointer"
+                                  >
+                                    Rad
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Timestamps summary */}
+                            <div className="text-[11px] text-slate-500 space-y-0.5 tabular-nums">
+                              {rest.brandSubmittedAt && (
+                                <div>
+                                  Ariza vaqti:{" "}
+                                  <span className="text-slate-700">
+                                    {new Date(rest.brandSubmittedAt).toLocaleString("uz-UZ")}
+                                  </span>
+                                </div>
+                              )}
+                              {rest.brandReviewedAt && (
+                                <div>
+                                  Ko&apos;rib chiqilgan:{" "}
+                                  <span className="text-emerald-700 font-medium">
+                                    {new Date(rest.brandReviewedAt).toLocaleString("uz-UZ")}
+                                  </span>
+                                </div>
+                              )}
+                              <div>
+                                Yaratilgan:{" "}
+                                <span>{new Date(rest.createdAt).toLocaleDateString("uz-UZ")}</span>
+                                {rest.phone ? ` · ${rest.phone}` : ""}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await apiFetch(`/api/admin/restaurants/${rest.id}`, {
+                                    method: "PATCH",
+                                    body: JSON.stringify({ isVerified: !rest.isVerified }),
+                                  });
+                                  showToast(
+                                    !rest.isVerified
+                                      ? "Galochka (✓) berildi"
+                                      : "Galochka olib tashlandi"
+                                  );
+                                  loadAllAdminData("restaurants");
+                                } catch (err: any) {
+                                  showToast(err.message);
+                                }
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                rest.isVerified
+                                  ? "bg-sky-50 border-sky-200 text-sky-700"
+                                  : "bg-slate-50 border-slate-200 text-slate-600"
+                              }`}
+                            >
+                              <BadgeCheck className="w-3.5 h-3.5" />
+                              <span>{rest.isVerified ? "Tasdiqlangan ✓" : "✓ Berish"}</span>
+                            </button>
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingRestaurantId(rest.id);
+                                  setRestForm({
+                                    name: rest.name || "",
+                                    slug: rest.slug || "",
+                                    description: rest.description || "",
+                                    address: rest.address || "",
+                                    phone: rest.phone || "",
+                                    specialtiesText: Array.isArray(rest.specialties)
+                                      ? rest.specialties.join(", ")
+                                      : "",
+                                    ownerTelegramId: rest.ownerTelegramId || "",
+                                    ownerUserId: rest.ownerUserId ? String(rest.ownerUserId) : "",
+                                    loginUsername: rest.loginUsername || "",
+                                    loginPassword: "",
+                                    isVerified: Boolean(rest.isVerified),
+                                    prepCapacity: String(rest.prepCapacity || 10),
+                                    rating: String(rest.rating || "4.9"),
+                                    isActive: rest.isActive !== false,
+                                  });
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Tahrirlash</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiFetch(`/api/admin/restaurants/${rest.id}`, {
+                                    method: "DELETE",
+                                  });
+                                  showToast("Restoran o'chirildi");
+                                  loadAllAdminData("restaurants");
+                                }}
+                                className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                                aria-label="O'chirish"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
               </div>
             </div>
           )}
@@ -3698,20 +4198,34 @@ export default function AdminPanel({
               </label>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowProductModal(false)}
-                className="px-4 py-2 font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
-              >
-                Bekor qilish
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 font-semibold text-white bg-[#5B2E10] rounded-lg cursor-pointer"
-              >
-                Saqlash
-              </button>
+            <div className="flex items-center justify-between gap-2 pt-2">
+              {editingProduct ? (
+                <button
+                  type="button"
+                  onClick={() => deleteProduct(editingProduct.id)}
+                  className="px-3.5 py-2 font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Mahsulotni O&apos;chirish</span>
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowProductModal(false)}
+                  className="px-4 py-2 font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 font-semibold text-white bg-[#5B2E10] rounded-lg cursor-pointer"
+                >
+                  Saqlash
+                </button>
+              </div>
             </div>
           </form>
         </div>

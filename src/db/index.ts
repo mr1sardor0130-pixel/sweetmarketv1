@@ -184,6 +184,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb`;
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS stock INTEGER NOT NULL DEFAULT 25`;
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS sales_count INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS restaurant_id INTEGER`;
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`;
 
     await sql`
@@ -209,6 +210,21 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         specialties JSONB NOT NULL DEFAULT '[]'::jsonb,
         owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
         owner_telegram_id TEXT,
+        login_username TEXT UNIQUE,
+        login_password_hash TEXT,
+        last_login_at TIMESTAMP,
+        logo_url TEXT,
+        pending_brand_name TEXT,
+        pending_logo_url TEXT,
+        pending_description TEXT,
+        brand_status TEXT NOT NULL DEFAULT 'none',
+        brand_submitted_at TIMESTAMP,
+        brand_reviewed_at TIMESTAMP,
+        brand_review_note TEXT,
+        is_verified BOOLEAN NOT NULL DEFAULT FALSE,
+        working_hours TEXT NOT NULL DEFAULT '09:00 – 22:00',
+        is_accepting_orders BOOLEAN NOT NULL DEFAULT TRUE,
+        min_order_amount INTEGER NOT NULL DEFAULT 50000,
         rating TEXT NOT NULL DEFAULT '4.9',
         prep_capacity INTEGER NOT NULL DEFAULT 10,
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -216,6 +232,23 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS login_username TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS login_password_hash TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS logo_url TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS pending_brand_name TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS pending_logo_url TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS pending_description TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS brand_status TEXT NOT NULL DEFAULT 'none'`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS brand_submitted_at TIMESTAMP`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS brand_reviewed_at TIMESTAMP`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS brand_review_note TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS working_hours TEXT NOT NULL DEFAULT '09:00 – 22:00'`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS is_accepting_orders BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS min_order_amount INTEGER NOT NULL DEFAULT 50000`;
+    await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurants_login_username ON restaurants (login_username) WHERE login_username IS NOT NULL`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS cart_items (

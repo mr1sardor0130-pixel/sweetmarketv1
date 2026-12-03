@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from "express";
 
 export const USER_COOKIE_NAME = "sw_session";
 export const ADMIN_COOKIE_NAME = "sw_admin_session";
+export const PARTNER_COOKIE_NAME = "sw_partner_session";
 
 let cachedEphemeralSecret: string | null = null;
 
@@ -86,6 +87,8 @@ export interface SessionPayload {
   telegramId?: string | null;
   role: string;
   isMasterAdmin?: boolean;
+  restaurantId?: number;
+  restaurantSlug?: string;
   exp: number;
 }
 
@@ -364,6 +367,34 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
   }
   if (payload.role !== "admin" && payload.role !== "manager") {
     return res.status(403).json({ error: "Bu bo'lim faqat administratorlar uchun." });
+  }
+  req.auth = payload;
+  req.authSource = "cookie";
+  next();
+}
+
+export function requirePartnerAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const payload = verifySessionToken(bearer);
+    if (payload && payload.role === "partner" && payload.restaurantId && payload.restaurantId > 0) {
+      req.auth = payload;
+      req.authSource = "bearer";
+      return next();
+    }
+  }
+
+  const cookies = parseCookies(req);
+  const partnerCookieToken = cookies[PARTNER_COOKIE_NAME];
+  if (!partnerCookieToken) {
+    return res.status(401).json({ error: "Restoran hamkor avtorizatsiyasi talab qilinadi." });
+  }
+  if (!verifyCookieOrigin(req)) {
+    return res.status(403).json({ error: "So'rov manbasi (Origin) tasdiqlanmadi." });
+  }
+  const payload = verifySessionToken(partnerCookieToken);
+  if (!payload || payload.role !== "partner" || !payload.restaurantId || payload.restaurantId <= 0) {
+    return res.status(401).json({ error: "Hamkor sessiyasi yaroqsiz yoki muddati tugagan." });
   }
   req.auth = payload;
   req.authSource = "cookie";

@@ -50,9 +50,11 @@ import {
   Wand2,
   X,
   Zap,
+  BadgeCheck,
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
 import DesktopStorefront from "./components/DesktopStorefront";
+import PartnerPortal from "./components/PartnerPortal";
 import { useAdaptiveViewport } from "./utils/useAdaptiveViewport";
 import type {
   ActiveCheckoutPromo,
@@ -129,9 +131,43 @@ function isAdminLocation(): boolean {
   );
 }
 
+const RESERVED_TOP_SLUGS = new Set([
+  "admin",
+  "api",
+  "assets",
+  "src",
+  "public",
+  "index.html",
+  "favicon.ico",
+  "robots.txt",
+  "sitemap.xml",
+]);
+
+function getPartnerSlugFromLocation(): string | null {
+  if (typeof window === "undefined") return null;
+  if (isAdminLocation()) return null;
+  const rawPath = window.location.pathname.replace(/\/+$/, "");
+  if (!rawPath || rawPath === "/") return null;
+
+  const partnerMatch = rawPath.match(/^\/partner\/([a-z0-9][a-z0-9_-]{1,78})$/i);
+  if (partnerMatch) {
+    return partnerMatch[1].toLowerCase();
+  }
+
+  const singleSegment = rawPath.match(/^\/([a-z0-9][a-z0-9_-]{1,78})$/i);
+  if (singleSegment) {
+    const candidate = singleSegment[1].toLowerCase();
+    if (!RESERVED_TOP_SLUGS.has(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export default function App() {
   const { isDesktop, isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
+  const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
   const [activeTab, setActiveTab] = useState<string>("home");
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
   const [dbConnected, setDbConnected] = useState<boolean>(true);
@@ -249,7 +285,10 @@ export default function App() {
   }, [authToken]);
 
   useEffect(() => {
-    const onPopState = () => setIsAdminMode(isAdminLocation());
+    const onPopState = () => {
+      setIsAdminMode(isAdminLocation());
+      setPartnerSlug(getPartnerSlugFromLocation());
+    };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
@@ -266,6 +305,15 @@ export default function App() {
       window.history.pushState({}, "", "/");
     }
     setIsAdminMode(false);
+    setPartnerSlug(null);
+    fetchBootstrap(authTokenRef.current);
+  };
+
+  const exitPartnerPortal = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/");
+    }
+    setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
   };
 
@@ -446,6 +494,10 @@ export default function App() {
             description: p.description || "",
             tags: Array.isArray(p.tags) ? p.tags : ["Halol", "Yangi"],
             stock: Number(p.stock ?? 20),
+            restaurantId: p.restaurantId ?? null,
+            sellerVerified: Boolean(p.sellerVerified),
+            sellerLogoUrl: p.sellerLogoUrl ?? null,
+            sellerSlug: p.sellerSlug ?? null,
             isSpecialOffer: Boolean(p.isSpecialOffer),
           }))
         : [];
@@ -1274,6 +1326,10 @@ export default function App() {
 
   if (isAdminMode) {
     return <AdminPanel onExitAdmin={exitAdminPanel} initialStorefrontToken={authToken} />;
+  }
+
+  if (partnerSlug) {
+    return <PartnerPortal slug={partnerSlug} onExitPortal={exitPartnerPortal} />;
   }
 
   return (
@@ -2110,7 +2166,10 @@ export default function App() {
 
                         <div className="relative z-10 pt-8">
                           <h3 className="font-extrabold text-white text-[13.5px] leading-tight truncate drop-shadow-xs">{p.name}</h3>
-                          <p className="text-[10.5px] text-amber-200/90 font-medium mt-0.5">{p.seller}</p>
+                          <p className="text-[10.5px] text-amber-200/90 font-medium mt-0.5 inline-flex items-center gap-1 max-w-full">
+                            <span className="truncate">{p.seller}</span>
+                            {p.sellerVerified && <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />}
+                          </p>
                           <div className="flex items-center justify-between mt-2">
                             <span className="font-black text-amber-200 text-[13px] tabular-nums drop-shadow-xs">{p.price.toLocaleString()} so'm</span>
                             <button
@@ -2236,7 +2295,10 @@ export default function App() {
 
                       <div className="relative z-10 pt-8">
                         <h4 className="font-extrabold text-xs truncate text-white">{p.name}</h4>
-                        <p className="text-[10px] text-amber-200/85 font-medium">{p.seller}</p>
+                        <p className="text-[10px] text-amber-200/85 font-medium inline-flex items-center gap-1 max-w-full">
+                          <span className="truncate">{p.seller}</span>
+                          {p.sellerVerified && <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />}
+                        </p>
                         <p className="text-xs font-black text-amber-200 mt-1 tabular-nums">{p.price.toLocaleString()} so'm</p>
                         <button onClick={() => addToCart(p.name, p.price, p.image, p.id)} className="w-full mt-2 py-1.5 bg-white hover:bg-amber-50 text-[#5B2E10] text-xs font-extrabold rounded-xl transition cursor-pointer shadow-sm">
                           Savatga qo'shish
@@ -3518,7 +3580,8 @@ export default function App() {
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[10.5px] text-gray-500 font-semibold">
                                 <span className="inline-flex items-center gap-1">
                                   <ChefHat className="w-3 h-3 text-[#6F3A17]" />
-                                  {p.seller}
+                                  <span>{p.seller}</span>
+                                  {p.sellerVerified && <BadgeCheck className="w-3 h-3 text-sky-600 shrink-0" />}
                                 </span>
                                 <span className="inline-flex items-center gap-1">
                                   <Clock className="w-3 h-3 text-emerald-600" />

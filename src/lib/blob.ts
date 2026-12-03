@@ -11,6 +11,7 @@ const ALLOWED_MIME_TO_EXT: Record<string, string> = {
 
 const ALLOWED_PURPOSES = new Set([
   "avatar",
+  "logo",
   "product",
   "custom_cake",
   "banner",

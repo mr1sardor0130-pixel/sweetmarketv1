@@ -62,6 +62,7 @@ import {
   verifyTelegramWebAppInitData,
 } from "../lib/telegram.ts";
 import { createAdminRouter } from "./adminRoutes.ts";
+import { createPartnerRouter } from "./partnerRoutes.ts";
 
 function getAdminAccessFlags(user: any): { canAccessAdmin: boolean; isMasterAdmin: boolean } {
   if (!user || user.isBlocked) {
@@ -121,6 +122,9 @@ export function createApiApp() {
 
   // Mount Admin Panel API router
   app.use("/api/admin", createAdminRouter());
+
+  // Mount Dedicated Partner Restaurant Portal API router (cookie-authenticated)
+  app.use("/api/partner/portal", createPartnerRouter());
 
   // Health & Readiness endpoint
   app.get("/api/health", async (req, res) => {
@@ -203,6 +207,11 @@ export function createApiApp() {
             description: restaurants.description,
             address: restaurants.address,
             phone: restaurants.phone,
+            logoUrl: restaurants.logoUrl,
+            isVerified: restaurants.isVerified,
+            workingHours: restaurants.workingHours,
+            isAcceptingOrders: restaurants.isAcceptingOrders,
+            minOrderAmount: restaurants.minOrderAmount,
             specialties: restaurants.specialties,
             rating: restaurants.rating,
             isActive: restaurants.isActive,
@@ -214,6 +223,8 @@ export function createApiApp() {
       ]);
 
       const restNameMap = new Map(activeRestaurants.map((r) => [r.id, r.name]));
+      const restByIdMap = new Map(activeRestaurants.map((r) => [r.id, r]));
+      const restByNameMap = new Map(activeRestaurants.map((r) => [r.name.toLowerCase(), r]));
 
       let currentUser = null;
       let favoriteIds: number[] = [];
@@ -297,6 +308,18 @@ export function createApiApp() {
 
       const adminFlags = getAdminAccessFlags(currentUser);
 
+      const enrichedProducts = catalog.map((p) => {
+        const matchedRest =
+          (p.restaurantId ? restByIdMap.get(p.restaurantId) : undefined) ||
+          restByNameMap.get(String(p.seller || "").toLowerCase());
+        return {
+          ...p,
+          sellerVerified: Boolean(matchedRest?.isVerified),
+          sellerLogoUrl: matchedRest?.logoUrl || null,
+          sellerSlug: matchedRest?.slug || null,
+        };
+      });
+
       res.json({
         dbConnected: true,
         blobConfigured: isBlobConfigured(),
@@ -304,7 +327,7 @@ export function createApiApp() {
         imageAiConfigured: Boolean(imageProvider),
         imageProvider,
         botUsername: getTelegramBotUsername() || null,
-        products: catalog,
+        products: enrichedProducts,
         categories: activeCategories,
         banners: activeBanners,
         restaurants: activeRestaurants,

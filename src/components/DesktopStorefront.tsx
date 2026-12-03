@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRight,
   ArrowUpDown,
+  BadgeCheck,
   Banknote,
   Bell,
   Bookmark,
@@ -387,8 +388,11 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
           </div>
 
           <div className="p-5 pb-3">
-            <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#8A6D5B] truncate">
-              {p.category} · {p.seller}
+            <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#8A6D5B] flex items-center gap-1.5 min-w-0">
+              <span className="truncate">{p.category} · {p.seller}</span>
+              {p.sellerVerified && (
+                <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
+              )}
             </p>
             <h3 className="mt-1.5 text-[17px] font-semibold text-[#23140B] leading-snug line-clamp-1">
               {p.name}
@@ -1102,12 +1106,31 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     {restaurantsList.slice(0, 2).map((rest) => (
                       <div
                         key={rest.id}
-                        className="bg-white rounded-xl p-4 border border-[#E6DACB]"
+                        className="bg-white rounded-xl p-4 border border-[#E6DACB] flex items-center gap-3"
                       >
-                        <p className="text-[14px] font-bold text-[#23140B]">{rest.name}</p>
-                        <p className="text-[12.5px] text-[#6E5647] mt-1">
-                          {rest.rating} ★ · {rest.address}
-                        </p>
+                        {rest.logoUrl ? (
+                          <img
+                            src={rest.logoUrl}
+                            alt={rest.name}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-lg object-cover border border-[#E6DACB] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-[#F4ECE2] text-[#4B2510] flex items-center justify-center shrink-0">
+                            <Store className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-[14px] font-bold text-[#23140B] flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{rest.name}</span>
+                            {rest.isVerified && (
+                              <BadgeCheck className="w-4 h-4 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
+                            )}
+                          </p>
+                          <p className="text-[12.5px] text-[#6E5647] mt-0.5 truncate">
+                            {rest.rating} ★ · {rest.address}
+                          </p>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1854,16 +1877,33 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
-                        <div className="w-11 h-11 rounded-xl bg-[#F4ECE2] text-[#4B2510] flex items-center justify-center shrink-0">
-                          <Store className="w-5 h-5" />
+                        {rest.logoUrl ? (
+                          <img
+                            src={rest.logoUrl}
+                            alt={rest.name}
+                            referrerPolicy="no-referrer"
+                            className="w-12 h-12 rounded-xl object-cover border border-[#E6DACB] shrink-0 bg-[#FAF6F0]"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-[#F4ECE2] text-[#4B2510] flex items-center justify-center shrink-0">
+                            <Store className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="text-right">
+                          <span className="text-[13px] font-bold text-[#3B1B0B] tabular-nums block">
+                            {rest.rating} ★
+                          </span>
+                          <span className="text-[11px] font-mono text-[#8A6D5B]">
+                            /{rest.slug}
+                          </span>
                         </div>
-                        <span className="text-[13px] font-bold text-[#3B1B0B] tabular-nums">
-                          {rest.rating} ★
-                        </span>
                       </div>
                       <div>
-                        <h3 className="font-display text-2xl font-semibold text-[#23140B]">
-                          {rest.name}
+                        <h3 className="font-display text-2xl font-semibold text-[#23140B] flex items-center gap-2">
+                          <span className="truncate">{rest.name}</span>
+                          {rest.isVerified && (
+                            <BadgeCheck className="w-5 h-5 text-sky-600 shrink-0" aria-label="Tasdiqlangan restoran" />
+                          )}
                         </h3>
                         {rest.description && (
                           <p className="text-[13.5px] text-[#5D473A] mt-2 leading-relaxed">
@@ -1876,6 +1916,12 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                           <MapPin className="w-4 h-4 text-[#8A5127] shrink-0" />
                           <span>{rest.address}</span>
                         </p>
+                        {rest.workingHours && (
+                          <p className="flex items-center gap-2">
+                            <Clock className="w-4 h-4 text-[#8A5127] shrink-0" />
+                            <span>{rest.workingHours}</span>
+                          </p>
+                        )}
                         {rest.phone && (
                           <p className="flex items-center gap-2 tabular-nums">
                             <Phone className="w-4 h-4 text-[#8A5127] shrink-0" />
@@ -1890,17 +1936,25 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedQuoteRestaurantId(rest.id);
-                        setActiveTab("ai_cake");
-                        showToastMsg(`${rest.name} tanlandi — AI tort dizaynini yarating!`);
-                      }}
-                      className="w-full py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold transition cursor-pointer"
-                    >
-                      Shu restoranda AI tort buyurtma qilish
-                    </button>
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedQuoteRestaurantId(rest.id);
+                          setActiveTab("ai_cake");
+                          showToastMsg(`${rest.name} tanlandi — AI tort dizaynini yarating!`);
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold transition cursor-pointer"
+                      >
+                        Shu restoranda AI tort buyurtma qilish
+                      </button>
+                      <a
+                        href={`/${rest.slug}`}
+                        className="block w-full text-center py-2 text-[12px] font-semibold text-[#6E5647] hover:text-[#4B2510] transition"
+                      >
+                        Hamkor kabineti: /{rest.slug} →
+                      </a>
+                    </div>
                   </article>
                 ))}
               </div>
@@ -2197,8 +2251,11 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             </button>
                           </div>
                           <div className="p-5 space-y-2">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
-                              {p.category} · {p.seller}
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] flex items-center gap-1.5 min-w-0">
+                              <span className="truncate">{p.category} · {p.seller}</span>
+                              {p.sellerVerified && (
+                                <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
+                              )}
                             </p>
                             <h3 className="font-semibold text-[16px] text-[#23140B]">{p.name}</h3>
                             <p className="text-[12.5px] text-[#6E5647]">
@@ -2775,8 +2832,11 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
             <div className="col-span-6 p-7 flex flex-col justify-between">
               <div className="space-y-4">
                 <div className="flex items-start justify-between gap-3">
-                  <p className="text-[11.5px] font-bold uppercase tracking-wider text-[#8A6D5B]">
-                    {selectedProductModal.category} · {selectedProductModal.seller}
+                  <p className="text-[11.5px] font-bold uppercase tracking-wider text-[#8A6D5B] flex items-center gap-1.5 min-w-0">
+                    <span className="truncate">{selectedProductModal.category} · {selectedProductModal.seller}</span>
+                    {selectedProductModal.sellerVerified && (
+                      <BadgeCheck className="w-4 h-4 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
+                    )}
                   </p>
                   <button
                     type="button"

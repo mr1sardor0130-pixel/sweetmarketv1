@@ -8,6 +8,7 @@ import {
   aiCakes,
   auditLogs,
   banners,
+  cartItems,
   categories,
   mediaFiles,
   orders,
@@ -40,6 +41,7 @@ import {
 import { deleteBlobByUrl, isBlobConfigured } from "../lib/blob.ts";
 import { notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
 import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
+import { sanitizeRestaurant } from "./partnerRoutes.ts";
 import {
   callTelegramBotApi,
   getTelegramBotToken,
@@ -602,6 +604,7 @@ export function createAdminRouter() {
         settingsRows,
         adminCredRows,
         allChatThreads,
+        allRestaurants,
       ] = await Promise.all([
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(products).orderBy(desc(products.salesCount)),
@@ -614,11 +617,13 @@ export function createAdminRouter() {
         db.select().from(storeSettings).limit(1),
         db.select().from(adminCredentials).limit(1),
         db.select({ unreadAdminCount: supportThreads.unreadAdminCount }).from(supportThreads),
+        db.select({ brandStatus: restaurants.brandStatus }).from(restaurants),
       ]);
       const unreadChatCount = allChatThreads.reduce(
         (s, t) => s + Number(t.unreadAdminCount || 0),
         0
       );
+      const pendingBrandCount = allRestaurants.filter((r) => r.brandStatus === "pending").length;
 
       const nonCancelledOrders = allOrders.filter((o) => o.status !== "cancelled");
       const totalRevenue = nonCancelledOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
@@ -718,6 +723,7 @@ export function createAdminRouter() {
           totalBonusUsed,
           totalOutstandingBonus,
           unreadChatCount,
+          pendingBrandCount,
         },
         revenueSeries: Array.from(dayBuckets.entries()).map(([date, val]) => ({
           date,
@@ -1017,6 +1023,7 @@ export function createAdminRouter() {
       }
       await ensureDatabaseReady();
       const db = getDb();
+      await db.delete(cartItems).where(eq(cartItems.productId, id));
       const deleted = await db.delete(products).where(eq(products.id, id)).returning();
       if (!deleted.length) {
         return res.status(404).json({ error: "Mahsulot topilmadi." });
@@ -1362,13 +1369,38 @@ export function createAdminRouter() {
     }
   });
 
-  // Partner Bakeries / Restaurants CRUD
+  // Partner Bakeries / Restaurants CRUD + Login Credentials + Brand/Logo Verification
+  const RESERVED_SLUGS = new Set([
+    "admin",
+    "api",
+    "assets",
+    "src",
+    "public",
+    "partner",
+    "favicon",
+    "robots",
+    "sitemap",
+  ]);
+
+  function normalizeRestaurantSlug(raw: string, fallbackName: string): string {
+    const cleaned = (raw || fallbackName)
+      .toLowerCase()
+      .replace(/['’`]/g, "")
+      .replace(/[^a-z0-9_-]+/g, "_")
+      .replace(/^[_-]+|[_-]+$/g, "")
+      .slice(0, 50);
+    if (!cleaned || RESERVED_SLUGS.has(cleaned)) {
+      return `rest_${Date.now().toString().slice(-5)}`;
+    }
+    return cleaned;
+  }
+
   router.get("/restaurants", async (_req, res) => {
     try {
       await ensureDatabaseReady();
       const db = getDb();
-      const rows = await db.select().from(restaurants).orderBy(restaurants.id);
-      res.json({ restaurants: rows });
+      const rows = await db.select().from(restaurants).orderBy(desc(restaurants.brandSubmittedAt), restaurants.id);
+      res.json({ restaurants: rows.map(sanitizeRestaurant) });
     } catch (error) {
       console.error("Admin restaurants error:", error);
       res.status(500).json({ error: "Restoranlarni yuklab bo'lmadi." });
@@ -1390,14 +1422,35 @@ export function createAdminRouter() {
         ? req.body.specialties.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 12)
         : [];
       const rating = String(req.body?.rating || "4.9").slice(0, 10);
-      const prepCapacity = Math.max(1, Math.min(100, Math.round(Number(req.body?.prepCapacity || 10))));
+      const prepCapacity = Math.max(1, Math.min(200, Math.round(Number(req.body?.prepCapacity || 10))));
+      const rawSlug = typeof req.body?.slug === "string" ? req.body.slug.trim() : "";
+      const slug = normalizeRestaurantSlug(rawSlug, name);
 
+      const loginUsername =
+        typeof req.body?.loginUsername === "string" && req.body.loginUsername.trim()
+          ? req.body.loginUsername.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 50)
+          : null;
+      const rawPassword = typeof req.body?.loginPassword === "string" ? req.body.loginPassword : "";
+      if (loginUsername && loginUsername.length < 3) {
+        return res.status(400).json({ error: "Login kamida 3 ta belgidan iborat bo'lishi kerak." });
+      }
+      if (loginUsername && rawPassword.length < 4) {
+        return res.status(400).json({ error: "Parol kamida 4 ta belgidan iborat bo'lishi kerak." });
+      }
       if (!name) {
         return res.status(400).json({ error: "Restoran nomini kiriting." });
       }
+
       await ensureDatabaseReady();
       const db = getDb();
-      const slug = `${slugify(name)}-${Date.now().toString().slice(-3)}`;
+
+      const existingAll = await db.select().from(restaurants);
+      if (existingAll.some((r) => r.slug.toLowerCase() === slug)) {
+        return res.status(409).json({ error: `/${slug} havolasi allaqachon band. Boshqa nom tanlang.` });
+      }
+      if (loginUsername && existingAll.some((r) => (r.loginUsername || "").toLowerCase() === loginUsername)) {
+        return res.status(409).json({ error: `"${loginUsername}" logini allaqachon band.` });
+      }
 
       const created = await db
         .insert(restaurants)
@@ -1410,14 +1463,23 @@ export function createAdminRouter() {
           specialties,
           ownerTelegramId,
           ownerUserId: ownerUserId && Number.isInteger(ownerUserId) ? ownerUserId : null,
+          loginUsername,
+          loginPasswordHash: rawPassword ? hashPassword(rawPassword) : null,
+          isVerified: Boolean(req.body?.isVerified),
           rating,
           prepCapacity,
           isActive: req.body?.isActive !== false,
         })
         .returning();
 
-      await logAudit("Admin", "restaurant_created", "restaurants", created[0].id, name);
-      res.json({ restaurant: created[0] });
+      await logAudit(
+        "Admin",
+        "restaurant_created",
+        "restaurants",
+        created[0].id,
+        `${name} (/${slug}${loginUsername ? `, login: ${loginUsername}` : ""})`
+      );
+      res.json({ restaurant: sanitizeRestaurant(created[0]) });
     } catch (error) {
       console.error("Create restaurant error:", error);
       res.status(500).json({ error: "Restoran qo'shib bo'lmadi." });
@@ -1431,9 +1493,20 @@ export function createAdminRouter() {
       await ensureDatabaseReady();
       const db = getDb();
 
+      const existingAll = await db.select().from(restaurants);
+      const current = existingAll.find((r) => r.id === id);
+      if (!current) return res.status(404).json({ error: "Restoran topilmadi." });
+
       const patch: Record<string, unknown> = { updatedAt: new Date() };
       if (typeof req.body?.name === "string" && req.body.name.trim()) {
         patch.name = req.body.name.trim().slice(0, 100);
+      }
+      if (typeof req.body?.slug === "string" && req.body.slug.trim()) {
+        const nextSlug = normalizeRestaurantSlug(req.body.slug.trim(), current.name);
+        if (existingAll.some((r) => r.id !== id && r.slug.toLowerCase() === nextSlug)) {
+          return res.status(409).json({ error: `/${nextSlug} havolasi allaqachon band.` });
+        }
+        patch.slug = nextSlug;
       }
       if (typeof req.body?.description === "string") {
         patch.description = req.body.description.trim().slice(0, 300) || null;
@@ -1450,11 +1523,33 @@ export function createAdminRouter() {
       if (req.body?.ownerUserId !== undefined) {
         patch.ownerUserId = req.body.ownerUserId ? Number(req.body.ownerUserId) : null;
       }
+      if (typeof req.body?.loginUsername === "string") {
+        const cleanedLogin = req.body.loginUsername.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 50);
+        if (cleanedLogin && cleanedLogin.length < 3) {
+          return res.status(400).json({ error: "Login kamida 3 ta belgidan iborat bo'lishi kerak." });
+        }
+        if (
+          cleanedLogin &&
+          existingAll.some((r) => r.id !== id && (r.loginUsername || "").toLowerCase() === cleanedLogin)
+        ) {
+          return res.status(409).json({ error: `"${cleanedLogin}" logini allaqachon band.` });
+        }
+        patch.loginUsername = cleanedLogin || null;
+      }
+      if (typeof req.body?.loginPassword === "string" && req.body.loginPassword.trim()) {
+        if (req.body.loginPassword.length < 4) {
+          return res.status(400).json({ error: "Parol kamida 4 ta belgidan iborat bo'lishi kerak." });
+        }
+        patch.loginPasswordHash = hashPassword(req.body.loginPassword);
+      }
       if (Array.isArray(req.body?.specialties)) {
         patch.specialties = req.body.specialties.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 12);
       }
       if (req.body?.prepCapacity != null) {
-        patch.prepCapacity = Math.max(1, Math.min(100, Math.round(Number(req.body.prepCapacity))));
+        patch.prepCapacity = Math.max(1, Math.min(200, Math.round(Number(req.body.prepCapacity))));
+      }
+      if (typeof req.body?.isVerified === "boolean") {
+        patch.isVerified = req.body.isVerified;
       }
       if (typeof req.body?.isActive === "boolean") {
         patch.isActive = req.body.isActive;
@@ -1465,13 +1560,91 @@ export function createAdminRouter() {
         .set(patch)
         .where(eq(restaurants.id, id))
         .returning();
-      if (!updated.length) return res.status(404).json({ error: "Restoran topilmadi." });
 
       await logAudit("Admin", "restaurant_updated", "restaurants", id, updated[0].name);
-      res.json({ restaurant: updated[0] });
+      res.json({ restaurant: sanitizeRestaurant(updated[0]) });
     } catch (error) {
       console.error("Update restaurant error:", error);
       res.status(500).json({ error: "Restoranni yangilab bo'lmadi." });
+    }
+  });
+
+  // One-click Brand & Logo Approval / Rejection (sets verified checkmark galochka)
+  router.post("/restaurants/:id/brand-review", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz ID." });
+      }
+      const action = req.body?.action === "reject" ? "reject" : "approve";
+      const note =
+        typeof req.body?.note === "string" && req.body.note.trim()
+          ? req.body.note.trim().slice(0, 260)
+          : null;
+
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const rows = await db.select().from(restaurants).where(eq(restaurants.id, id)).limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rows[0];
+      const now = new Date();
+
+      if (action === "reject") {
+        const updated = await db
+          .update(restaurants)
+          .set({
+            brandStatus: "rejected",
+            brandReviewedAt: now,
+            brandReviewNote: note || "Brend yoki logotip talablarga mos kelmadi.",
+            updatedAt: now,
+          })
+          .where(eq(restaurants.id, id))
+          .returning();
+
+        await logAudit("Admin", "restaurant_brand_rejected", "restaurants", id, rest.name);
+        return res.json({ restaurant: sanitizeRestaurant(updated[0]) });
+      }
+
+      const nextName = rest.pendingBrandName?.trim() || rest.name;
+      const nextLogo = rest.pendingLogoUrl || rest.logoUrl || null;
+      const nextDesc = rest.pendingDescription ?? rest.description;
+
+      const updated = await db
+        .update(restaurants)
+        .set({
+          name: nextName,
+          logoUrl: nextLogo,
+          description: nextDesc,
+          brandStatus: "approved",
+          brandReviewedAt: now,
+          brandReviewNote: note || "Brend va logotip tasdiqlandi ✓",
+          isVerified: true,
+          updatedAt: now,
+        })
+        .where(eq(restaurants.id, id))
+        .returning();
+
+      // Propagate approved brand name to products owned by this restaurant
+      await db
+        .update(products)
+        .set({ seller: nextName })
+        .where(eq(products.restaurantId, id));
+
+      if (rest.ownerTelegramId && isTelegramConfigured()) {
+        await sendTelegramMessage(
+          rest.ownerTelegramId,
+          `✅ <b>Tabriklaymiz! Brend va logotipingiz tasdiqlandi!</b>\n\n🏪 <b>${nextName}</b> endi SweetMarket'da rasmiy tasdiqlangan (✓) hamkor sifatida ko'rinadi.`
+        ).catch(() => {});
+      }
+
+      await logAudit("Admin", "restaurant_brand_approved", "restaurants", id, nextName);
+      res.json({ restaurant: sanitizeRestaurant(updated[0]) });
+    } catch (error) {
+      console.error("Brand review error:", error);
+      res.status(500).json({ error: "Brend arizasini ko'rib chiqib bo'lmadi." });
     }
   });
 
