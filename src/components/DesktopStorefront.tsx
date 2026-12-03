@@ -1,0 +1,2863 @@
+import React, { useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  ArrowRight,
+  ArrowUpDown,
+  Banknote,
+  Bell,
+  Bookmark,
+  BrainCircuit,
+  Calendar,
+  Camera,
+  CheckCircle2,
+  ChefHat,
+  Clock,
+  CreditCard,
+  Crown,
+  ExternalLink,
+  Gift,
+  Headphones,
+  ImagePlus,
+  Layers,
+  Loader2,
+  LogOut,
+  MapPin,
+  Minus,
+  Package,
+  Pencil,
+  Phone,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  Shield,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Star,
+  Store,
+  Tag,
+  Ticket,
+  Trash2,
+  Truck,
+  User,
+  Wallet,
+  Wand2,
+  X,
+  Zap,
+} from "lucide-react";
+import type {
+  ActiveCheckoutPromo,
+  AiCakeRecord,
+  BannerItem,
+  CartEntry,
+  CategoryItem,
+  OrderEntry,
+  PartnerRestaurant,
+  Product,
+  StoreSettingsData,
+} from "../types/storefront";
+
+const DEFAULT_FOOD_IMAGE = "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+
+export interface DesktopStorefrontProps {
+  activeTab: string;
+  setActiveTab: (tab: string) => void;
+  isBootstrapping: boolean;
+  dbConnected: boolean;
+  productsList: Product[];
+  categoriesList: CategoryItem[];
+  bannersList: BannerItem[];
+  restaurantsList: PartnerRestaurant[];
+  storeSettings: StoreSettingsData;
+  searchQuery: string;
+  setSearchQuery: (q: string) => void;
+  selectedCategory: string;
+  setSelectedCategory: (cat: string) => void;
+  filteredProducts: Product[];
+  favorites: Record<string, boolean>;
+  toggleFavorite: (id: string) => void;
+  favCategory: string;
+  setFavCategory: (cat: string) => void;
+  favSort: "default" | "price_asc" | "price_desc" | "rating";
+  setFavSort: (sort: "default" | "price_asc" | "price_desc" | "rating") => void;
+  favOccasionTags: Record<string, string>;
+  updateFavoriteOccasion: (productId: string, occasion: string) => void;
+  expandedFavId: string | null;
+  setExpandedFavId: (id: string | null) => void;
+  onAddAllFavorites: (items: Product[]) => void;
+  cartItemsList: CartEntry[];
+  cartCount: number;
+  cartSubtotal: number;
+  deliveryFee: number;
+  serviceFee: number;
+  appliedBonus: number;
+  promoDiscountAmount: number;
+  cartTotal: number;
+  deliverySpeed: "fast" | "medium" | "slow";
+  setDeliverySpeed: (speed: "fast" | "medium" | "slow") => void;
+  paymentMethod: string;
+  setPaymentMethod: (method: string) => void;
+  useBonusInCart: boolean;
+  setUseBonusInCart: (fn: (prev: boolean) => boolean) => void;
+  customerNote: string;
+  setCustomerNote: (note: string) => void;
+  activeCheckoutPromo: ActiveCheckoutPromo | null;
+  isPlacingOrder: boolean;
+  addToCart: (
+    productName: string,
+    unitPrice?: number,
+    image?: string,
+    productId?: string,
+    extra?: { aiCakeId?: number; reorderOrderId?: number }
+  ) => Promise<void>;
+  updateCartQuantity: (itemId: string, delta: number) => Promise<void>;
+  removeCartItem: (itemId: string) => Promise<void>;
+  handlePlaceOrder: () => Promise<void>;
+  ordersList: OrderEntry[];
+  orderFilter: "all" | "active" | "done";
+  setOrderFilter: (f: "all" | "active" | "done") => void;
+  handleReorder: (ord: OrderEntry) => Promise<void>;
+  cakeFlavor: string;
+  setCakeFlavor: (v: string) => void;
+  cakeSize: string;
+  setCakeSize: (v: string) => void;
+  cakeTopping: string;
+  setCakeTopping: (v: string) => void;
+  cakeOccasion: string;
+  setCakeOccasion: (v: string) => void;
+  customCakePrompt: string;
+  setCustomCakePrompt: (v: string) => void;
+  selectedAiModel:
+    | "black-forest-labs/FLUX.1-schnell"
+    | "black-forest-labs/FLUX.1-dev"
+    | "gpt-image-2.5-flare";
+  setSelectedAiModel: (
+    m: "black-forest-labs/FLUX.1-schnell" | "black-forest-labs/FLUX.1-dev" | "gpt-image-2.5-flare"
+  ) => void;
+  refImageBase64: string | null;
+  customCakeImageUrl: string | null;
+  generatedCakeResult: AiCakeRecord | null;
+  setGeneratedCakeResult: (cake: AiCakeRecord | null) => void;
+  aiCakesList: AiCakeRecord[];
+  isGeneratingAiCake: boolean;
+  aiCakeError: string | null;
+  selectedQuoteRestaurantId: number | null;
+  setSelectedQuoteRestaurantId: (id: number | null) => void;
+  quoteRequestNote: string;
+  setQuoteRequestNote: (v: string) => void;
+  isSubmittingQuoteId: number | null;
+  handleGenerateAiCake: () => Promise<void>;
+  handleSubmitAiCakeQuote: (
+    cakeId: number,
+    restaurantIdOverride?: number | null,
+    noteOverride?: string
+  ) => Promise<void>;
+  onUploadCakeRefImage: (file: File) => void;
+  isTelegramVerified: boolean;
+  canAccessAdmin: boolean;
+  isMasterAdmin: boolean;
+  isRestaurantPartner: boolean;
+  telegramUsername: string | null;
+  botUsername: string | null;
+  userName: string;
+  userPhone: string;
+  userAddress: string;
+  userBirthDate: string;
+  favoriteFlavor: string;
+  userAvatar: string;
+  bonusCoins: number;
+  notifyOrders: boolean;
+  setNotifyOrders: (v: boolean) => void;
+  notifyPromos: boolean;
+  setNotifyPromos: (v: boolean) => void;
+  isUploadingAvatar: boolean;
+  onUploadAvatar: (file: File) => void;
+  patchProfileFields: (patch: Record<string, unknown>) => Promise<void>;
+  openEditProfile: () => void;
+  openAddressModal: () => void;
+  openPromoModal: () => void;
+  openTelegramAuthModal: () => void;
+  openPartnerPortal: () => void;
+  openAdminPanel: () => void;
+  onLogout: () => void;
+  onRefreshBootstrap: () => void;
+  onRedeemBannerPromo: (code: string) => void;
+  showToastMsg: (msg: string) => void;
+}
+
+export default function DesktopStorefront(props: DesktopStorefrontProps) {
+  const {
+    activeTab,
+    setActiveTab,
+    isBootstrapping,
+    dbConnected,
+    productsList,
+    categoriesList,
+    bannersList,
+    restaurantsList,
+    storeSettings,
+    searchQuery,
+    setSearchQuery,
+    selectedCategory,
+    setSelectedCategory,
+    filteredProducts,
+    favorites,
+    toggleFavorite,
+    favCategory,
+    setFavCategory,
+    favSort,
+    setFavSort,
+    favOccasionTags,
+    updateFavoriteOccasion,
+    expandedFavId,
+    setExpandedFavId,
+    onAddAllFavorites,
+    cartItemsList,
+    cartCount,
+    cartSubtotal,
+    deliveryFee,
+    serviceFee,
+    appliedBonus,
+    promoDiscountAmount,
+    cartTotal,
+    deliverySpeed,
+    setDeliverySpeed,
+    paymentMethod,
+    setPaymentMethod,
+    useBonusInCart,
+    setUseBonusInCart,
+    customerNote,
+    setCustomerNote,
+    activeCheckoutPromo,
+    isPlacingOrder,
+    addToCart,
+    updateCartQuantity,
+    removeCartItem,
+    handlePlaceOrder,
+    ordersList,
+    orderFilter,
+    setOrderFilter,
+    handleReorder,
+    cakeFlavor,
+    setCakeFlavor,
+    cakeSize,
+    setCakeSize,
+    cakeTopping,
+    setCakeTopping,
+    cakeOccasion,
+    setCakeOccasion,
+    customCakePrompt,
+    setCustomCakePrompt,
+    selectedAiModel,
+    setSelectedAiModel,
+    refImageBase64,
+    customCakeImageUrl,
+    generatedCakeResult,
+    setGeneratedCakeResult,
+    aiCakesList,
+    isGeneratingAiCake,
+    aiCakeError,
+    selectedQuoteRestaurantId,
+    setSelectedQuoteRestaurantId,
+    quoteRequestNote,
+    setQuoteRequestNote,
+    isSubmittingQuoteId,
+    handleGenerateAiCake,
+    handleSubmitAiCakeQuote,
+    onUploadCakeRefImage,
+    isTelegramVerified,
+    canAccessAdmin,
+    isMasterAdmin,
+    isRestaurantPartner,
+    telegramUsername,
+    botUsername,
+    userName,
+    userPhone,
+    userAddress,
+    userBirthDate,
+    favoriteFlavor,
+    userAvatar,
+    bonusCoins,
+    notifyOrders,
+    setNotifyOrders,
+    notifyPromos,
+    setNotifyPromos,
+    isUploadingAvatar,
+    onUploadAvatar,
+    patchProfileFields,
+    openEditProfile,
+    openAddressModal,
+    openPromoModal,
+    openTelegramAuthModal,
+    openPartnerPortal,
+    openAdminPanel,
+    onLogout,
+    onRefreshBootstrap,
+    onRedeemBannerPromo,
+    showToastMsg,
+  } = props;
+
+  const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
+  const [selectedProductModal, setSelectedProductModal] = useState<Product | null>(null);
+  const [catalogSort, setCatalogSort] = useState<"default" | "price_asc" | "price_desc" | "rating">("default");
+  const [onlySpecialOffers, setOnlySpecialOffers] = useState(false);
+  const [showUtilityBanner, setShowUtilityBanner] = useState(true);
+
+  const desktopAvatarInputRef = useRef<HTMLInputElement | null>(null);
+  const desktopCakeInputRef = useRef<HTMLInputElement | null>(null);
+
+  const favCount = useMemo(
+    () => Object.values(favorites).filter(Boolean).length,
+    [favorites]
+  );
+  const activeOrdersCount = useMemo(
+    () => ordersList.filter((o) => o.rawStatus !== "completed" && o.rawStatus !== "delivered" && o.rawStatus !== "cancelled").length,
+    [ordersList]
+  );
+
+  const categoryNames = useMemo(() => {
+    const names = categoriesList.length > 0
+      ? categoriesList.map((c) => c.name)
+      : ["Tortlar", "Shokolad", "Milliy", "Sovg'alar"];
+    return ["Barchasi", ...names];
+  }, [categoriesList]);
+
+  const sortedCatalogProducts = useMemo(() => {
+    const list = filteredProducts.filter((p) => !onlySpecialOffers || p.isSpecialOffer);
+    if (catalogSort === "price_asc") return [...list].sort((a, b) => a.price - b.price);
+    if (catalogSort === "price_desc") return [...list].sort((a, b) => b.price - a.price);
+    if (catalogSort === "rating") return [...list].sort((a, b) => b.rating - a.rating);
+    return list;
+  }, [filteredProducts, catalogSort, onlySpecialOffers]);
+
+  const quoteStatusText = (status?: string) => {
+    switch (status) {
+      case "quoted":
+        return "Narx tasdiqlandi";
+      case "pending_quote":
+        return "Restoran ko'rib chiqmoqda";
+      case "rejected":
+        return "Rad etildi";
+      case "ordered":
+        return "Buyurtma qilindi";
+      default:
+        return "Ariza yuborilmagan";
+    }
+  };
+
+  const formatPrice = (val: number) => `${Number(val || 0).toLocaleString()} so'm`;
+
+  const renderProductCard = (p: Product) => {
+    const isSaved = Boolean(favorites[p.id]);
+    return (
+      <article
+        key={p.id}
+        onClick={() => setSelectedProductModal(p)}
+        className="group bg-white rounded-2xl border border-[#E6DACB] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_18px_40px_-14px_rgba(59,27,11,0.16)] flex flex-col justify-between cursor-pointer"
+      >
+        <div>
+          <div className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden">
+            <img
+              src={p.image}
+              alt={p.name}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover transition duration-500 group-hover:scale-105"
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFavorite(p.id);
+              }}
+              aria-label="Sevimlilarga qo'shish"
+              className={`absolute top-3 right-3 w-9 h-9 rounded-xl flex items-center justify-center border transition cursor-pointer ${
+                isSaved
+                  ? "bg-[#4B2510] text-amber-200 border-[#4B2510]"
+                  : "bg-white/92 text-[#4B2510] border-[#E6DACB] hover:bg-white"
+              }`}
+            >
+              <Bookmark className={`w-4 h-4 ${isSaved ? "fill-amber-200" : ""}`} />
+            </button>
+            {p.isSpecialOffer && (
+              <span className="absolute bottom-3 left-3 bg-[#3B1B0B]/88 text-[#FAF6F0] text-[11px] font-semibold tracking-wide px-2.5 py-1 rounded-md">
+                Maxsus taklif
+              </span>
+            )}
+          </div>
+
+          <div className="p-5 pb-3">
+            <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#8A6D5B] truncate">
+              {p.category} · {p.seller}
+            </p>
+            <h3 className="mt-1.5 text-[17px] font-semibold text-[#23140B] leading-snug line-clamp-1">
+              {p.name}
+            </h3>
+            <p className="mt-1.5 text-[13px] text-[#6E5647] tabular-nums">
+              {p.rating} ★ · {p.weight || "1.0 kg"} · {p.prepTime || "35 daq"}
+            </p>
+          </div>
+        </div>
+
+        <div className="px-5 pb-5 pt-3 border-t border-[#F1E8DC] flex items-center justify-between gap-3">
+          <span className="text-[16px] font-bold text-[#3B1B0B] tabular-nums">
+            {formatPrice(p.price)}
+          </span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              addToCart(p.name, p.price, p.image, p.id);
+            }}
+            className="px-4 py-2 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13px] font-semibold transition cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Savatga</span>
+          </button>
+        </div>
+      </article>
+    );
+  };
+
+  const renderCartAndCheckoutContent = (isDrawer: boolean) => (
+    <div className={isDrawer ? "flex flex-col h-full" : "space-y-8"}>
+      {cartItemsList.length > 0 ? (
+        <div className={isDrawer ? "flex-1 overflow-y-auto px-6 py-5 space-y-5" : "grid grid-cols-12 gap-8 items-start"}>
+          {/* Items Column */}
+          <div className={isDrawer ? "space-y-3" : "col-span-7 space-y-4"}>
+            {cartItemsList.map((item) => (
+              <div
+                key={item.id}
+                className="bg-white rounded-2xl p-4 border border-[#E6DACB] flex items-center gap-4"
+              >
+                <img
+                  src={item.image}
+                  alt={item.name}
+                  referrerPolicy="no-referrer"
+                  className="w-20 h-20 rounded-xl object-cover shrink-0 bg-[#F4ECE2]"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <h4 className="font-semibold text-[15px] text-[#23140B] truncate">
+                      {item.name}
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => removeCartItem(item.id)}
+                      aria-label="O'chirish"
+                      className="text-[#8A6D5B] hover:text-rose-600 p-1 cursor-pointer transition"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <p className="text-[13px] text-[#6E5647] mt-0.5 tabular-nums">
+                    {formatPrice(item.unitPrice)} / dona
+                  </p>
+                  <div className="mt-3 flex items-center justify-between">
+                    <div className="inline-flex items-center border border-[#E0D2C1] rounded-xl bg-[#FAF6F0]">
+                      <button
+                        type="button"
+                        onClick={() => updateCartQuantity(item.id, -1)}
+                        aria-label="Kamaytirish"
+                        className="w-8 h-8 flex items-center justify-center text-[#3B1B0B] hover:bg-[#EFE5D8] rounded-l-xl cursor-pointer transition"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-3 text-[13px] font-bold text-[#23140B] tabular-nums">
+                        {item.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateCartQuantity(item.id, 1)}
+                        aria-label="Ko'paytirish"
+                        className="w-8 h-8 flex items-center justify-center text-[#3B1B0B] hover:bg-[#EFE5D8] rounded-r-xl cursor-pointer transition"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <span className="font-bold text-[15px] text-[#3B1B0B] tabular-nums">
+                      {formatPrice(item.unitPrice * item.quantity)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Checkout Controls Column */}
+          <div className={isDrawer ? "space-y-4" : "col-span-5 bg-white rounded-2xl p-6 border border-[#E6DACB] sticky top-24 space-y-5"}>
+            {/* Delivery Address */}
+            <div className="bg-[#FAF6F0] rounded-xl p-4 border border-[#E6DACB] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                  Yetkazib berish manzili
+                </p>
+                <p className="text-[13.5px] font-semibold text-[#23140B] truncate mt-0.5">
+                  {userAddress}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openAddressModal}
+                className="text-[12px] font-bold text-[#4B2510] hover:underline shrink-0 cursor-pointer"
+              >
+                O&apos;zgartirish
+              </button>
+            </div>
+
+            {/* Delivery Speed Tier */}
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
+                Yetkazib berish tezligi
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  {
+                    id: "fast" as const,
+                    label: "Tez",
+                    eta: "30–45 daq",
+                    priceLabel: formatPrice(storeSettings.expressDeliveryFee),
+                    icon: Zap,
+                  },
+                  {
+                    id: "medium" as const,
+                    label: "O'rtacha",
+                    eta: "60–90 daq",
+                    priceLabel:
+                      cartSubtotal >= storeSettings.freeDeliveryThreshold
+                        ? "Bepul"
+                        : formatPrice(storeSettings.standardDeliveryFee),
+                    icon: Truck,
+                  },
+                  {
+                    id: "slow" as const,
+                    label: "Loob",
+                    eta: "2–3 soat",
+                    priceLabel:
+                      cartSubtotal >= storeSettings.freeDeliveryThreshold
+                        ? "Bepul"
+                        : formatPrice(storeSettings.slowDeliveryFee),
+                    icon: Clock,
+                  },
+                ].map((tier) => {
+                  const Icon = tier.icon;
+                  const active = deliverySpeed === tier.id;
+                  return (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      onClick={() => setDeliverySpeed(tier.id)}
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        active
+                          ? "bg-[#4B2510] text-white border-[#4B2510]"
+                          : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-[12.5px] font-bold">
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{tier.label}</span>
+                      </div>
+                      <p className={`text-[11px] mt-1 ${active ? "text-amber-100" : "text-[#6E5647]"}`}>
+                        {tier.eta}
+                      </p>
+                      <p
+                        className={`text-[12px] font-bold mt-1 tabular-nums ${
+                          active ? "text-amber-300" : "text-[#4B2510]"
+                        }`}
+                      >
+                        {tier.priceLabel}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Payment Method */}
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
+                To&apos;lov usuli
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {["Payme", "Click", "Uzcard / Humo", "Naqd pul"].map((method) => (
+                  <button
+                    key={method}
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod(method);
+                      patchProfileFields({ preferredPayment: method });
+                    }}
+                    className={`px-3 py-2.5 rounded-xl text-[12.5px] font-semibold flex items-center gap-2 border transition cursor-pointer ${
+                      paymentMethod === method
+                        ? "bg-[#4B2510] text-white border-[#4B2510]"
+                        : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
+                    }`}
+                  >
+                    {method === "Naqd pul" ? (
+                      <Banknote className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <CreditCard className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="truncate">{method}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Customer Note & Promo & Bonus */}
+            <div className="space-y-3">
+              <input
+                type="text"
+                value={customerNote}
+                onChange={(e) => setCustomerNote(e.target.value)}
+                placeholder="Kuryer uchun izoh (domofon, tabrik yozuvi...)"
+                className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13px] text-[#23140B] placeholder-[#9D8576] focus:outline-none focus:border-[#4B2510]"
+              />
+
+              <div className="flex items-center justify-between bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-bold text-[#23140B] truncate">
+                    {activeCheckoutPromo ? `Promokod: ${activeCheckoutPromo.code}` : "Promokod qo'llash"}
+                  </p>
+                  <p className="text-[11px] text-[#6E5647] truncate">
+                    {activeCheckoutPromo ? activeCheckoutPromo.title : "Chegirma yoki bonus"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openPromoModal}
+                  className="text-[12px] font-bold text-[#4B2510] hover:underline cursor-pointer shrink-0"
+                >
+                  {activeCheckoutPromo ? "O'zgartirish" : "Kiritish"}
+                </button>
+              </div>
+
+              {bonusCoins > 0 && (
+                <div className="flex items-center justify-between bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5">
+                  <div>
+                    <p className="text-[12.5px] font-bold text-[#23140B]">Bonuslardan foydalanish</p>
+                    <p className="text-[11px] text-[#6E5647] tabular-nums">
+                      Mavjud: {formatPrice(bonusCoins)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUseBonusInCart((v) => !v)}
+                    aria-label="Bonusdan foydalanish"
+                    className={`w-11 h-6 rounded-full p-0.5 transition cursor-pointer ${
+                      useBonusInCart ? "bg-[#4B2510]" : "bg-[#D8C9B8]"
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                        useBonusInCart ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Totals Breakdown */}
+            <div className="border-t border-[#E6DACB] pt-4 space-y-2 text-[13px]">
+              <div className="flex justify-between text-[#6E5647]">
+                <span>Mahsulotlar ({cartCount} dona)</span>
+                <span className="font-semibold text-[#23140B] tabular-nums">
+                  {formatPrice(cartSubtotal)}
+                </span>
+              </div>
+              <div className="flex justify-between text-[#6E5647]">
+                <span>
+                  Yetkazib berish (
+                  {deliverySpeed === "fast" ? "Tez" : deliverySpeed === "slow" ? "Loob" : "O'rtacha"})
+                </span>
+                <span className={`font-semibold tabular-nums ${deliveryFee === 0 ? "text-emerald-700" : "text-[#23140B]"}`}>
+                  {deliveryFee === 0 ? "Bepul" : formatPrice(deliveryFee)}
+                </span>
+              </div>
+              <div className="flex justify-between text-[#6E5647]">
+                <span>Xizmat haqi ({storeSettings.serviceFeePercent}%)</span>
+                <span className="font-semibold text-[#23140B] tabular-nums">
+                  {formatPrice(serviceFee)}
+                </span>
+              </div>
+              {promoDiscountAmount > 0 && (
+                <div className="flex justify-between text-indigo-700 font-medium">
+                  <span>Promokod ({activeCheckoutPromo?.code})</span>
+                  <span className="tabular-nums">-{formatPrice(promoDiscountAmount)}</span>
+                </div>
+              )}
+              {appliedBonus > 0 && (
+                <div className="flex justify-between text-amber-800 font-medium">
+                  <span>Bonus chegirmasi</span>
+                  <span className="tabular-nums">-{formatPrice(appliedBonus)}</span>
+                </div>
+              )}
+              <div className="border-t border-dashed border-[#D8C9B8] pt-3 flex justify-between items-baseline">
+                <span className="text-[15px] font-bold text-[#23140B]">Jami to&apos;lov</span>
+                <span className="text-[20px] font-bold text-[#3B1B0B] tabular-nums">
+                  {formatPrice(cartTotal)}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isPlacingOrder}
+              onClick={async () => {
+                await handlePlaceOrder();
+                setIsCartDrawerOpen(false);
+              }}
+              className="w-full py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14px] font-semibold transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+            >
+              {isPlacingOrder ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShoppingBag className="w-4 h-4" />}
+              <span>{isPlacingOrder ? "Saqlanmoqda..." : "Buyurtmani Tasdiqlash"}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="py-16 px-6 text-center space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-[#F4ECE2] text-[#4B2510] flex items-center justify-center mx-auto border border-[#E6DACB]">
+            <ShoppingBag className="w-6 h-6" />
+          </div>
+          <h3 className="font-display text-xl font-semibold text-[#23140B]">
+            Savatchangiz hozircha bo&apos;sh
+          </h3>
+          <p className="text-[14px] text-[#6E5647] max-w-sm mx-auto">
+            Katalogdan mualliflik tortlari, shokoladlar yoki sovg&apos;a to&apos;plamlarini tanlang.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setIsCartDrawerOpen(false);
+              setActiveTab("search");
+            }}
+            className="px-6 py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13.5px] font-semibold transition cursor-pointer inline-flex items-center gap-2"
+          >
+            <span>Katalogga o&apos;tish</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#FAF6F0] text-[#23140B] flex flex-col">
+      {/* Slim Dismissible Top Utility Strip (<= 36px) */}
+      {showUtilityBanner && (
+        <div className="bg-[#3B1B0B] text-[#FAF6F0] text-[12px] border-b border-[#5B2E10]">
+          <div className="max-w-[1380px] mx-auto px-8 h-9 flex items-center justify-between gap-6">
+            <div className="flex items-center gap-5 min-w-0">
+              <button
+                type="button"
+                onClick={openAddressModal}
+                className="inline-flex items-center gap-1.5 hover:text-amber-200 transition cursor-pointer truncate max-w-[360px]"
+              >
+                <MapPin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="truncate">{userAddress}</span>
+              </button>
+              <span className="text-[#8F6E59] hidden xl:inline">|</span>
+              <span className="hidden xl:inline text-[#E6D5C3]">
+                {formatPrice(storeSettings.freeDeliveryThreshold)} dan yuqori buyurtmalarda bepul yetkazish · {storeSettings.workingHours}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-5 shrink-0">
+              {(isRestaurantPartner || canAccessAdmin) && (
+                <button
+                  type="button"
+                  onClick={openPartnerPortal}
+                  className="inline-flex items-center gap-1.5 text-amber-200 hover:text-white font-semibold cursor-pointer transition"
+                >
+                  <Store className="w-3.5 h-3.5" />
+                  <span>Restoran Kabineti</span>
+                </button>
+              )}
+              {canAccessAdmin && (
+                <button
+                  type="button"
+                  onClick={openAdminPanel}
+                  className="inline-flex items-center gap-1.5 text-amber-300 hover:text-white font-bold cursor-pointer transition"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>{isMasterAdmin ? "Master CRM" : "Admin CRM"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setActiveTab("favorites")}
+                className="inline-flex items-center gap-1.5 hover:text-amber-200 cursor-pointer transition"
+              >
+                <Bookmark className="w-3.5 h-3.5" />
+                <span>Sevimlilar ({favCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("profile")}
+                className="inline-flex items-center gap-1.5 hover:text-amber-200 cursor-pointer transition font-medium"
+              >
+                <User className="w-3.5 h-3.5" />
+                <span>{userName}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowUtilityBanner(false)}
+                aria-label="Yopish"
+                className="text-[#B89B87] hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Strictly 3-Zone Sticky Desktop Header */}
+      <header className="sticky top-0 z-30 bg-[#FAF6F0]/95 backdrop-blur-md border-b border-[#E6DACB]">
+        <div className="max-w-[1380px] mx-auto px-8 h-[72px] flex items-center justify-between gap-8">
+          {/* Zone 1: Brand Wordmark (1 line) */}
+          <button
+            type="button"
+            onClick={() => setActiveTab("home")}
+            className="flex items-center gap-3 cursor-pointer shrink-0 focus:outline-none"
+          >
+            <img
+              src="/assets/aistudio/sweetmarket_icon_trimmed.png"
+              alt=""
+              referrerPolicy="no-referrer"
+              className="w-9 h-9 object-contain"
+            />
+            <span className="font-display text-[23px] font-bold tracking-tight text-[#3B1B0B] whitespace-nowrap">
+              {storeSettings.storeName}
+            </span>
+          </button>
+
+          {/* Zone 2: 5 Single-Line Navigation Links */}
+          <nav className="flex items-center gap-8">
+            {[
+              { id: "home", label: "Asosiy" },
+              { id: "search", label: "Katalog" },
+              { id: "ai_cake", label: "AI Tort Studiyasi" },
+              { id: "restaurants", label: "Restoranlar" },
+              { id: "orders", label: activeOrdersCount > 0 ? `Buyurtmalar (${activeOrdersCount})` : "Buyurtmalar" },
+            ].map((nav) => {
+              const active = activeTab === nav.id;
+              return (
+                <button
+                  key={nav.id}
+                  type="button"
+                  onClick={() => setActiveTab(nav.id)}
+                  className={`py-2 text-[14.5px] font-semibold whitespace-nowrap border-b-2 transition cursor-pointer ${
+                    active
+                      ? "border-[#4B2510] text-[#23140B]"
+                      : "border-transparent text-[#6E5647] hover:text-[#23140B]"
+                  }`}
+                >
+                  {nav.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Primary Action CTA */}
+          <button
+            type="button"
+            onClick={() => setIsCartDrawerOpen(true)}
+            className="px-5 py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13.5px] font-semibold inline-flex items-center gap-2.5 transition cursor-pointer shrink-0 tabular-nums"
+          >
+            <ShoppingBag className="w-4 h-4" />
+            <span>Savatcha{cartCount > 0 ? ` · ${cartCount}` : ""}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Website Content */}
+      <main className="flex-1">
+        {/* ================= HOME VIEW (Max 4 Sections) ================= */}
+        {activeTab === "home" && (
+          <div>
+            {/* Section 1: Editorial Split Hero */}
+            <section className="max-w-[1380px] mx-auto px-8 pt-10 pb-14">
+              <div className="grid grid-cols-12 gap-10 items-center">
+                <div className="col-span-6 space-y-6 pr-4">
+                  <p className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#8A6D5B]">
+                    Toshkent Qandolat Uyi · {storeSettings.tagline}
+                  </p>
+                  <h1 className="font-display text-[clamp(2.5rem,3.6vw,3.75rem)] font-semibold text-[#23140B] leading-[1.07] tracking-tight text-balance">
+                    Mualliflik tortlari va bayram shirinliklari
+                  </h1>
+                  <p className="text-[16px] text-[#5D473A] leading-relaxed max-w-xl">
+                    Eng sara tabiiy masalliqlardan tayyorlangan tortlar, shokoladlar va sun&apos;iy intellekt yordamida loyihalanadigan maxsus buyurtmalar — to&apos;g&apos;ridan-to&apos;g&apos;ri hamkor qandolatchilardan.
+                  </p>
+
+                  <div className="flex items-center gap-4 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("search")}
+                      className="px-7 py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                    >
+                      <span>Katalogni ko&apos;rish</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("ai_cake")}
+                      className="px-6 py-3.5 rounded-xl bg-white hover:bg-[#F4ECE2] text-[#3B1B0B] border border-[#D8C9B8] text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                    >
+                      <Wand2 className="w-4 h-4 text-[#8A5127]" />
+                      <span>AI Tort Studiyasi</span>
+                    </button>
+                  </div>
+
+                  <div className="pt-6 border-t border-[#E6DACB] grid grid-cols-3 gap-6 text-[13px]">
+                    <div>
+                      <p className="font-bold text-[#23140B] tabular-nums">
+                        {formatPrice(storeSettings.freeDeliveryThreshold)}
+                      </p>
+                      <p className="text-[#6E5647] mt-0.5">dan bepul yetkazish</p>
+                    </div>
+                    <div>
+                      <p className="font-bold text-[#23140B]">Tez · O&apos;rtacha · Loob</p>
+                      <p className="text-[#6E5647] mt-0.5">3 xil yetkazish tezligi</p>
+                    </div>
+                    <div>
+                      <p className="font-bold text-[#23140B] tabular-nums">
+                        {storeSettings.cashbackPercent}% Cashback
+                      </p>
+                      <p className="text-[#6E5647] mt-0.5">har bir xariddan bonus</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="col-span-6">
+                  <div className="relative aspect-[4/3] rounded-3xl overflow-hidden bg-[#EDE2D4] border border-[#E6DACB]">
+                    <img
+                      src="/src/assets/images/hero_sweets_market_1796101392976.jpg"
+                      alt="SweetMarket shirinliklar kolleksiyasi"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#23140B]/60 via-transparent to-transparent" />
+                    {bannersList[0] ? (
+                      <div className="absolute bottom-6 left-6 right-6 flex items-end justify-between gap-4 text-white">
+                        <div>
+                          <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-amber-200">
+                            {bannersList[0].discountLabel || "Mavsumiy taklif"}
+                          </p>
+                          <h2 className="font-display text-2xl font-semibold mt-1">
+                            {bannersList[0].title}
+                          </h2>
+                          {bannersList[0].subtitle && (
+                            <p className="text-[13px] text-amber-100/90 mt-1 line-clamp-1">
+                              {bannersList[0].subtitle}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (bannersList[0].promoCode) {
+                              onRedeemBannerPromo(bannersList[0].promoCode);
+                            } else {
+                              setActiveTab("search");
+                            }
+                          }}
+                          className="px-4 py-2 rounded-xl bg-white text-[#3B1B0B] text-[13px] font-semibold hover:bg-amber-50 transition cursor-pointer shrink-0"
+                        >
+                          {bannersList[0].ctaText || "Ko'rish"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="absolute bottom-6 left-6 text-white">
+                        <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-amber-200">
+                          Yangi pishirilgan kolleksiya
+                        </p>
+                        <p className="font-display text-xl font-semibold mt-0.5">
+                          Har kuni 09:00 dan yangi mahsulotlar
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Section 2: Featured Collection Grid */}
+            <section className="max-w-[1380px] mx-auto px-8 py-12 border-t border-[#E6DACB]">
+              <div className="flex flex-wrap items-end justify-between gap-6 mb-8">
+                <div>
+                  <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                    Katalog tanlovi
+                  </p>
+                  <h2 className="font-display text-3xl font-semibold text-[#23140B] mt-1">
+                    Saralangan Mahsulotlar
+                  </h2>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="relative w-64">
+                    <Search className="w-4 h-4 text-[#8A6D5B] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Mahsulot izlash..."
+                      className="w-full bg-white border border-[#E0D2C1] rounded-xl pl-10 pr-8 py-2 text-[13px] text-[#23140B] placeholder-[#9D8576] focus:outline-none focus:border-[#4B2510]"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        aria-label="Tozalash"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8A6D5B] hover:text-[#23140B] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 bg-[#F4ECE2] p-1 rounded-xl border border-[#E6DACB]">
+                    {categoryNames.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSelectedCategory(cat)}
+                        className={`px-3.5 py-1.5 rounded-lg text-[13px] font-semibold transition cursor-pointer ${
+                          selectedCategory === cat
+                            ? "bg-white text-[#23140B] shadow-2xs"
+                            : "text-[#6E5647] hover:text-[#23140B]"
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {isBootstrapping ? (
+                <div className="grid grid-cols-3 gap-7">
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <div
+                      key={n}
+                      className="h-[360px] rounded-2xl bg-[#F4ECE2] border border-[#E6DACB]"
+                    />
+                  ))}
+                </div>
+              ) : filteredProducts.length > 0 ? (
+                <>
+                  <div className="grid grid-cols-3 gap-7">
+                    {filteredProducts.slice(0, 9).map((p) => renderProductCard(p))}
+                  </div>
+                  {filteredProducts.length > 9 && (
+                    <div className="mt-10 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("search")}
+                        className="px-7 py-3 rounded-xl border border-[#D8C9B8] bg-white hover:bg-[#F4ECE2] text-[#3B1B0B] text-[14px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                      >
+                        <span>Barcha {filteredProducts.length} ta mahsulotni ko&apos;rish</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="bg-white rounded-2xl p-12 border border-[#E6DACB] text-center space-y-3">
+                  <p className="text-[15px] font-semibold text-[#23140B]">
+                    {dbConnected
+                      ? "Tanlangan filtrlar bo'yicha mahsulot topilmadi."
+                      : "Ma'lumotlar bazasiga ulanib bo'lmadi."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory("Barchasi");
+                      setSearchQuery("");
+                      onRefreshBootstrap();
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-[#4B2510] text-white text-[13px] font-semibold cursor-pointer"
+                  >
+                    Filtrlarni tozalash
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Section 3: AI Tort Studio & Partner Bakeries Craftsmanship Band */}
+            <section className="bg-[#F4ECE2] border-t border-[#E6DACB] py-14">
+              <div className="max-w-[1380px] mx-auto px-8 grid grid-cols-12 gap-10 items-center">
+                <div className="col-span-6 space-y-5">
+                  <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                    Sun&apos;iy intellekt va Hamkor qandolatchilar
+                  </p>
+                  <h2 className="font-display text-3xl font-semibold text-[#23140B] leading-tight text-balance">
+                    Orzuingizdagi tortni yarating — narxni ustalar tasdiqlaydi
+                  </h2>
+                  <p className="text-[15px] text-[#5D473A] leading-relaxed">
+                    AI Tort Studiyasida ta&apos;m, og&apos;irlik va bezakni tanlang. Tizim taxminiy bozor narxini hisoblaydi va dizayningizga eng mos hamkor qandolatchilik restoranini tavsiya qiladi. Ariza yuborilgach, restoran egasi Telegram orqali aniq yakuniy narx va tayyorlash vaqtini tasdiqlaydi.
+                  </p>
+                  <div className="grid grid-cols-2 gap-4 pt-2">
+                    {restaurantsList.slice(0, 2).map((rest) => (
+                      <div
+                        key={rest.id}
+                        className="bg-white rounded-xl p-4 border border-[#E6DACB]"
+                      >
+                        <p className="text-[14px] font-bold text-[#23140B]">{rest.name}</p>
+                        <p className="text-[12.5px] text-[#6E5647] mt-1">
+                          {rest.rating} ★ · {rest.address}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-4 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("ai_cake")}
+                      className="px-6 py-3 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4 text-amber-300" />
+                      <span>Tort Loyihalashni Boshlash</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("restaurants")}
+                      className="text-[14px] font-semibold text-[#4B2510] hover:underline cursor-pointer"
+                    >
+                      Barcha restoranlar ({restaurantsList.length})
+                    </button>
+                  </div>
+                </div>
+
+                <div className="col-span-6 grid grid-cols-2 gap-5">
+                  <div className="aspect-[4/5] rounded-2xl overflow-hidden border border-[#E0D2C1]">
+                    <img
+                      src="/src/assets/images/product_cake_birthday_1796101392891.jpg"
+                      alt="Maxsus bayram torti"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="aspect-[4/5] rounded-2xl overflow-hidden border border-[#E0D2C1] mt-8">
+                    <img
+                      src="/src/assets/images/product_chocolates_1796101392911.jpg"
+                      alt="Artisanal shokoladlar"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ================= CATALOG VIEW ("search") ================= */}
+        {activeTab === "search" && (
+          <section className="max-w-[1380px] mx-auto px-8 py-10">
+            <div className="flex items-end justify-between border-b border-[#E6DACB] pb-6 mb-8">
+              <div>
+                <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                  To&apos;liq assortiment
+                </p>
+                <h1 className="font-display text-4xl font-semibold text-[#23140B] mt-1">
+                  Shirinliklar Katalogi
+                </h1>
+              </div>
+              <p className="text-[14px] font-semibold text-[#6E5647] tabular-nums">
+                {sortedCatalogProducts.length} ta mahsulot ko&apos;rsatilmoqda
+              </p>
+            </div>
+
+            <div className="grid grid-cols-12 gap-8 items-start">
+              {/* Left Sticky Filter Sidebar */}
+              <aside className="col-span-3 sticky top-24 bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-6">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
+                    Qidiruv
+                  </label>
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Nomi yoki restoran..."
+                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl pl-9 pr-8 py-2.5 text-[13px] focus:outline-none focus:border-[#4B2510]"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8A6D5B] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2.5">
+                    Kategoriyalar
+                  </p>
+                  <div className="space-y-1">
+                    {categoryNames.map((cat) => {
+                      const count =
+                        cat === "Barchasi"
+                          ? productsList.length
+                          : productsList.filter((p) => p.category === cat).length;
+                      const active = selectedCategory === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setSelectedCategory(cat)}
+                          className={`w-full px-3 py-2 rounded-xl text-[13.5px] font-semibold flex items-center justify-between transition cursor-pointer ${
+                            active
+                              ? "bg-[#4B2510] text-white"
+                              : "text-[#3B1B0B] hover:bg-[#FAF6F0]"
+                          }`}
+                        >
+                          <span>{cat}</span>
+                          <span className={`text-[12px] tabular-nums ${active ? "text-amber-200" : "text-[#8A6D5B]"}`}>
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
+                    Saralash
+                  </label>
+                  <select
+                    value={catalogSort}
+                    onChange={(e) => setCatalogSort(e.target.value as typeof catalogSort)}
+                    className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3 py-2.5 text-[13px] font-semibold text-[#23140B]"
+                  >
+                    <option value="default">Tavsiya etilgan</option>
+                    <option value="rating">Yuqori reyting</option>
+                    <option value="price_asc">Arzonroq avval</option>
+                    <option value="price_desc">Qimmatroq avval</option>
+                  </select>
+                </div>
+
+                <label className="flex items-center justify-between pt-2 border-t border-[#F1E8DC] cursor-pointer">
+                  <span className="text-[13px] font-semibold text-[#23140B]">
+                    Faqat maxsus takliflar
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={onlySpecialOffers}
+                    onChange={(e) => setOnlySpecialOffers(e.target.checked)}
+                    className="w-4 h-4 accent-[#4B2510]"
+                  />
+                </label>
+
+                {(searchQuery || selectedCategory !== "Barchasi" || onlySpecialOffers) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setSelectedCategory("Barchasi");
+                      setOnlySpecialOffers(false);
+                      setCatalogSort("default");
+                    }}
+                    className="w-full py-2.5 rounded-xl border border-[#D8C9B8] text-[12.5px] font-semibold text-[#4B2510] hover:bg-[#FAF6F0] cursor-pointer"
+                  >
+                    Filtrlarni tozalash
+                  </button>
+                )}
+              </aside>
+
+              {/* Right Product Grid */}
+              <div className="col-span-9">
+                {sortedCatalogProducts.length > 0 ? (
+                  <div className="grid grid-cols-3 gap-6">
+                    {sortedCatalogProducts.map((p) => renderProductCard(p))}
+                  </div>
+                ) : (
+                  <div className="bg-white rounded-2xl p-14 border border-[#E6DACB] text-center space-y-3">
+                    <p className="font-display text-2xl font-semibold text-[#23140B]">
+                      Mos shirinlik topilmadi
+                    </p>
+                    <p className="text-[14px] text-[#6E5647]">
+                      Qidiruv so&apos;zini yoki kategoriya filtrini o&apos;zgartirib ko&apos;ring.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ================= AI TORT STUDIYASI ================= */}
+        {activeTab === "ai_cake" && (
+          <section className="max-w-[1380px] mx-auto px-8 py-10 space-y-12">
+            <div className="border-b border-[#E6DACB] pb-6 flex items-end justify-between gap-6">
+              <div>
+                <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                  Shaxsiy Dizayn va Hamkor Baholashi
+                </p>
+                <h1 className="font-display text-4xl font-semibold text-[#23140B] mt-1">
+                  AI Tort Studiyasi
+                </h1>
+              </div>
+              <p className="text-[13.5px] text-[#6E5647] max-w-md text-right">
+                Sun&apos;iy intellekt dizayn yaratadi va taxminiy bozor oralig&apos;ini beradi; yakuniy narxni tanlangan restoran egasi belgilaydi.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-12 gap-8 items-start">
+              {/* Left Configurator (7 cols) */}
+              <div className="col-span-7 bg-white rounded-2xl p-7 border border-[#E6DACB] space-y-6">
+                <div>
+                  <label className="block text-[12px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2.5">
+                    AI Rasm Generatsiya Modeli
+                  </label>
+                  <div className="grid grid-cols-3 gap-3">
+                    {[
+                      {
+                        id: "black-forest-labs/FLUX.1-schnell" as const,
+                        name: "FLUX.1 Schnell",
+                        desc: "Tezkor Studio",
+                      },
+                      {
+                        id: "black-forest-labs/FLUX.1-dev" as const,
+                        name: "FLUX.1 Dev",
+                        desc: "Pro Sifat",
+                      },
+                      {
+                        id: "gpt-image-2.5-flare" as const,
+                        name: "GPT Image 2.5",
+                        desc: "OpenAI HD",
+                      },
+                    ].map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setSelectedAiModel(m.id)}
+                        className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                          selectedAiModel === m.id
+                            ? "bg-[#4B2510] text-white border-[#4B2510]"
+                            : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
+                        }`}
+                      >
+                        <span className="block text-[13.5px] font-bold">{m.name}</span>
+                        <span
+                          className={`text-[11.5px] block mt-0.5 ${
+                            selectedAiModel === m.id ? "text-amber-200" : "text-[#6E5647]"
+                          }`}
+                        >
+                          {m.desc}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
+                      Asosiy Ta&apos;m
+                    </label>
+                    <select
+                      value={cakeFlavor}
+                      onChange={(e) => setCakeFlavor(e.target.value)}
+                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
+                    >
+                      <option value="Shokoladli">Shokoladli Truffle</option>
+                      <option value="Vanilli">Vanilli Qaymoqli</option>
+                      <option value="Mevali">Mevali Yogurt</option>
+                      <option value="Asalli Medovik">Asalli Medovik</option>
+                      <option value="Pistali">Xandon Pistali</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
+                      Hajmi va Porsiya
+                    </label>
+                    <select
+                      value={cakeSize}
+                      onChange={(e) => setCakeSize(e.target.value)}
+                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
+                    >
+                      <option value="1 kg">1 kg (6–8 kishi)</option>
+                      <option value="1.5 kg">1.5 kg (10–12 kishi)</option>
+                      <option value="2.5 kg">2.5 kg (18–22 kishi)</option>
+                      <option value="3 Qavatli VIP">3 Qavatli VIP (35+ kishi)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
+                      Bezak (Topping)
+                    </label>
+                    <select
+                      value={cakeTopping}
+                      onChange={(e) => setCakeTopping(e.target.value)}
+                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
+                    >
+                      <option value="Mevali va Oltin">Mevalar va Oltin barg</option>
+                      <option value="Makaron va Gullar">Makaron va Gullar</option>
+                      <option value="Shokoladli Glazur">Qora shokolad glazur</option>
+                      <option value="Velvet Krem">Qizil baxmal krem</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
+                      Bayram / Tadbir
+                    </label>
+                    <select
+                      value={cakeOccasion}
+                      onChange={(e) => setCakeOccasion(e.target.value)}
+                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
+                    >
+                      <option value="Tug'ilgan kun">Tug&apos;ilgan kun</option>
+                      <option value="To'y va Marosim">To&apos;y va Marosim</option>
+                      <option value="Bayramona tantana">Bayramona tantana</option>
+                      <option value="VIP sovg'a">VIP sovg&apos;a</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
+                    Qo&apos;shimcha dizayn tafsiloti (ixtiyoriy)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={customCakePrompt}
+                    onChange={(e) => setCustomCakePrompt(e.target.value)}
+                    placeholder="Masalan: oq krem ustida oltin bezaklar, qulupnay va malinali qatlam..."
+                    className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl p-3.5 text-[13.5px] resize-none focus:outline-none focus:border-[#4B2510]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
+                    Namuna rasm yuklash (ixtiyoriy)
+                  </label>
+                  <input
+                    ref={desktopCakeInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) onUploadCakeRefImage(f);
+                      e.target.value = "";
+                    }}
+                  />
+                  <div className="flex items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={() => desktopCakeInputRef.current?.click()}
+                      className="flex-1 py-3 px-4 bg-[#FAF6F0] hover:bg-[#F4ECE2] border border-dashed border-[#C7B39E] rounded-xl text-[13px] font-semibold text-[#4B2510] flex items-center justify-center gap-2 cursor-pointer transition"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                      <span>
+                        {refImageBase64
+                          ? "Namuna rasm biriktirildi (Almashtirish)"
+                          : "O'z namunangizni yuklang"}
+                      </span>
+                    </button>
+                    {(refImageBase64 || customCakeImageUrl) && (
+                      <img
+                        src={refImageBase64 || customCakeImageUrl || ""}
+                        alt="Namuna"
+                        referrerPolicy="no-referrer"
+                        className="w-16 h-12 rounded-xl object-cover border border-[#E0D2C1]"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl p-3.5 flex items-start gap-2.5 text-[12.5px] text-[#5D473A]">
+                  <ShieldCheck className="w-4 h-4 text-[#4B2510] shrink-0 mt-0.5" />
+                  <span>
+                    Sun&apos;iy intellekt faqat taxminiy narx oralig&apos;ini hisoblaydi va eng mos hamkor restoranni tanlaydi. Yakuniy aniq narxni restoran egasi arizangizga javoban tasdiqlaydi.
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isGeneratingAiCake}
+                  onClick={handleGenerateAiCake}
+                  className="w-full py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14.5px] font-semibold flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
+                >
+                  {isGeneratingAiCake ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>AI tort rasmini yaratmoqda...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4 text-amber-300" />
+                      <span>AI Tort Rasmini Yaratish</span>
+                    </>
+                  )}
+                </button>
+
+                {aiCakeError && (
+                  <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-[13px] text-rose-700 font-semibold">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{aiCakeError}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Result & Quote Submission Panel (5 cols) */}
+              <div className="col-span-5 sticky top-24 bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-5">
+                {generatedCakeResult && generatedCakeResult.imageUrl ? (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12.5px] font-bold text-emerald-700 inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>AI Tort Dizayni Tayyor</span>
+                      </span>
+                      <span className="text-[12px] font-semibold text-[#6E5647]">
+                        {generatedCakeResult.aiModel === "black-forest-labs/FLUX.1-dev"
+                          ? "FLUX.1 Dev"
+                          : generatedCakeResult.aiModel === "gpt-image-2.5-flare"
+                          ? "GPT Image 2.5"
+                          : "FLUX.1 Schnell"}
+                      </span>
+                    </div>
+
+                    <div className="aspect-square rounded-xl overflow-hidden border border-[#E6DACB] bg-[#FAF6F0]">
+                      <img
+                        src={generatedCakeResult.imageUrl}
+                        alt={`${generatedCakeResult.flavor} AI Tort`}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+
+                    <div>
+                      <h3 className="font-display text-2xl font-semibold text-[#23140B]">
+                        {generatedCakeResult.flavor} · {generatedCakeResult.size}
+                      </h3>
+                      <p className="text-[13px] text-[#6E5647] mt-1">
+                        {generatedCakeResult.topping} · {generatedCakeResult.occasion}
+                      </p>
+                    </div>
+
+                    <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl p-4 space-y-2.5 text-[13px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#6E5647]">AI taxminiy baho</span>
+                        <span className="font-bold text-[#3B1B0B] tabular-nums">
+                          ~{Number(generatedCakeResult.estimatedMinPrice || 180000).toLocaleString()} –{" "}
+                          {Number(generatedCakeResult.estimatedMaxPrice || 260000).toLocaleString()} so&apos;m
+                        </span>
+                      </div>
+                      <p className="text-[11.5px] text-[#8A6D5B]">
+                        Faqat bozor taxmini. Aniq yakuniy narxni restoran egasi tasdiqlaydi.
+                      </p>
+                      <div className="border-t border-[#E6DACB] pt-2.5 space-y-1">
+                        <p className="font-bold text-[#3B1B0B] flex items-center gap-1.5">
+                          <Store className="w-4 h-4 shrink-0" />
+                          <span>
+                            AI Mos Restorani: {generatedCakeResult.matchedRestaurantName || "Tanlanmoqda"}
+                          </span>
+                        </p>
+                        {generatedCakeResult.aiMatchReason && (
+                          <p className="text-[12px] text-[#5D473A] leading-snug">
+                            {generatedCakeResult.aiMatchReason}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {generatedCakeResult.quoteStatus === "quoted" &&
+                    generatedCakeResult.ownerQuotedPrice ? (
+                      <div className="space-y-3">
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-[13px] space-y-1">
+                          <div className="flex items-center justify-between font-bold text-emerald-900">
+                            <span>Tasdiqlangan narx</span>
+                            <span className="text-base tabular-nums">
+                              {formatPrice(Number(generatedCakeResult.ownerQuotedPrice))}
+                            </span>
+                          </div>
+                          {generatedCakeResult.ownerPrepTime && (
+                            <p className="text-emerald-800">
+                              Tayyorlash vaqti: {generatedCakeResult.ownerPrepTime}
+                            </p>
+                          )}
+                          {generatedCakeResult.ownerNote && (
+                            <p className="text-emerald-800">Izoh: {generatedCakeResult.ownerNote}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            addToCart(
+                              `AI Tort (Tasdiqlangan): ${generatedCakeResult.flavor} (${generatedCakeResult.size})`,
+                              Number(generatedCakeResult.ownerQuotedPrice),
+                              generatedCakeResult.imageUrl || DEFAULT_FOOD_IMAGE,
+                              undefined,
+                              { aiCakeId: generatedCakeResult.id }
+                            )
+                          }
+                          className="w-full py-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[13.5px] font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+                        >
+                          <ShoppingBag className="w-4 h-4" />
+                          <span>
+                            Tasdiqlangan Narxda Savatga ({formatPrice(Number(generatedCakeResult.ownerQuotedPrice))})
+                          </span>
+                        </button>
+                      </div>
+                    ) : generatedCakeResult.quoteStatus === "pending_quote" ? (
+                      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3 text-[13px]">
+                        <div className="flex items-center gap-2 font-bold text-amber-900">
+                          <Clock className="w-4 h-4 shrink-0" />
+                          <span>Ariza restoranga yuborilgan. Narx kutilmoqda...</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onRefreshBootstrap}
+                          className="w-full py-2.5 bg-white border border-amber-300 text-[#4B2510] text-[12.5px] font-bold rounded-xl cursor-pointer hover:bg-amber-100/60"
+                        >
+                          Holatni Yangilash
+                        </button>
+                      </div>
+                    ) : generatedCakeResult.quoteStatus === "ordered" ? (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-center text-[13px] font-bold text-emerald-800">
+                        Ushbu tort buyurtma qilingan!
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {generatedCakeResult.quoteStatus === "rejected" &&
+                          generatedCakeResult.ownerNote && (
+                            <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-[12.5px] text-rose-700 font-semibold">
+                              Avvalgi ariza rad etildi: {generatedCakeResult.ownerNote}
+                            </div>
+                          )}
+                        {restaurantsList.length > 0 && (
+                          <div>
+                            <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1">
+                              Restoranni tanlash
+                            </label>
+                            <select
+                              value={
+                                selectedQuoteRestaurantId ??
+                                generatedCakeResult.matchedRestaurantId ??
+                                ""
+                              }
+                              onChange={(e) =>
+                                setSelectedQuoteRestaurantId(Number(e.target.value))
+                              }
+                              className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3 py-2.5 text-[13px] font-semibold"
+                            >
+                              {restaurantsList.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.name} ({r.rating} ★)
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        <input
+                          type="text"
+                          value={quoteRequestNote}
+                          onChange={(e) => setQuoteRequestNote(e.target.value)}
+                          placeholder="Restoran uchun qo'shimcha talab (ixtiyoriy)"
+                          className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            !generatedCakeResult.id ||
+                            isSubmittingQuoteId === generatedCakeResult.id
+                          }
+                          onClick={() =>
+                            generatedCakeResult.id &&
+                            handleSubmitAiCakeQuote(
+                              generatedCakeResult.id,
+                              selectedQuoteRestaurantId ??
+                                generatedCakeResult.matchedRestaurantId,
+                              quoteRequestNote
+                            )
+                          }
+                          className="w-full py-3.5 bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13.5px] font-semibold rounded-xl flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
+                        >
+                          <Send className="w-4 h-4" />
+                          <span>
+                            {isSubmittingQuoteId === generatedCakeResult.id
+                              ? "Ariza yuborilmoqda..."
+                              : "Restoranga Ariza Yuborish (Narx So'rash)"}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="py-12 text-center space-y-4">
+                    <div className="w-16 h-16 rounded-2xl bg-[#F4ECE2] text-[#4B2510] flex items-center justify-center mx-auto border border-[#E6DACB]">
+                      <BrainCircuit className="w-8 h-8" />
+                    </div>
+                    <h3 className="font-display text-2xl font-semibold text-[#23140B]">
+                      Jonli Dizayn Oynasi
+                    </h3>
+                    <p className="text-[13.5px] text-[#6E5647] leading-relaxed">
+                      Chap panelda tort parametrlarini tanlang va generatsiya tugmasini bosing. Yaratilgan tort, AI taxminiy bahosi va mos restoran shu yerda chiqadi.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* AI Cakes History & Quotes Gallery */}
+            {aiCakesList.length > 0 && (
+              <div className="space-y-5 pt-4 border-t border-[#E6DACB]">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-2xl font-semibold text-[#23140B]">
+                    AI Tortlarim va Arizalarim
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={onRefreshBootstrap}
+                    className="text-[13px] font-semibold text-[#4B2510] hover:underline cursor-pointer"
+                  >
+                    Holatni yangilash
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-6">
+                  {aiCakesList.slice(0, 9).map((cake, idx) => {
+                    const qStatus = cake.quoteStatus || "generated";
+                    return (
+                      <div
+                        key={cake.id || idx}
+                        onClick={() => {
+                          if (cake.imageUrl) {
+                            setGeneratedCakeResult(cake);
+                            setSelectedQuoteRestaurantId(
+                              cake.matchedRestaurantId ?? restaurantsList[0]?.id ?? null
+                            );
+                          }
+                        }}
+                        className="bg-white rounded-2xl border border-[#E6DACB] overflow-hidden flex flex-col justify-between cursor-pointer hover:shadow-md transition"
+                      >
+                        <div>
+                          <div className="aspect-[4/3] bg-[#F4ECE2] overflow-hidden">
+                            <img
+                              src={cake.imageUrl || DEFAULT_FOOD_IMAGE}
+                              alt={cake.flavor}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="p-5 space-y-1.5">
+                            <p className="text-[11.5px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                              {quoteStatusText(qStatus)}
+                              {cake.matchedRestaurantName ? ` · ${cake.matchedRestaurantName}` : ""}
+                            </p>
+                            <h3 className="font-semibold text-[16px] text-[#23140B] truncate">
+                              {cake.flavor} · {cake.size}
+                            </h3>
+                            <p className="text-[13px] text-[#6E5647] truncate">
+                              {cake.topping} · {cake.occasion || "Bayram"}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="px-5 pb-5 pt-3 border-t border-[#F1E8DC]">
+                          {qStatus === "quoted" && cake.ownerQuotedPrice ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addToCart(
+                                  `AI Tort (Tasdiqlangan): ${cake.flavor} (${cake.size})`,
+                                  Number(cake.ownerQuotedPrice),
+                                  cake.imageUrl || DEFAULT_FOOD_IMAGE,
+                                  undefined,
+                                  { aiCakeId: cake.id }
+                                );
+                              }}
+                              className="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[13px] font-semibold cursor-pointer tabular-nums"
+                            >
+                              {formatPrice(Number(cake.ownerQuotedPrice))} · Savatga
+                            </button>
+                          ) : qStatus === "pending_quote" ? (
+                            <p className="text-[12.5px] font-semibold text-amber-800 py-1.5 text-center">
+                              Restoran narx kiritishi kutilmoqda
+                            </p>
+                          ) : qStatus === "ordered" ? (
+                            <p className="text-[12.5px] font-semibold text-emerald-700 py-1.5 text-center">
+                              Buyurtma qilingan
+                            </p>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!cake.id || isSubmittingQuoteId === cake.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (cake.id) {
+                                  handleSubmitAiCakeQuote(cake.id, cake.matchedRestaurantId);
+                                }
+                              }}
+                              className="w-full py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#F4ECE2] border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold cursor-pointer"
+                            >
+                              {isSubmittingQuoteId === cake.id
+                                ? "Yuborilmoqda..."
+                                : `Ariza yuborish (~${Math.round(Number(cake.estimatedMinPrice || 180000) / 1000)}k so'm)`}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================= RESTAURANTS VIEW ================= */}
+        {activeTab === "restaurants" && (
+          <section className="max-w-[1380px] mx-auto px-8 py-10 space-y-8">
+            <div className="border-b border-[#E6DACB] pb-6 flex items-end justify-between gap-6">
+              <div>
+                <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                  Tasdiqlangan Hamkorlar
+                </p>
+                <h1 className="font-display text-4xl font-semibold text-[#23140B] mt-1">
+                  Qandolatchilik Restoranlari
+                </h1>
+              </div>
+              {(isRestaurantPartner || canAccessAdmin) && (
+                <button
+                  type="button"
+                  onClick={openPartnerPortal}
+                  className="px-5 py-2.5 rounded-xl bg-[#4B2510] text-white text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Store className="w-4 h-4" />
+                  <span>Restoran Arizalari Kabineti</span>
+                </button>
+              )}
+            </div>
+
+            {restaurantsList.length > 0 ? (
+              <div className="grid grid-cols-3 gap-7">
+                {restaurantsList.map((rest) => (
+                  <article
+                    key={rest.id}
+                    className="bg-white rounded-2xl p-6 border border-[#E6DACB] flex flex-col justify-between space-y-5"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="w-11 h-11 rounded-xl bg-[#F4ECE2] text-[#4B2510] flex items-center justify-center shrink-0">
+                          <Store className="w-5 h-5" />
+                        </div>
+                        <span className="text-[13px] font-bold text-[#3B1B0B] tabular-nums">
+                          {rest.rating} ★
+                        </span>
+                      </div>
+                      <div>
+                        <h3 className="font-display text-2xl font-semibold text-[#23140B]">
+                          {rest.name}
+                        </h3>
+                        {rest.description && (
+                          <p className="text-[13.5px] text-[#5D473A] mt-2 leading-relaxed">
+                            {rest.description}
+                          </p>
+                        )}
+                      </div>
+                      <div className="pt-2 space-y-1.5 text-[13px] text-[#6E5647]">
+                        <p className="flex items-center gap-2">
+                          <MapPin className="w-4 h-4 text-[#8A5127] shrink-0" />
+                          <span>{rest.address}</span>
+                        </p>
+                        {rest.phone && (
+                          <p className="flex items-center gap-2 tabular-nums">
+                            <Phone className="w-4 h-4 text-[#8A5127] shrink-0" />
+                            <span>{rest.phone}</span>
+                          </p>
+                        )}
+                        {rest.specialties?.length > 0 && (
+                          <p className="text-[12.5px] text-[#4B2510] font-medium pt-1">
+                            Yo&apos;nalishlar: {rest.specialties.join(" · ")}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedQuoteRestaurantId(rest.id);
+                        setActiveTab("ai_cake");
+                        showToastMsg(`${rest.name} tanlandi — AI tort dizaynini yarating!`);
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold transition cursor-pointer"
+                    >
+                      Shu restoranda AI tort buyurtma qilish
+                    </button>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="bg-white rounded-2xl p-12 border border-[#E6DACB] text-center">
+                <p className="text-[15px] text-[#6E5647]">Hozircha faol restoranlar topilmadi.</p>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================= ORDERS VIEW ================= */}
+        {activeTab === "orders" && (
+          <section className="max-w-[1380px] mx-auto px-8 py-10 space-y-8">
+            <div className="border-b border-[#E6DACB] pb-6 flex flex-wrap items-end justify-between gap-6">
+              <div>
+                <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                  Jonli kuzatuv va tarix
+                </p>
+                <h1 className="font-display text-4xl font-semibold text-[#23140B] mt-1">
+                  Buyurtmalarim ({ordersList.length})
+                </h1>
+              </div>
+
+              <div className="flex items-center gap-1.5 bg-[#F4ECE2] p-1 rounded-xl border border-[#E6DACB]">
+                {[
+                  { id: "all" as const, label: "Barchasi" },
+                  { id: "active" as const, label: "Faol" },
+                  { id: "done" as const, label: "Yetkazilgan" },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setOrderFilter(tab.id)}
+                    className={`px-4 py-1.5 rounded-lg text-[13px] font-semibold transition cursor-pointer ${
+                      orderFilter === tab.id
+                        ? "bg-white text-[#23140B] shadow-2xs"
+                        : "text-[#6E5647] hover:text-[#23140B]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {ordersList.filter((ord) => {
+              if (orderFilter === "active")
+                return (
+                  ord.rawStatus !== "completed" &&
+                  ord.rawStatus !== "delivered" &&
+                  ord.rawStatus !== "cancelled"
+                );
+              if (orderFilter === "done")
+                return ord.rawStatus === "completed" || ord.rawStatus === "delivered";
+              return true;
+            }).length > 0 ? (
+              <div className="grid grid-cols-2 gap-6">
+                {ordersList
+                  .filter((ord) => {
+                    if (orderFilter === "active")
+                      return (
+                        ord.rawStatus !== "completed" &&
+                        ord.rawStatus !== "delivered" &&
+                        ord.rawStatus !== "cancelled"
+                      );
+                    if (orderFilter === "done")
+                      return ord.rawStatus === "completed" || ord.rawStatus === "delivered";
+                    return true;
+                  })
+                  .map((ord) => {
+                    const isDone = ord.rawStatus === "completed" || ord.rawStatus === "delivered";
+                    const isCancelled = ord.rawStatus === "cancelled";
+                    const stageIndex = isDone
+                      ? 3
+                      : ord.rawStatus === "delivering"
+                      ? 2
+                      : ord.rawStatus === "preparing"
+                      ? 1
+                      : 0;
+                    return (
+                      <div
+                        key={ord.id}
+                        className="bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-5 flex flex-col justify-between"
+                      >
+                        <div className="space-y-4">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <span className="font-mono-num text-[15px] font-bold text-[#3B1B0B]">
+                                {ord.orderNumber}
+                              </span>
+                              <span className="text-[12.5px] text-[#8A6D5B] ml-3">
+                                {ord.dateLabel}
+                              </span>
+                            </div>
+                            <span
+                              className={`text-[12.5px] font-bold ${
+                                isDone
+                                  ? "text-emerald-700"
+                                  : isCancelled
+                                  ? "text-rose-700"
+                                  : "text-amber-800"
+                              }`}
+                            >
+                              {ord.status}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-4">
+                            <img
+                              src={ord.image}
+                              alt={ord.orderNumber}
+                              referrerPolicy="no-referrer"
+                              className="w-16 h-16 rounded-xl object-cover shrink-0 bg-[#F4ECE2]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[14px] font-semibold text-[#23140B]">
+                                {ord.summary}
+                              </p>
+                              <p className="text-[12.5px] text-[#6E5647] mt-1 truncate">
+                                {ord.deliveryAddress}
+                              </p>
+                            </div>
+                          </div>
+
+                          {!isCancelled && (
+                            <div className="bg-[#FAF6F0] rounded-xl p-3 border border-[#EFE6DA] grid grid-cols-3 gap-2 text-center">
+                              {[
+                                { label: "Qabul qilindi" },
+                                { label: "Tayyorlanmoqda" },
+                                { label: isDone ? "Yetkazildi" : "Yo'lda" },
+                              ].map((step, idx) => (
+                                <div key={step.label} className="space-y-1.5">
+                                  <div
+                                    className={`h-1.5 rounded-full ${
+                                      isDone
+                                        ? "bg-emerald-600"
+                                        : idx < stageIndex
+                                        ? "bg-[#4B2510]"
+                                        : idx === stageIndex
+                                        ? "bg-amber-600"
+                                        : "bg-[#E2D6C8]"
+                                    }`}
+                                  />
+                                  <span className="block text-[11px] font-semibold text-[#5D473A]">
+                                    {step.label}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="pt-4 border-t border-[#F1E8DC] flex items-center justify-between">
+                          <div>
+                            <p className="text-[11.5px] text-[#8A6D5B]">To&apos;lov: {ord.paymentMethod}</p>
+                            <p className="text-[17px] font-bold text-[#3B1B0B] tabular-nums">
+                              {formatPrice(ord.totalAmount)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleReorder(ord)}
+                            className="px-4 py-2 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Qayta buyurtma</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            ) : (
+              <div className="bg-white rounded-2xl p-14 border border-[#E6DACB] text-center space-y-3">
+                <Package className="w-10 h-10 text-[#8A6D5B] mx-auto" />
+                <h3 className="font-display text-2xl font-semibold text-[#23140B]">
+                  Buyurtmalar hozircha yo&apos;q
+                </h3>
+                <p className="text-[14px] text-[#6E5647]">
+                  Katalogdan birinchi shirinlikni buyurtma qiling.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("search")}
+                  className="px-6 py-2.5 rounded-xl bg-[#4B2510] text-white text-[13.5px] font-semibold cursor-pointer"
+                >
+                  Katalogga o&apos;tish
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================= FAVORITES VIEW ================= */}
+        {activeTab === "favorites" && (() => {
+          const savedItems = productsList.filter((p) => favorites[p.id]);
+          const filteredSaved = savedItems
+            .filter((p) => favCategory === "Barchasi" || p.category === favCategory)
+            .sort((a, b) => {
+              if (favSort === "price_asc") return a.price - b.price;
+              if (favSort === "price_desc") return b.price - a.price;
+              if (favSort === "rating") return b.rating - a.rating;
+              return 0;
+            });
+          const totalSavedValue = savedItems.reduce((s, p) => s + p.price, 0);
+
+          return (
+            <section className="max-w-[1380px] mx-auto px-8 py-10 space-y-8">
+              <div className="border-b border-[#E6DACB] pb-6 flex flex-wrap items-end justify-between gap-6">
+                <div>
+                  <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                    Shaxsiy to&apos;plam · {formatPrice(totalSavedValue)}
+                  </p>
+                  <h1 className="font-display text-4xl font-semibold text-[#23140B] mt-1">
+                    Sevimlilar ({savedItems.length})
+                  </h1>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5 bg-[#F4ECE2] p-1 rounded-xl border border-[#E6DACB]">
+                    {categoryNames.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setFavCategory(cat)}
+                        className={`px-3 py-1.5 rounded-lg text-[12.5px] font-semibold cursor-pointer ${
+                          favCategory === cat ? "bg-white text-[#23140B]" : "text-[#6E5647]"
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const order: Array<typeof favSort> = ["default", "rating", "price_asc", "price_desc"];
+                      setFavSort(order[(order.indexOf(favSort) + 1) % order.length]);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-white border border-[#E0D2C1] text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    <span>
+                      {favSort === "price_asc"
+                        ? "Arzonroq"
+                        : favSort === "price_desc"
+                        ? "Qimmatroq"
+                        : favSort === "rating"
+                        ? "Top reyting"
+                        : "Saralash"}
+                    </span>
+                  </button>
+
+                  {savedItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onAddAllFavorites(savedItems)}
+                      className="px-4 py-2 rounded-xl bg-[#4B2510] text-white text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <ShoppingBag className="w-4 h-4" />
+                      <span>Barchasini savatga ({savedItems.length})</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {filteredSaved.length > 0 ? (
+                <div className="grid grid-cols-3 gap-6">
+                  {filteredSaved.map((p) => {
+                    const activeOccasion = favOccasionTags[p.id] || "Tug'ilgan kun";
+                    const isExpanded = expandedFavId === p.id;
+                    return (
+                      <article
+                        key={p.id}
+                        className="bg-white rounded-2xl border border-[#E6DACB] overflow-hidden flex flex-col justify-between"
+                      >
+                        <div>
+                          <div className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden">
+                            <img
+                              src={p.image}
+                              alt={p.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => toggleFavorite(p.id)}
+                              aria-label="O'chirish"
+                              className="absolute top-3 right-3 w-9 h-9 rounded-xl bg-white/95 text-rose-600 flex items-center justify-center border border-[#E6DACB] cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                          <div className="p-5 space-y-2">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                              {p.category} · {p.seller}
+                            </p>
+                            <h3 className="font-semibold text-[16px] text-[#23140B]">{p.name}</h3>
+                            <p className="text-[12.5px] text-[#6E5647]">
+                              {p.rating} ★ · {p.weight || "1.0 kg"} · {p.prepTime || "35 daq"}
+                            </p>
+                            <div className="pt-2 flex items-center justify-between text-[12px]">
+                              <span className="font-semibold text-[#4B2510] inline-flex items-center gap-1">
+                                <Tag className="w-3.5 h-3.5" />
+                                {activeOccasion}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setExpandedFavId(isExpanded ? null : p.id)}
+                                className="font-bold text-[#6E5647] hover:text-[#23140B] cursor-pointer"
+                              >
+                                {isExpanded ? "Yopish" : "Vaziyatni o'zgartirish"}
+                              </button>
+                            </div>
+                            {isExpanded && (
+                              <div className="pt-2 flex flex-wrap gap-1.5">
+                                {["Tug'ilgan kun", "VIP sovg'a", "Mehmondorchilik", "Oila uchun"].map(
+                                  (occ) => (
+                                    <button
+                                      key={occ}
+                                      type="button"
+                                      onClick={() => updateFavoriteOccasion(p.id, occ)}
+                                      className={`px-2.5 py-1 rounded-lg text-[11.5px] font-semibold cursor-pointer ${
+                                        activeOccasion === occ
+                                          ? "bg-[#4B2510] text-white"
+                                          : "bg-[#FAF6F0] text-[#3B1B0B] border border-[#E0D2C1]"
+                                      }`}
+                                    >
+                                      {occ}
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="px-5 pb-5 pt-3 border-t border-[#F1E8DC] flex items-center justify-between">
+                          <span className="font-bold text-[15px] text-[#3B1B0B] tabular-nums">
+                            {formatPrice(p.price)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => addToCart(p.name, p.price, p.image, p.id)}
+                            className="px-4 py-2 rounded-xl bg-[#4B2510] text-white text-[13px] font-semibold cursor-pointer"
+                          >
+                            Savatga
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="bg-white rounded-2xl p-14 border border-[#E6DACB] text-center space-y-3">
+                  <Bookmark className="w-10 h-10 text-[#8A6D5B] mx-auto" />
+                  <h3 className="font-display text-2xl font-semibold text-[#23140B]">
+                    Saqlangan shirinliklar yo&apos;q
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("search")}
+                    className="px-6 py-2.5 rounded-xl bg-[#4B2510] text-white text-[13.5px] font-semibold cursor-pointer"
+                  >
+                    Katalogga o&apos;tish
+                  </button>
+                </div>
+              )}
+            </section>
+          );
+        })()}
+
+        {/* ================= CART CHECKOUT VIEW ================= */}
+        {activeTab === "cart" && (
+          <section className="max-w-[1380px] mx-auto px-8 py-10 space-y-8">
+            <div className="border-b border-[#E6DACB] pb-6 flex items-end justify-between">
+              <div>
+                <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                  Buyurtmani rasmiylashtirish
+                </p>
+                <h1 className="font-display text-4xl font-semibold text-[#23140B] mt-1">
+                  Savatcha ({cartCount})
+                </h1>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("search")}
+                className="text-[13.5px] font-semibold text-[#4B2510] hover:underline cursor-pointer"
+              >
+                + Yana mahsulot qo&apos;shish
+              </button>
+            </div>
+            {renderCartAndCheckoutContent(false)}
+          </section>
+        )}
+
+        {/* ================= PROFILE VIEW ================= */}
+        {activeTab === "profile" && (
+          <section className="max-w-[1380px] mx-auto px-8 py-10 space-y-8">
+            <input
+              ref={desktopAvatarInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadAvatar(f);
+                e.target.value = "";
+              }}
+            />
+
+            <div className="border-b border-[#E6DACB] pb-6 flex items-end justify-between gap-6">
+              <div>
+                <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
+                  Shaxsiy kabinet va sodiqlik dasturi
+                </p>
+                <h1 className="font-display text-4xl font-semibold text-[#23140B] mt-1">
+                  {userName}
+                </h1>
+              </div>
+              <button
+                type="button"
+                onClick={openEditProfile}
+                className="px-5 py-2.5 rounded-xl bg-white border border-[#D8C9B8] hover:bg-[#F4ECE2] text-[#3B1B0B] text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Pencil className="w-4 h-4" />
+                <span>Profilni tahrirlash</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-12 gap-8 items-start">
+              {/* Left Profile Card + Auth/Admin/Partner Actions (5 cols) */}
+              <div className="col-span-5 space-y-5">
+                <div className="bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-5">
+                  <div className="flex items-center gap-4">
+                    <div className="relative shrink-0">
+                      <img
+                        src={userAvatar}
+                        alt={userName}
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-20 rounded-2xl object-cover border border-[#E0D2C1]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => desktopAvatarInputRef.current?.click()}
+                        disabled={isUploadingAvatar}
+                        aria-label="Profil rasmini yuklash"
+                        className="absolute -bottom-2 -right-2 w-8 h-8 rounded-full bg-[#4B2510] text-white flex items-center justify-center shadow-sm cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-display text-2xl font-semibold text-[#23140B] truncate">
+                        {userName}
+                      </h2>
+                      <p className="text-[13px] text-[#6E5647] mt-0.5 truncate">
+                        {telegramUsername ? `@${telegramUsername} · ` : ""}
+                        {userPhone}
+                      </p>
+                      <p className="text-[12px] font-bold text-[#8A5127] mt-1 inline-flex items-center gap-1">
+                        <Crown className="w-3.5 h-3.5" />
+                        <span>
+                          {isTelegramVerified ? "Telegram Tasdiqlangan VIP" : "VIP Oltin Mijoz"}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3 pt-4 border-t border-[#F1E8DC] text-center">
+                    <div>
+                      <span className="block text-xl font-bold text-[#3B1B0B] tabular-nums">
+                        {ordersList.length}
+                      </span>
+                      <span className="text-[12px] text-[#6E5647]">Buyurtma</span>
+                    </div>
+                    <div>
+                      <span className="block text-xl font-bold text-amber-700 tabular-nums">
+                        {bonusCoins.toLocaleString()}
+                      </span>
+                      <span className="text-[12px] text-[#6E5647]">Bonus so&apos;m</span>
+                    </div>
+                    <div>
+                      <span className="block text-xl font-bold text-[#3B1B0B] tabular-nums">
+                        {favCount}
+                      </span>
+                      <span className="text-[12px] text-[#6E5647]">Sevimli</span>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#FAF6F0] rounded-xl p-4 border border-[#E6DACB] space-y-2">
+                    <div className="flex justify-between text-[12.5px] font-bold text-[#23140B]">
+                      <span>{ordersList.length >= 10 ? "VIP Platina" : "VIP Oltin"}</span>
+                      <span className="tabular-nums">{storeSettings.cashbackPercent}% cashback</span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-[#E6DACB] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#4B2510]"
+                        style={{ width: `${Math.min(100, Math.max(10, ordersList.length * 10))}%` }}
+                      />
+                    </div>
+                    <p className="text-[12px] text-[#6E5647]">
+                      {ordersList.length >= 10
+                        ? "Eng yuqori Platina darajasidasiz."
+                        : `Platina uchun yana ${Math.max(1, 10 - ordersList.length)} ta buyurtma qoldi.`}
+                    </p>
+                  </div>
+                </div>
+
+                {!isTelegramVerified && (
+                  <button
+                    type="button"
+                    onClick={openTelegramAuthModal}
+                    className="w-full p-4 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-between cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-3 text-left">
+                      <Send className="w-5 h-5" />
+                      <div>
+                        <p className="text-[14px] font-bold">Telegram orqali kirish</p>
+                        <p className="text-[12px] text-sky-100">
+                          6 xonali maxsus kod orqali hisobingizni bog&apos;lang
+                        </p>
+                      </div>
+                    </div>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
+
+                {(isRestaurantPartner || canAccessAdmin) && (
+                  <button
+                    type="button"
+                    onClick={openPartnerPortal}
+                    className="w-full p-4 rounded-2xl bg-white border-2 border-[#C7A17A] text-[#3B1B0B] flex items-center justify-between cursor-pointer hover:bg-[#FAF6F0] transition"
+                  >
+                    <div className="flex items-center gap-3 text-left">
+                      <Store className="w-5 h-5 text-[#4B2510]" />
+                      <div>
+                        <p className="text-[14px] font-bold">Restoran Arizalari Kabineti</p>
+                        <p className="text-[12px] text-[#6E5647]">
+                          AI tort buyurtmalariga yakuniy narx qo&apos;yish
+                        </p>
+                      </div>
+                    </div>
+                    <ExternalLink className="w-4 h-4" />
+                  </button>
+                )}
+
+                {canAccessAdmin && (
+                  <button
+                    type="button"
+                    onClick={openAdminPanel}
+                    className="w-full p-4 rounded-2xl bg-[#3B1B0B] hover:bg-[#2B1206] text-white flex items-center justify-between cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-3 text-left">
+                      <ShieldCheck className="w-5 h-5 text-amber-300" />
+                      <div>
+                        <p className="text-[14px] font-bold">
+                          Web Brauzer Admin Panel CRM {isMasterAdmin ? "(Master)" : ""}
+                        </p>
+                        <p className="text-[12px] text-amber-200/90">
+                          Passcode orqali kengaytirilgan CRM boshqaruv tizimi
+                        </p>
+                      </div>
+                    </div>
+                    <ExternalLink className="w-4 h-4 text-amber-300" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="w-full py-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-[13.5px] font-semibold flex items-center justify-center gap-2 cursor-pointer transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Hisobdan chiqish</span>
+                </button>
+              </div>
+
+              {/* Right Details & Settings (7 cols) */}
+              <div className="col-span-7 space-y-6">
+                <div className="bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display text-xl font-semibold text-[#23140B]">
+                      Shaxsiy ma&apos;lumotlar
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={openPromoModal}
+                      className="text-[13px] font-semibold text-[#4B2510] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Ticket className="w-4 h-4" />
+                      <span>Promokod kiritish</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4 text-[13.5px] pt-2">
+                    <div className="bg-[#FAF6F0] rounded-xl p-3.5 border border-[#EFE6DA]">
+                      <p className="text-[11px] font-bold uppercase text-[#8A6D5B]">Ism</p>
+                      <p className="font-semibold text-[#23140B] mt-0.5">{userName}</p>
+                    </div>
+                    <div className="bg-[#FAF6F0] rounded-xl p-3.5 border border-[#EFE6DA]">
+                      <p className="text-[11px] font-bold uppercase text-[#8A6D5B]">Telefon</p>
+                      <p className="font-semibold text-[#23140B] mt-0.5 tabular-nums">{userPhone}</p>
+                    </div>
+                    <div className="bg-[#FAF6F0] rounded-xl p-3.5 border border-[#EFE6DA] col-span-2 flex items-center justify-between">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase text-[#8A6D5B]">Manzil</p>
+                        <p className="font-semibold text-[#23140B] mt-0.5">{userAddress}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={openAddressModal}
+                        className="text-[12.5px] font-bold text-[#4B2510] hover:underline cursor-pointer"
+                      >
+                        O&apos;zgartirish
+                      </button>
+                    </div>
+                    <div className="bg-[#FAF6F0] rounded-xl p-3.5 border border-[#EFE6DA]">
+                      <p className="text-[11px] font-bold uppercase text-[#8A6D5B]">
+                        Tug&apos;ilgan kun
+                      </p>
+                      <p className="font-semibold text-[#23140B] mt-0.5">
+                        {userBirthDate || "Kiritilmagan"}
+                      </p>
+                    </div>
+                    <div className="bg-[#FAF6F0] rounded-xl p-3.5 border border-[#EFE6DA]">
+                      <p className="text-[11px] font-bold uppercase text-[#8A6D5B]">Sevimli ta&apos;m</p>
+                      <p className="font-semibold text-[#23140B] mt-0.5">
+                        {favoriteFlavor || "Tanlanmagan"}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-4">
+                  <h3 className="font-display text-xl font-semibold text-[#23140B] flex items-center gap-2">
+                    <Wallet className="w-5 h-5 text-[#4B2510]" />
+                    <span>Asosiy to&apos;lov usuli va Bildirishnomalar</span>
+                  </h3>
+                  <div className="grid grid-cols-4 gap-2.5">
+                    {["Payme", "Click", "Uzcard / Humo", "Naqd pul"].map((method) => (
+                      <button
+                        key={method}
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod(method);
+                          patchProfileFields({ preferredPayment: method });
+                          showToastMsg(`Asosiy to'lov usuli: ${method}`);
+                        }}
+                        className={`px-3 py-2.5 rounded-xl text-[12.5px] font-semibold border transition cursor-pointer ${
+                          paymentMethod === method
+                            ? "bg-[#4B2510] text-white border-[#4B2510]"
+                            : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1]"
+                        }`}
+                      >
+                        {method}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="pt-3 border-t border-[#F1E8DC] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2.5">
+                        <Bell className="w-4 h-4 text-[#4B2510]" />
+                        <span className="text-[13.5px] font-semibold text-[#23140B]">
+                          Buyurtma holati xabarlari
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !notifyOrders;
+                          setNotifyOrders(next);
+                          patchProfileFields({ notifyOrders: next });
+                        }}
+                        className={`w-11 h-6 rounded-full p-0.5 transition cursor-pointer ${
+                          notifyOrders ? "bg-[#4B2510]" : "bg-[#D8C9B8]"
+                        }`}
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            notifyOrders ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2.5">
+                        <Gift className="w-4 h-4 text-[#4B2510]" />
+                        <span className="text-[13.5px] font-semibold text-[#23140B]">
+                          Aksiya va chegirmalar
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !notifyPromos;
+                          setNotifyPromos(next);
+                          patchProfileFields({ notifyPromos: next });
+                        }}
+                        className={`w-11 h-6 rounded-full p-0.5 transition cursor-pointer ${
+                          notifyPromos ? "bg-[#4B2510]" : "bg-[#D8C9B8]"
+                        }`}
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                            notifyPromos ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Desktop Footer */}
+      <footer className="bg-[#2B1508] text-[#EDE2D4] border-t border-[#4B2510] mt-14">
+        <div className="max-w-[1380px] mx-auto px-8 py-12 grid grid-cols-12 gap-8">
+          <div className="col-span-4 space-y-3">
+            <div className="flex items-center gap-3">
+              <img
+                src="/assets/aistudio/sweetmarket_icon_trimmed.png"
+                alt=""
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 object-contain"
+              />
+              <span className="font-display text-2xl font-bold text-white">
+                {storeSettings.storeName}
+              </span>
+            </div>
+            <p className="text-[13.5px] text-[#CDBAA6] leading-relaxed max-w-xs">
+              {storeSettings.tagline}. Toshkent bo&apos;ylab mualliflik tortlari, tabiiy shokoladlar va hamkor qandolatchilar bilan AI buyurtmalar.
+            </p>
+          </div>
+
+          <div className="col-span-2 space-y-2.5 text-[13px]">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Sahifalar
+            </p>
+            {[
+              { id: "home", label: "Asosiy" },
+              { id: "search", label: "Katalog" },
+              { id: "ai_cake", label: "AI Tort Studiyasi" },
+              { id: "restaurants", label: "Restoranlar" },
+              { id: "orders", label: "Buyurtmalar" },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className="block text-[#DFD0C0] hover:text-white cursor-pointer"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="col-span-3 space-y-2.5 text-[13px]">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Xizmat va Yetkazish
+            </p>
+            <p className="flex items-center gap-2 text-[#DFD0C0]">
+              <Clock className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>{storeSettings.workingHours}</span>
+            </p>
+            <p className="flex items-center gap-2 text-[#DFD0C0] tabular-nums">
+              <Headphones className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>{storeSettings.supportPhone}</span>
+            </p>
+            <p className="text-[#CDBAA6] text-[12.5px]">
+              {formatPrice(storeSettings.freeDeliveryThreshold)} dan boshlab bepul yetkazish
+            </p>
+          </div>
+
+          <div className="col-span-3 space-y-3 text-[13px]">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Telegram va Kabinet
+            </p>
+            {botUsername && (
+              <a
+                href={`https://t.me/${botUsername}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold transition"
+              >
+                <Send className="w-4 h-4 text-sky-300" />
+                <span>@{botUsername}</span>
+              </a>
+            )}
+            <div className="flex flex-wrap gap-3 pt-1">
+              <button
+                type="button"
+                onClick={openPromoModal}
+                className="text-amber-200 hover:text-white underline cursor-pointer text-[12.5px]"
+              >
+                Promokod faollashtirish
+              </button>
+              {canAccessAdmin && (
+                <button
+                  type="button"
+                  onClick={openAdminPanel}
+                  className="text-amber-300 hover:text-white underline cursor-pointer text-[12.5px] font-semibold"
+                >
+                  Admin CRM
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="border-t border-white/10">
+          <div className="max-w-[1380px] mx-auto px-8 py-4 flex items-center justify-between text-[12px] text-[#A8927D]">
+            <span>© {new Date().getFullYear()} {storeSettings.storeName}. Barcha huquqlar himoyalangan.</span>
+            <span>Payme · Click · Uzcard · Humo · Naqd</span>
+          </div>
+        </div>
+      </footer>
+
+      {/* Slide-Over Desktop Cart & Checkout Drawer */}
+      {isCartDrawerOpen && (
+        <div className="fixed inset-0 z-40 flex justify-end animate-fadeIn">
+          <div
+            onClick={() => setIsCartDrawerOpen(false)}
+            className="flex-1 bg-black/45 backdrop-blur-xs"
+          />
+          <aside className="w-full max-w-[520px] bg-[#FAF6F0] h-full shadow-2xl border-l border-[#E0D2C1] flex flex-col">
+            <div className="px-6 py-5 bg-white border-b border-[#E6DACB] flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-2xl font-semibold text-[#23140B]">
+                  Savatcha ({cartCount})
+                </h2>
+                <p className="text-[12.5px] text-[#6E5647]">
+                  Yetkazib berish va to&apos;lov sozlamalari
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCartDrawerOpen(false)}
+                aria-label="Yopish"
+                className="w-9 h-9 rounded-full bg-[#FAF6F0] hover:bg-[#EFE5D8] text-[#3B1B0B] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {renderCartAndCheckoutContent(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Product Detail Modal (Contiguous Purchase Module) */}
+      {selectedProductModal && (
+        <div
+          onClick={() => setSelectedProductModal(null)}
+          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs flex items-center justify-center p-6 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl max-w-3xl w-full overflow-hidden shadow-2xl border border-[#E6DACB] grid grid-cols-12 animate-slideUp"
+          >
+            <div className="col-span-6 bg-[#F4ECE2] aspect-square">
+              <img
+                src={selectedProductModal.image}
+                alt={selectedProductModal.name}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="col-span-6 p-7 flex flex-col justify-between">
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="text-[11.5px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                    {selectedProductModal.category} · {selectedProductModal.seller}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProductModal(null)}
+                    aria-label="Yopish"
+                    className="w-8 h-8 rounded-full bg-[#FAF6F0] flex items-center justify-center text-[#3B1B0B] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <h2 className="font-display text-3xl font-semibold text-[#23140B] leading-tight">
+                  {selectedProductModal.name}
+                </h2>
+
+                <p className="text-[13.5px] text-[#6E5647] tabular-nums">
+                  {selectedProductModal.rating} ★ · {selectedProductModal.weight || "1.0 kg"} ·{" "}
+                  {selectedProductModal.prepTime || "35 daqiqa"}
+                </p>
+
+                <p className="text-[14px] text-[#5D473A] leading-relaxed">
+                  {selectedProductModal.description ||
+                    "Ustalarimiz tomonidan yangi va tabiiy masalliqlardan tayyorlangan mualliflik shirinligi."}
+                </p>
+
+                {selectedProductModal.tags && selectedProductModal.tags.length > 0 && (
+                  <p className="text-[12.5px] font-medium text-[#8A6D5B]">
+                    {selectedProductModal.tags.join(" · ")}
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-5 border-t border-[#F1E8DC] space-y-3">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-[12px] uppercase tracking-wider font-bold text-[#8A6D5B]">
+                    Narxi
+                  </span>
+                  <span className="text-2xl font-bold text-[#3B1B0B] tabular-nums">
+                    {formatPrice(selectedProductModal.price)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addToCart(
+                        selectedProductModal.name,
+                        selectedProductModal.price,
+                        selectedProductModal.image,
+                        selectedProductModal.id
+                      );
+                      setSelectedProductModal(null);
+                      setIsCartDrawerOpen(true);
+                    }}
+                    className="flex-1 py-3 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition"
+                  >
+                    <ShoppingBag className="w-4 h-4" />
+                    <span>Savatga qo&apos;shish</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleFavorite(selectedProductModal.id)}
+                    aria-label="Sevimliga saqlash"
+                    className={`w-12 h-11 rounded-xl border flex items-center justify-center cursor-pointer transition ${
+                      favorites[selectedProductModal.id]
+                        ? "bg-[#4B2510] text-amber-200 border-[#4B2510]"
+                        : "bg-[#FAF6F0] text-[#3B1B0B] border-[#E0D2C1]"
+                    }`}
+                  >
+                    <Bookmark
+                      className={`w-4 h-4 ${
+                        favorites[selectedProductModal.id] ? "fill-amber-200" : ""
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -102,5 +102,18 @@
   scrollbar-width: none;
 }
 
+.font-display {
+  font-family: 'Fraunces', Georgia, serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
 
 

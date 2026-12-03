@@ -1,0 +1,116 @@
+export interface Product {
+  id: string;
+  name: string;
+  category: string;
+  price: number;
+  rating: number;
+  image: string;
+  seller: string;
+  weight?: string;
+  prepTime?: string;
+  description?: string;
+  tags?: string[];
+  stock?: number;
+  isSpecialOffer?: boolean;
+}
+
+export interface CategoryItem {
+  id: number;
+  slug: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface BannerItem {
+  id: number;
+  title: string;
+  subtitle?: string | null;
+  discountLabel?: string | null;
+  ctaText?: string | null;
+  promoCode?: string | null;
+  imageUrl?: string | null;
+}
+
+export interface StoreSettingsData {
+  storeName: string;
+  tagline: string;
+  supportPhone: string;
+  workingHours: string;
+  freeDeliveryThreshold: number;
+  deliveryFee: number;
+  expressDeliveryFee: number;
+  standardDeliveryFee: number;
+  slowDeliveryFee: number;
+  serviceFeePercent: number;
+  serviceFeeMax: number;
+  cashbackPercent: number;
+  aiImageModel: string;
+}
+
+export interface PartnerRestaurant {
+  id: number;
+  slug: string;
+  name: string;
+  description?: string | null;
+  address: string;
+  phone?: string | null;
+  specialties: string[];
+  rating: string;
+  isActive: boolean;
+}
+
+export interface AiCakeRecord {
+  id?: number;
+  flavor: string;
+  size: string;
+  topping: string;
+  occasion?: string;
+  prompt?: string | null;
+  aiModel?: string;
+  aiDescription?: string;
+  imageUrl?: string | null;
+  price: number;
+  estimatedMinPrice?: number;
+  estimatedMaxPrice?: number;
+  matchedRestaurantId?: number | null;
+  matchedRestaurantName?: string | null;
+  aiMatchReason?: string | null;
+  ownerQuotedPrice?: number | null;
+  ownerPrepTime?: string | null;
+  ownerNote?: string | null;
+  quoteStatus?: string;
+  quotedAt?: string | null;
+  createdAt?: string;
+}
+
+export interface ActiveCheckoutPromo {
+  code: string;
+  title: string;
+  discountType: "percent" | "fixed";
+  value: number;
+  minOrderAmount: number;
+}
+
+export interface CartEntry {
+  id: string;
+  productId?: number | null;
+  aiCakeId?: number | null;
+  name: string;
+  image: string;
+  unitPrice: number;
+  quantity: number;
+}
+
+export interface OrderEntry {
+  id: string;
+  orderNumber: string;
+  summary: string;
+  totalAmount: number;
+  status: string;
+  rawStatus: string;
+  dateLabel: string;
+  image: string;
+  deliveryAddress: string;
+  paymentMethod: string;
+  items: { name: string; quantity: number; unitPrice: number; image?: string }[];
+}

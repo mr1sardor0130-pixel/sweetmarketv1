@@ -4,6 +4,7 @@ export interface AdaptiveViewportState {
   width: number;
   height: number;
   isMobile: boolean;
+  isDesktop: boolean;
   isCompactHeight: boolean;
   isNarrowPhone: boolean;
   isKeyboardOpen: boolean;
@@ -20,6 +21,7 @@ export function useAdaptiveViewport(): AdaptiveViewportState {
       width,
       height,
       isMobile: width < 640,
+      isDesktop: width >= 1024,
       isCompactHeight: height < 700,
       isNarrowPhone: width < 365,
       isKeyboardOpen: false,
@@ -36,6 +38,7 @@ export function useAdaptiveViewport(): AdaptiveViewportState {
         const width = Math.round(vv?.width ?? window.innerWidth);
         const height = Math.round(vv?.height ?? window.innerHeight);
         const isMobile = window.innerWidth < 640;
+        const isDesktop = window.innerWidth >= 1024;
         const isCompactHeight = height < 700;
         const isNarrowPhone = width < 365;
         const isKeyboardOpen =
@@ -58,6 +61,7 @@ export function useAdaptiveViewport(): AdaptiveViewportState {
           width,
           height,
           isMobile,
+          isDesktop,
           isCompactHeight,
           isNarrowPhone,
           isKeyboardOpen,

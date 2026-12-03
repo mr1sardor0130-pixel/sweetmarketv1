@@ -52,7 +52,19 @@ import {
   Zap,
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
+import DesktopStorefront from "./components/DesktopStorefront";
 import { useAdaptiveViewport } from "./utils/useAdaptiveViewport";
+import type {
+  ActiveCheckoutPromo,
+  AiCakeRecord,
+  BannerItem,
+  CartEntry,
+  CategoryItem,
+  OrderEntry,
+  PartnerRestaurant,
+  Product,
+  StoreSettingsData,
+} from "./types/storefront";
 
 declare global {
   interface Window {
@@ -73,123 +85,6 @@ declare global {
       };
     };
   }
-}
-
-interface Product {
-  id: string;
-  name: string;
-  category: string;
-  price: number;
-  rating: number;
-  image: string;
-  seller: string;
-  weight?: string;
-  prepTime?: string;
-  description?: string;
-  tags?: string[];
-  stock?: number;
-  isSpecialOffer?: boolean;
-}
-
-interface CategoryItem {
-  id: number;
-  slug: string;
-  name: string;
-  description?: string | null;
-}
-
-interface BannerItem {
-  id: number;
-  title: string;
-  subtitle?: string | null;
-  discountLabel?: string | null;
-  ctaText?: string | null;
-  promoCode?: string | null;
-  imageUrl?: string | null;
-}
-
-interface StoreSettingsData {
-  storeName: string;
-  tagline: string;
-  supportPhone: string;
-  workingHours: string;
-  freeDeliveryThreshold: number;
-  deliveryFee: number;
-  expressDeliveryFee: number;
-  standardDeliveryFee: number;
-  slowDeliveryFee: number;
-  serviceFeePercent: number;
-  serviceFeeMax: number;
-  cashbackPercent: number;
-  aiImageModel: string;
-}
-
-interface PartnerRestaurant {
-  id: number;
-  slug: string;
-  name: string;
-  description?: string | null;
-  address: string;
-  phone?: string | null;
-  specialties: string[];
-  rating: string;
-  isActive: boolean;
-}
-
-interface AiCakeRecord {
-  id?: number;
-  flavor: string;
-  size: string;
-  topping: string;
-  occasion?: string;
-  prompt?: string | null;
-  aiModel?: string;
-  aiDescription?: string;
-  imageUrl?: string | null;
-  price: number;
-  estimatedMinPrice?: number;
-  estimatedMaxPrice?: number;
-  matchedRestaurantId?: number | null;
-  matchedRestaurantName?: string | null;
-  aiMatchReason?: string | null;
-  ownerQuotedPrice?: number | null;
-  ownerPrepTime?: string | null;
-  ownerNote?: string | null;
-  quoteStatus?: string;
-  quotedAt?: string | null;
-  createdAt?: string;
-}
-
-interface ActiveCheckoutPromo {
-  code: string;
-  title: string;
-  discountType: "percent" | "fixed";
-  value: number;
-  minOrderAmount: number;
-}
-
-interface CartEntry {
-  id: string;
-  productId?: number | null;
-  aiCakeId?: number | null;
-  name: string;
-  image: string;
-  unitPrice: number;
-  quantity: number;
-}
-
-interface OrderEntry {
-  id: string;
-  orderNumber: string;
-  summary: string;
-  totalAmount: number;
-  status: string;
-  rawStatus: string;
-  dateLabel: string;
-  image: string;
-  deliveryAddress: string;
-  paymentMethod: string;
-  items: { name: string; quantity: number; unitPrice: number; image?: string }[];
 }
 
 interface TelegramAuthSessionUI {
@@ -235,7 +130,7 @@ function isAdminLocation(): boolean {
 }
 
 export default function App() {
-  const { isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
+  const { isDesktop, isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
   const [activeTab, setActiveTab] = useState<string>("home");
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
@@ -1339,411 +1234,565 @@ export default function App() {
     return matchesCat && matchesSearch;
   });
 
+  const handleAddAllFavoritesToCart = async (savedItems: Product[]) => {
+    if (!savedItems.length) return;
+    for (const p of savedItems) {
+      await addToCart(p.name, p.price, p.image, p.id);
+    }
+    showToastMsg(`${savedItems.length} ta saqlangan shirinlik savatchaga qo'shildi!`);
+    setActiveTab("cart");
+  };
+
+  const handleLogout = () => {
+    fetch("/api/auth/logout", {
+      method: "POST",
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      credentials: "include",
+    }).catch(() => {});
+    authTokenRef.current = null;
+    hasCookieSessionRef.current = false;
+    setAuthToken(null);
+    setIsTelegramVerified(false);
+    setCanAccessAdmin(false);
+    setIsMasterAdmin(false);
+    setIsRestaurantPartner(false);
+    setTelegramUsername(null);
+    setUserName("Mehmon");
+    setUserPhone("Kiritilmagan");
+    setBonusCoins(0);
+    setCartItemsList([]);
+    setOrdersList([]);
+    setFavorites({});
+    showToastMsg("Hisobdan chiqildi");
+  };
+
+  useEffect(() => {
+    if (!isDesktop && activeTab === "restaurants") {
+      setActiveTab("home");
+    }
+  }, [isDesktop, activeTab]);
+
   if (isAdminMode) {
     return <AdminPanel onExitAdmin={exitAdminPanel} initialStorefrontToken={authToken} />;
   }
 
   return (
-    <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
-      {/* Adaptive Mobile Shell & Widescreen Desktop Storefront */}
-      <main className="w-full h-full max-w-[420px] md:max-w-[1280px] h-[min(915px,calc(var(--app-vh)-2rem))] md:h-[min(920px,calc(var(--app-vh)-2rem))] bg-[#FAF8F5] rounded-[36px] shadow-[0_30px_70px_-15px_rgba(40,20,10,0.4)] relative overflow-hidden flex flex-col border-0 md:border md:border-amber-200/80">
-        
-        {/* Toast Notification */}
-        {toast && (
-          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 bg-[#5B2E10] text-white px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold animate-bounce flex items-center space-x-2 border border-white/20 backdrop-blur-md">
-            <CheckCircle2 className="w-4 h-4 text-amber-300 shrink-0" />
-            <span>{toast}</span>
-          </div>
-        )}
+    <>
+      {/* Shared Global Toast Notification */}
+      {toast && (
+        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[60] bg-[#5B2E10] text-white px-5 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center space-x-2 border border-white/20 backdrop-blur-md">
+          <CheckCircle2 className="w-4 h-4 text-amber-300 shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
 
-        {/* Address Modal */}
-        {showAddressModal && (
-          <div className="absolute inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="bg-white w-full rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100">
-              <div className="flex justify-between items-center mb-4">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                    <MapPin className="w-4 h-4" />
-                  </div>
-                  <h3 className="text-base font-black text-gray-900">Yetkazib berish manzili</h3>
+      {/* Shared Address Modal */}
+      {showAddressModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100">
+            <div className="flex justify-between items-center mb-4">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                  <MapPin className="w-4 h-4" />
                 </div>
-                <button
-                  onClick={() => setShowAddressModal(false)}
-                  aria-label="Yopish"
-                  className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <h3 className="text-base font-black text-gray-900">Yetkazib berish manzili</h3>
               </div>
-              <div className="space-y-4">
+              <button
+                onClick={() => setShowAddressModal(false)}
+                aria-label="Yopish"
+                className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Manzilingizni kiriting</label>
+                <input
+                  type="text"
+                  value={userAddress}
+                  onChange={(e) => setUserAddress(e.target.value)}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-semibold"
+                />
+              </div>
+              <button
+                onClick={async () => {
+                  await patchProfileFields({ address: userAddress });
+                  setShowAddressModal(false);
+                  showToastMsg("Manzil Neon bazasiga saqlandi!");
+                }}
+                className="w-full py-3 bg-[#6F3A17] text-white font-bold text-xs rounded-xl cursor-pointer"
+              >
+                Saqlash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared Partner Restaurant Owner Quotes Portal Modal */}
+      {showPartnerPortalModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white w-full max-w-xl rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100 max-h-[85vh] overflow-y-auto no-scrollbar space-y-4">
+            <div className="flex justify-between items-center">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-amber-100 text-[#6F3A17] flex items-center justify-center">
+                  <Store className="w-4 h-4" />
+                </div>
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Manzilingizni kiriting</label>
+                  <h3 className="text-sm font-black text-gray-900">Restoran Arizalari</h3>
+                  <p className="text-[10px] text-gray-500">AI tort dizaynlariga yakuniy narx belgilash</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPartnerPortalModal(false)}
+                aria-label="Yopish"
+                className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {loadingPartnerQuotes ? (
+              <div className="py-10 text-center text-xs text-gray-500">Yuklanmoqda...</div>
+            ) : partnerQuotesList.length === 0 ? (
+              <div className="py-10 text-center text-xs text-gray-500">
+                Hozircha restoraningizga AI tort arizalari kelib tushmagan.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {partnerQuotesList.map((q) => (
+                  <div key={q.id} className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#EADBC9] space-y-2.5 text-xs">
+                    <div className="flex gap-3">
+                      {q.imageUrl && (
+                        <img
+                          src={q.imageUrl}
+                          alt={q.flavor}
+                          referrerPolicy="no-referrer"
+                          className="w-16 h-16 rounded-xl object-cover shrink-0 border border-amber-200"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-black text-gray-900 truncate">
+                            #{q.id} · {q.flavor} ({q.size})
+                          </span>
+                          <span
+                            className={`text-[10.5px] font-bold shrink-0 ${
+                              q.quoteStatus === "pending_quote"
+                                ? "text-amber-800"
+                                : q.quoteStatus === "quoted"
+                                ? "text-emerald-700"
+                                : q.quoteStatus === "rejected"
+                                ? "text-rose-700"
+                                : "text-slate-600"
+                            }`}
+                          >
+                            {q.quoteStatus === "pending_quote"
+                              ? "Narx kutilmoqda"
+                              : q.quoteStatus === "quoted"
+                              ? "Tasdiqlangan"
+                              : q.quoteStatus === "rejected"
+                              ? "Rad etilgan"
+                              : q.quoteStatus}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-gray-600 mt-0.5">
+                          Mijoz: {q.creatorName} {q.creatorPhone ? `(${q.creatorPhone})` : ""}
+                        </p>
+                        <p className="text-[10.5px] text-amber-800 font-semibold mt-0.5 tabular-nums">
+                          AI taxminiy: ~{Number(q.estimatedMinPrice || 0).toLocaleString()} –{" "}
+                          {Number(q.estimatedMaxPrice || 0).toLocaleString()} so&apos;m
+                        </p>
+                        {q.prompt && <p className="text-[10px] text-gray-500 mt-1">{q.prompt}</p>}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        placeholder={String(q.ownerQuotedPrice || q.estimatedMaxPrice || 280000)}
+                        value={partnerPriceInputs[q.id] ?? (q.ownerQuotedPrice ? String(q.ownerQuotedPrice) : "")}
+                        onChange={(e) =>
+                          setPartnerPriceInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
+                        }
+                        className="bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs font-bold tabular-nums"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Tayyorlash vaqti (3 soat)"
+                        value={partnerPrepInputs[q.id] ?? q.ownerPrepTime ?? ""}
+                        onChange={(e) =>
+                          setPartnerPrepInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
+                        }
+                        className="bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Mijoz uchun izoh (ixtiyoriy)"
+                      value={partnerNoteInputs[q.id] ?? q.ownerNote ?? ""}
+                      onChange={(e) =>
+                        setPartnerNoteInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
+                      }
+                      className="w-full bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handlePartnerQuoteAction(q.id, "quote")}
+                        className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded-xl cursor-pointer"
+                      >
+                        Narxni Tasdiqlash
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePartnerQuoteAction(q.id, "reject")}
+                        className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] rounded-xl cursor-pointer"
+                      >
+                        Rad etish
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Shared Edit Profile Modal */}
+      {showEditProfileModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100 max-h-[85vh] overflow-y-auto no-scrollbar">
+            <div className="flex justify-between items-center mb-4">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-amber-50 text-[#6F3A17] flex items-center justify-center border border-amber-200">
+                  <Pencil className="w-4 h-4" />
+                </div>
+                <h3 className="text-base font-black text-gray-900">Profilni tahrirlash</h3>
+              </div>
+              <button
+                onClick={() => setShowEditProfileModal(false)}
+                aria-label="Yopish"
+                className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">To&apos;liq ism</label>
+                <input
+                  type="text"
+                  value={editNameInput}
+                  onChange={(e) => setEditNameInput(e.target.value)}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">Telefon raqam</label>
+                <input
+                  type="tel"
+                  value={editPhoneInput}
+                  onChange={(e) => setEditPhoneInput(e.target.value)}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 mb-1">Asosiy manzil</label>
+                <input
+                  type="text"
+                  value={editAddressInput}
+                  onChange={(e) => setEditAddressInput(e.target.value)}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Tug&apos;ilgan kun</label>
                   <input
                     type="text"
-                    value={userAddress}
-                    onChange={(e) => setUserAddress(e.target.value)}
+                    value={editBirthInput}
+                    onChange={(e) => setEditBirthInput(e.target.value)}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Sevimli ta&apos;m</label>
+                  <input
+                    type="text"
+                    value={editFlavorInput}
+                    onChange={(e) => setEditFlavorInput(e.target.value)}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={saveProfileChanges}
+                className="w-full mt-2 py-3 bg-[#6F3A17] hover:bg-[#5B2E10] text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
+              >
+                O&apos;zgarishlarni saqlash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared Promo Code Modal */}
+      {showPromoModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100">
+            <div className="flex justify-between items-center mb-4">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <Ticket className="w-4 h-4" />
+                </div>
+                <h3 className="text-base font-black text-gray-900">Promokod kiritish</h3>
+              </div>
+              <button
+                onClick={() => setShowPromoModal(false)}
+                aria-label="Yopish"
+                className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Promokod</label>
+                <input
+                  type="text"
+                  placeholder="Masalan: SWEET20 yoki VIP50"
+                  value={promoCodeInput}
+                  onChange={(e) => setPromoCodeInput(e.target.value)}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-semibold uppercase"
+                />
+                <p className="text-[10.5px] text-gray-500 mt-1.5">
+                  Mavjud kodlar bazada tekshiriladi (masalan: <span className="font-bold text-[#6F3A17]">VIP50</span>, <span className="font-bold text-[#6F3A17]">SWEET20</span>).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isRedeemingPromo}
+                onClick={() => handleRedeemPromo()}
+                className="w-full py-3 bg-gradient-to-r from-amber-500 to-rose-500 text-white font-bold text-xs rounded-xl cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+              >
+                {isRedeemingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isRedeemingPromo ? "Tekshirilmoqda..." : "Promokodni Faollashtirish"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared Telegram Special Numeric Auth Modal */}
+      {showTelegramAuthModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-sky-100 max-h-[85vh] overflow-y-auto no-scrollbar">
+            <div className="flex justify-between items-center mb-4">
+              <div className="flex items-center space-x-2">
+                <div className="w-8 h-8 rounded-xl bg-sky-500 text-white flex items-center justify-center">
+                  <Send className="w-4 h-4" />
+                </div>
+                <h3 className="text-base font-black text-gray-900">Telegram orqali kirish</h3>
+              </div>
+              <button
+                onClick={() => setShowTelegramAuthModal(false)}
+                aria-label="Yopish"
+                className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!telegramAuthSession ? (
+              <div className="space-y-4">
+                <p className="text-xs text-gray-600 leading-relaxed">
+                  Telefon raqamingizni kiriting va maxsus 6 xonali Telegram tasdiqlash kodini oling.
+                </p>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Telefon raqam</label>
+                  <input
+                    type="tel"
+                    placeholder="+998 90 123 45 67"
+                    value={telegramAuthPhoneInput}
+                    onChange={(e) => setTelegramAuthPhoneInput(e.target.value)}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-semibold"
                   />
                 </div>
                 <button
-                  onClick={async () => {
-                    await patchProfileFields({ address: userAddress });
-                    setShowAddressModal(false);
-                    showToastMsg("Manzil Neon bazasiga saqlandi!");
-                  }}
-                  className="w-full py-3 bg-[#6F3A17] text-white font-bold text-xs rounded-xl cursor-pointer"
+                  onClick={startTelegramAuthCode}
+                  disabled={isCreatingAuthCode}
+                  className="w-full py-3.5 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-2xl shadow-md transition cursor-pointer disabled:opacity-60"
                 >
-                  Saqlash
+                  {isCreatingAuthCode ? "Kod yaratilmoqda..." : "Maxsus 6 Xonali Kod Olish"}
                 </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* Partner Restaurant Owner Quotes Portal Modal */}
-        {showPartnerPortalModal && (
-          <div className="absolute inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="bg-white w-full rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100 max-h-[85%] overflow-y-auto no-scrollbar space-y-4">
-              <div className="flex justify-between items-center">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-amber-100 text-[#6F3A17] flex items-center justify-center">
-                    <Store className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-black text-gray-900">Restoran Arizalari</h3>
-                    <p className="text-[10px] text-gray-500">AI tort dizaynlariga yakuniy narx belgilash</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowPartnerPortalModal(false)}
-                  aria-label="Yopish"
-                  className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {loadingPartnerQuotes ? (
-                <div className="py-10 text-center text-xs text-gray-500">Yuklanmoqda...</div>
-              ) : partnerQuotesList.length === 0 ? (
-                <div className="py-10 text-center text-xs text-gray-500">
-                  Hozircha restoraningizga AI tort arizalari kelib tushmagan.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {partnerQuotesList.map((q) => (
-                    <div key={q.id} className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#EADBC9] space-y-2.5 text-xs">
-                      <div className="flex gap-3">
-                        {q.imageUrl && (
-                          <img
-                            src={q.imageUrl}
-                            alt={q.flavor}
-                            referrerPolicy="no-referrer"
-                            className="w-16 h-16 rounded-xl object-cover shrink-0 border border-amber-200"
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-black text-gray-900 truncate">
-                              #{q.id} · {q.flavor} ({q.size})
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold shrink-0 ${
-                                q.quoteStatus === "pending_quote"
-                                  ? "bg-amber-100 text-amber-800"
-                                  : q.quoteStatus === "quoted"
-                                  ? "bg-emerald-100 text-emerald-700"
-                                  : q.quoteStatus === "rejected"
-                                  ? "bg-rose-100 text-rose-700"
-                                  : "bg-slate-100 text-slate-600"
-                              }`}
-                            >
-                              {q.quoteStatus === "pending_quote"
-                                ? "Narx kutilmoqda"
-                                : q.quoteStatus === "quoted"
-                                ? "Tasdiqlangan"
-                                : q.quoteStatus === "rejected"
-                                ? "Rad etilgan"
-                                : q.quoteStatus}
-                            </span>
-                          </div>
-                          <p className="text-[10.5px] text-gray-600 mt-0.5">
-                            Mijoz: {q.creatorName} {q.creatorPhone ? `(${q.creatorPhone})` : ""}
-                          </p>
-                          <p className="text-[10.5px] text-amber-800 font-semibold mt-0.5 tabular-nums">
-                            AI taxminiy: ~{Number(q.estimatedMinPrice || 0).toLocaleString()} –{" "}
-                            {Number(q.estimatedMaxPrice || 0).toLocaleString()} so'm
-                          </p>
-                          {q.prompt && <p className="text-[10px] text-gray-500 mt-1">{q.prompt}</p>}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="number"
-                          placeholder={String(q.ownerQuotedPrice || q.estimatedMaxPrice || 280000)}
-                          value={partnerPriceInputs[q.id] ?? (q.ownerQuotedPrice ? String(q.ownerQuotedPrice) : "")}
-                          onChange={(e) =>
-                            setPartnerPriceInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
-                          }
-                          className="bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs font-bold tabular-nums"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Tayyorlash vaqti (3 soat)"
-                          value={partnerPrepInputs[q.id] ?? q.ownerPrepTime ?? ""}
-                          onChange={(e) =>
-                            setPartnerPrepInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
-                          }
-                          className="bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
-                      <input
-                        type="text"
-                        placeholder="Mijoz uchun izoh (ixtiyoriy)"
-                        value={partnerNoteInputs[q.id] ?? q.ownerNote ?? ""}
-                        onChange={(e) =>
-                          setPartnerNoteInputs((prev) => ({ ...prev, [q.id]: e.target.value }))
-                        }
-                        className="w-full bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs"
-                      />
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handlePartnerQuoteAction(q.id, "quote")}
-                          className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded-xl cursor-pointer"
-                        >
-                          Narxni Tasdiqlash
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handlePartnerQuoteAction(q.id, "reject")}
-                          className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] rounded-xl cursor-pointer"
-                        >
-                          Rad etish
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Edit Profile Modal */}
-        {showEditProfileModal && (
-          <div className="absolute inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="bg-white w-full rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100 max-h-[85%] overflow-y-auto no-scrollbar">
-              <div className="flex justify-between items-center mb-4">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-amber-50 text-[#6F3A17] flex items-center justify-center border border-amber-200">
-                    <Pencil className="w-4 h-4" />
-                  </div>
-                  <h3 className="text-base font-black text-gray-900">Profilni tahrirlash</h3>
-                </div>
-                <button
-                  onClick={() => setShowEditProfileModal(false)}
-                  aria-label="Yopish"
-                  className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">To'liq ism</label>
-                  <input
-                    type="text"
-                    value={editNameInput}
-                    onChange={(e) => setEditNameInput(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Telefon raqam</label>
-                  <input
-                    type="tel"
-                    value={editPhoneInput}
-                    onChange={(e) => setEditPhoneInput(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Asosiy manzil</label>
-                  <input
-                    type="text"
-                    value={editAddressInput}
-                    onChange={(e) => setEditAddressInput(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Tug'ilgan kun</label>
-                    <input
-                      type="text"
-                      value={editBirthInput}
-                      onChange={(e) => setEditBirthInput(e.target.value)}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Sevimli ta'm</label>
-                    <input
-                      type="text"
-                      value={editFlavorInput}
-                      onChange={(e) => setEditFlavorInput(e.target.value)}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                    />
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={saveProfileChanges}
-                  className="w-full mt-2 py-3 bg-[#6F3A17] hover:bg-[#5B2E10] text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
-                >
-                  O'zgarishlarni saqlash
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Promo Code Modal */}
-        {showPromoModal && (
-          <div className="absolute inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="bg-white w-full rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100">
-              <div className="flex justify-between items-center mb-4">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                    <Ticket className="w-4 h-4" />
-                  </div>
-                  <h3 className="text-base font-black text-gray-900">Promokod kiritish</h3>
-                </div>
-                <button
-                  onClick={() => setShowPromoModal(false)}
-                  aria-label="Yopish"
-                  className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Promokod</label>
-                  <input
-                    type="text"
-                    placeholder="Masalan: SWEET20 yoki VIP50"
-                    value={promoCodeInput}
-                    onChange={(e) => setPromoCodeInput(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-semibold uppercase"
-                  />
-                  <p className="text-[10.5px] text-gray-500 mt-1.5">
-                    Mavjud kodlar bazada tekshiriladi (masalan: <span className="font-bold text-[#6F3A17]">VIP50</span>, <span className="font-bold text-[#6F3A17]">SWEET20</span>).
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={isRedeemingPromo}
-                  onClick={() => handleRedeemPromo()}
-                  className="w-full py-3 bg-gradient-to-r from-amber-500 to-rose-500 text-white font-bold text-xs rounded-xl cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
-                >
-                  {isRedeemingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{isRedeemingPromo ? "Tekshirilmoqda..." : "Promokodni Faollashtirish"}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Telegram Special Numeric Auth Modal */}
-        {showTelegramAuthModal && (
-          <div className="absolute inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-            <div className="bg-white w-full rounded-[30px] p-5 shadow-2xl animate-slideUp border border-sky-100 max-h-[85%] overflow-y-auto no-scrollbar">
-              <div className="flex justify-between items-center mb-4">
-                <div className="flex items-center space-x-2">
-                  <div className="w-8 h-8 rounded-xl bg-sky-500 text-white flex items-center justify-center">
-                    <Send className="w-4 h-4" />
-                  </div>
-                  <h3 className="text-base font-black text-gray-900">Telegram orqali kirish</h3>
-                </div>
-                <button
-                  onClick={() => setShowTelegramAuthModal(false)}
-                  aria-label="Yopish"
-                  className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {!telegramAuthSession ? (
-                <div className="space-y-4">
-                  <p className="text-xs text-gray-600 leading-relaxed">
-                    Telefon raqamingizni kiriting va maxsus 6 xonali Telegram tasdiqlash kodini oling.
-                  </p>
-                  <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1">Telefon raqam</label>
-                    <input
-                      type="tel"
-                      placeholder="+998 90 123 45 67"
-                      value={telegramAuthPhoneInput}
-                      onChange={(e) => setTelegramAuthPhoneInput(e.target.value)}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-semibold"
-                    />
-                  </div>
+            ) : (
+              <div className="space-y-4 text-center">
+                <p className="text-xs text-gray-600">
+                  Ushbu maxsus raqamni Telegram botga yuboring yoki pastdagi tugma orqali tasdiqlang:
+                </p>
+                <div className="flex items-center justify-center gap-2 bg-sky-50 border border-sky-200 rounded-2xl py-3.5 px-4">
+                  <span className="text-2xl font-black tracking-[0.28em] text-sky-700 tabular-nums">
+                    {telegramAuthSession.code}
+                  </span>
                   <button
-                    onClick={startTelegramAuthCode}
-                    disabled={isCreatingAuthCode}
-                    className="w-full py-3.5 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-2xl shadow-md transition cursor-pointer disabled:opacity-60"
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(telegramAuthSession.code);
+                      showToastMsg("Maxsus kod nusxalandi");
+                    }}
+                    aria-label="Kodni nusxalash"
+                    className="w-8 h-8 rounded-xl bg-white text-sky-600 border border-sky-200 flex items-center justify-center cursor-pointer"
                   >
-                    {isCreatingAuthCode ? "Kod yaratilmoqda..." : "Maxsus 6 Xonali Kod Olish"}
+                    <Copy className="w-3.5 h-3.5" />
                   </button>
                 </div>
-              ) : (
-                <div className="space-y-4 text-center">
-                  <p className="text-xs text-gray-600">
-                    Ushbu maxsus raqamni Telegram botga yuboring yoki pastdagi tugma orqali tasdiqlang:
-                  </p>
-                  <div className="flex items-center justify-center gap-2 bg-sky-50 border border-sky-200 rounded-2xl py-3.5 px-4">
-                    <span className="text-2xl font-black tracking-[0.28em] text-sky-700 tabular-nums">
-                      {telegramAuthSession.code}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(telegramAuthSession.code);
-                        showToastMsg("Maxsus kod nusxalandi");
-                      }}
-                      aria-label="Kodni nusxalash"
-                      className="w-8 h-8 rounded-xl bg-white text-sky-600 border border-sky-200 flex items-center justify-center cursor-pointer"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
 
-                  {telegramAuthSession.deepLink && (
-                    <a
-                      href={telegramAuthSession.deepLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full py-3.5 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-2xl shadow-md flex items-center justify-center gap-2 transition"
-                    >
-                      <Send className="w-4 h-4" />
-                      <span>Telegram Botda Tasdiqlash</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  )}
+                {telegramAuthSession.deepLink && (
+                  <a
+                    href={telegramAuthSession.deepLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-3.5 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-2xl shadow-md flex items-center justify-center gap-2 transition"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Telegram Botda Tasdiqlash</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
 
-                  <p className="text-[11px] text-gray-400">
-                    Telegram botda tasdiqlashingiz bilan avtomatik kirilasiz...
-                  </p>
-                </div>
-              )}
-            </div>
+                <p className="text-[11px] text-gray-400">
+                  Telegram botda tasdiqlashingiz bilan avtomatik kirilasiz...
+                </p>
+              </div>
+            )}
           </div>
-        )}
+        </div>
+      )}
+
+      {isDesktop ? (
+        <DesktopStorefront
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          isBootstrapping={isBootstrapping}
+          dbConnected={dbConnected}
+          productsList={productsList}
+          categoriesList={categoriesList}
+          bannersList={bannersList}
+          restaurantsList={restaurantsList}
+          storeSettings={storeSettings}
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+          selectedCategory={selectedCategory}
+          setSelectedCategory={setSelectedCategory}
+          filteredProducts={filteredProducts}
+          favorites={favorites}
+          toggleFavorite={toggleFavorite}
+          favCategory={favCategory}
+          setFavCategory={setFavCategory}
+          favSort={favSort}
+          setFavSort={setFavSort}
+          favOccasionTags={favOccasionTags}
+          updateFavoriteOccasion={updateFavoriteOccasion}
+          expandedFavId={expandedFavId}
+          setExpandedFavId={setExpandedFavId}
+          onAddAllFavorites={handleAddAllFavoritesToCart}
+          cartItemsList={cartItemsList}
+          cartCount={cartCount}
+          cartSubtotal={cartSubtotal}
+          deliveryFee={deliveryFee}
+          serviceFee={serviceFee}
+          appliedBonus={appliedBonus}
+          promoDiscountAmount={promoDiscountAmount}
+          cartTotal={cartTotal}
+          deliverySpeed={deliverySpeed}
+          setDeliverySpeed={setDeliverySpeed}
+          paymentMethod={paymentMethod}
+          setPaymentMethod={setPaymentMethod}
+          useBonusInCart={useBonusInCart}
+          setUseBonusInCart={setUseBonusInCart}
+          customerNote={customerNote}
+          setCustomerNote={setCustomerNote}
+          activeCheckoutPromo={activeCheckoutPromo}
+          isPlacingOrder={isPlacingOrder}
+          addToCart={addToCart}
+          updateCartQuantity={updateCartQuantity}
+          removeCartItem={removeCartItem}
+          handlePlaceOrder={handlePlaceOrder}
+          ordersList={ordersList}
+          orderFilter={orderFilter}
+          setOrderFilter={setOrderFilter}
+          handleReorder={handleReorder}
+          cakeFlavor={cakeFlavor}
+          setCakeFlavor={setCakeFlavor}
+          cakeSize={cakeSize}
+          setCakeSize={setCakeSize}
+          cakeTopping={cakeTopping}
+          setCakeTopping={setCakeTopping}
+          cakeOccasion={cakeOccasion}
+          setCakeOccasion={setCakeOccasion}
+          customCakePrompt={customCakePrompt}
+          setCustomCakePrompt={setCustomCakePrompt}
+          selectedAiModel={selectedAiModel}
+          setSelectedAiModel={setSelectedAiModel}
+          refImageBase64={refImageBase64}
+          customCakeImageUrl={customCakeImageUrl}
+          generatedCakeResult={generatedCakeResult}
+          setGeneratedCakeResult={setGeneratedCakeResult}
+          aiCakesList={aiCakesList}
+          isGeneratingAiCake={isGeneratingAiCake}
+          aiCakeError={aiCakeError}
+          selectedQuoteRestaurantId={selectedQuoteRestaurantId}
+          setSelectedQuoteRestaurantId={setSelectedQuoteRestaurantId}
+          quoteRequestNote={quoteRequestNote}
+          setQuoteRequestNote={setQuoteRequestNote}
+          isSubmittingQuoteId={isSubmittingQuoteId}
+          handleGenerateAiCake={handleGenerateAiCake}
+          handleSubmitAiCakeQuote={handleSubmitAiCakeQuote}
+          onUploadCakeRefImage={(file) => handleBlobFileUpload(file, "custom_cake")}
+          isTelegramVerified={isTelegramVerified}
+          canAccessAdmin={canAccessAdmin}
+          isMasterAdmin={isMasterAdmin}
+          isRestaurantPartner={isRestaurantPartner}
+          telegramUsername={telegramUsername}
+          botUsername={botUsername}
+          userName={userName}
+          userPhone={userPhone}
+          userAddress={userAddress}
+          userBirthDate={userBirthDate}
+          favoriteFlavor={favoriteFlavor}
+          userAvatar={userAvatar}
+          bonusCoins={bonusCoins}
+          notifyOrders={notifyOrders}
+          setNotifyOrders={setNotifyOrders}
+          notifyPromos={notifyPromos}
+          setNotifyPromos={setNotifyPromos}
+          isUploadingAvatar={isUploadingAvatar}
+          onUploadAvatar={(file) => handleBlobFileUpload(file, "avatar")}
+          patchProfileFields={patchProfileFields}
+          openEditProfile={openEditProfile}
+          openAddressModal={() => setShowAddressModal(true)}
+          openPromoModal={() => setShowPromoModal(true)}
+          openTelegramAuthModal={() => {
+            setTelegramAuthSession(null);
+            setShowTelegramAuthModal(true);
+          }}
+          openPartnerPortal={openPartnerPortal}
+          openAdminPanel={openAdminPanel}
+          onLogout={handleLogout}
+          onRefreshBootstrap={() => fetchBootstrap(authTokenRef.current)}
+          onRedeemBannerPromo={(code) => handleRedeemPromo(code)}
+          showToastMsg={showToastMsg}
+        />
+      ) : (
+        <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
+          {/* Dedicated Mobile App & Telegram Mini App Shell */}
+          <main className="w-full h-full max-w-[440px] sm:h-[min(915px,calc(var(--app-vh)-2rem))] bg-[#FAF8F5] sm:rounded-[36px] shadow-[0_30px_70px_-15px_rgba(40,20,10,0.4)] relative overflow-hidden flex flex-col border-0 sm:border sm:border-amber-200/80">
 
         {/* Pinned Top Header Section (Always Fixed) */}
         <header
@@ -4102,28 +4151,7 @@ export default function App() {
 
               {/* Logout button */}
               <button
-                onClick={() => {
-                  fetch("/api/auth/logout", {
-                    method: "POST",
-                    headers: { "X-Requested-With": "XMLHttpRequest" },
-                    credentials: "include",
-                  }).catch(() => {});
-                  authTokenRef.current = null;
-                  hasCookieSessionRef.current = false;
-                  setAuthToken(null);
-                  setIsTelegramVerified(false);
-                  setCanAccessAdmin(false);
-                  setIsMasterAdmin(false);
-                  setIsRestaurantPartner(false);
-                  setTelegramUsername(null);
-                  setUserName("Mehmon");
-                  setUserPhone("Kiritilmagan");
-                  setBonusCoins(0);
-                  setCartItemsList([]);
-                  setOrdersList([]);
-                  setFavorites({});
-                  showToastMsg("Hisobdan chiqildi");
-                }}
+                onClick={handleLogout}
                 className="w-full py-3 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-bold rounded-2xl transition cursor-pointer flex items-center justify-center space-x-2 shadow-xs"
               >
                 <LogOut className="w-4 h-4" />
@@ -4246,9 +4274,11 @@ export default function App() {
           </div>
         )}
 
-        {/* Desktop Frame Home Indicator Line */}
+        {/* Mobile Frame Home Indicator Line */}
         <div className="hidden sm:block absolute bottom-1.5 left-1/2 -translate-x-1/2 w-36 h-[4.5px] bg-black/85 rounded-full z-40 pointer-events-none"></div>
       </main>
     </div>
+      )}
+    </>
   );
 }
