@@ -409,6 +409,46 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       )
     `;
 
+    await sql`
+      CREATE TABLE IF NOT EXISTS bot_chat_states (
+        id SERIAL PRIMARY KEY,
+        telegram_id TEXT NOT NULL UNIQUE,
+        mode TEXT NOT NULL DEFAULT 'idle',
+        draft_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS support_threads (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        telegram_id TEXT NOT NULL,
+        customer_name TEXT NOT NULL DEFAULT 'Mijoz',
+        customer_username TEXT,
+        status TEXT NOT NULL DEFAULT 'open',
+        unread_admin_count INTEGER NOT NULL DEFAULT 0,
+        last_message_preview TEXT,
+        last_message_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS support_messages (
+        id SERIAL PRIMARY KEY,
+        thread_id INTEGER NOT NULL REFERENCES support_threads(id) ON DELETE CASCADE,
+        sender_type TEXT NOT NULL DEFAULT 'customer',
+        sender_name TEXT NOT NULL DEFAULT 'Mijoz',
+        message_text TEXT,
+        photo_url TEXT,
+        telegram_message_id TEXT,
+        admin_relay_message_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
     // Seed categories if empty
     const catCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM categories`;
     if (Number((catCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {

@@ -282,3 +282,43 @@ export const auditLogs = pgTable("audit_logs", {
   details: text("details"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+export const botChatStates = pgTable("bot_chat_states", {
+  id: serial("id").primaryKey(),
+  telegramId: text("telegram_id").notNull().unique(),
+  mode: text("mode").notNull().default("idle"),
+  draftJson: jsonb("draft_json").$type<Record<string, any>>().notNull().default({}),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const supportThreads = pgTable("support_threads", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").references(() => users.id, { onDelete: "set null" }),
+  telegramId: text("telegram_id").notNull(),
+  customerName: text("customer_name").notNull().default("Mijoz"),
+  customerUsername: text("customer_username"),
+  status: text("status").notNull().default("open"), // open | closed
+  unreadAdminCount: integer("unread_admin_count").notNull().default(0),
+  lastMessagePreview: text("last_message_preview"),
+  lastMessageAt: timestamp("last_message_at").defaultNow().notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const supportMessages = pgTable("support_messages", {
+  id: serial("id").primaryKey(),
+  threadId: integer("thread_id")
+    .references(() => supportThreads.id, { onDelete: "cascade" })
+    .notNull(),
+  senderType: text("sender_type").notNull().default("customer"), // customer | admin
+  senderName: text("sender_name").notNull().default("Mijoz"),
+  messageText: text("message_text"),
+  photoUrl: text("photo_url"),
+  telegramMessageId: text("telegram_message_id"),
+  adminRelayMessageIdsJson: jsonb("admin_relay_message_ids_json")
+    .$type<Array<{ adminChatId: string; messageId: number }>>()
+    .notNull()
+    .default([]),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+

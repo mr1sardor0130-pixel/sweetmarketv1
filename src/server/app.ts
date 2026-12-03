@@ -39,6 +39,14 @@ import {
   normalizeDeliverySpeed,
 } from "../lib/aiCakeMatcher.ts";
 import {
+  detectImageProvider,
+  generateAiCakeAndSave,
+  ImageProviderMissingError,
+  notifyCustomerAiCakeQuoted,
+  submitAiCakeQuoteApplication,
+} from "../lib/aiCakeService.ts";
+import { createAuthoritativeOrderForUser } from "../lib/orderService.ts";
+import {
   ensureTelegramWebhook,
   generateSpecialNumericCode,
   getTelegramBotToken,
@@ -54,22 +62,6 @@ import {
   verifyTelegramWebAppInitData,
 } from "../lib/telegram.ts";
 import { createAdminRouter } from "./adminRoutes.ts";
-
-function detectImageProvider(): string | null {
-  if ((process.env.STABILITY_API_KEY || "").trim()) {
-    return "Stability AI (Stable Image Core)";
-  }
-  if ((process.env.HF_TOKEN || "").trim()) {
-    return "Hugging Face (FLUX.1)";
-  }
-  if ((process.env.FAL_KEY || "").trim()) {
-    return "fal.ai (FLUX.1)";
-  }
-  if ((process.env.OPENAI_API_KEY || "").trim()) {
-    return "OpenAI (GPT Image)";
-  }
-  return null;
-}
 
 function getAdminAccessFlags(user: any): { canAccessAdmin: boolean; isMasterAdmin: boolean } {
   if (!user || user.isBlocked) {
@@ -590,7 +582,7 @@ export function createApiApp() {
           error: "HTTPS domen aniqlanmadi.",
         });
       }
-      const result = await ensureTelegramWebhook(origin);
+      const result = await ensureTelegramWebhook(origin, true);
       const webhookInfo = await getTelegramWebhookInfo().catch(() => null);
       res.json({ ...result, webhookInfo });
     } catch (error: any) {
@@ -619,7 +611,7 @@ export function createApiApp() {
         });
       }
 
-      const result = await ensureTelegramWebhook(origin);
+      const result = await ensureTelegramWebhook(origin, true);
       const webhookInfo = await getTelegramWebhookInfo().catch(() => null);
       res.json({ ...result, webhookInfo });
     } catch (error: any) {
@@ -956,327 +948,30 @@ export function createApiApp() {
   // Create Order in Neon + Strict Server-Side Pricing + Atomic Bonus/Promo + Update Inventory + Notify Telegram
   app.post("/api/orders", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
-      await ensureDatabaseReady();
-      const db = getDb();
-      const userId = req.auth!.userId;
-
-      const userRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-      if (!userRows.length) {
-        return res.status(404).json({ error: "Foydalanuvchi topilmadi." });
-      }
-      const user = userRows[0];
-      if (user.isBlocked) {
-        return res.status(403).json({ error: "Hisobingiz bloklangan. Administratorga murojaat qiling." });
-      }
-
-      const itemsInput = Array.isArray(req.body?.items) ? req.body.items : [];
-      const [allDbProducts, userCartRows, userAiCakeRows] = await Promise.all([
-        db.select().from(products).where(eq(products.isActive, true)),
-        db.select().from(cartItems).where(eq(cartItems.userId, userId)),
-        db.select().from(aiCakes).where(eq(aiCakes.userId, userId)),
-      ]);
-      const productMap = new Map(allDbProducts.map((p) => [p.id, p]));
-      const aiCakeMap = new Map(userAiCakeRows.map((c) => [c.id, c]));
-      const cartByTitleMap = new Map(
-        userCartRows
-          .filter((c) => c.customTitle)
-          .map((c) => [String(c.customTitle), c])
-      );
-
-      const sanitizedItems: {
-        productId: number | null;
-        aiCakeId: number | null;
-        restaurantId: number | null;
-        name: string;
-        quantity: number;
-        unitPrice: number;
-        image?: string;
-      }[] = [];
-
-      for (const it of itemsInput.slice(0, 30)) {
-        const prodId = it?.productId ? Number(it.productId) : null;
-        const aiCakeId = it?.aiCakeId ? Number(it.aiCakeId) : null;
-        const qty = Math.max(1, Math.min(50, Math.floor(Number(it?.quantity || 1))));
-        const reqName = String(it?.name || "").trim().slice(0, 120);
-
-        if (prodId && productMap.has(prodId)) {
-          const officialProd = productMap.get(prodId)!;
-          sanitizedItems.push({
-            productId: officialProd.id,
-            aiCakeId: null,
-            restaurantId: null,
-            name: officialProd.name,
-            quantity: qty,
-            unitPrice: Number(officialProd.price),
-            image: officialProd.imageUrl,
-          });
-        } else if (aiCakeId && aiCakeMap.has(aiCakeId)) {
-          const cake = aiCakeMap.get(aiCakeId)!;
-          if (cake.quoteStatus !== "quoted" || !cake.ownerQuotedPrice || Number(cake.ownerQuotedPrice) <= 0) {
-            return res.status(400).json({
-              error: `AI tort (#${cake.id}) uchun restoran egasi narxi hali tasdiqlanmagan.`,
-            });
-          }
-          sanitizedItems.push({
-            productId: null,
-            aiCakeId: cake.id,
-            restaurantId: cake.matchedRestaurantId || null,
-            name: `AI Tort: ${cake.flavor} (${cake.size})`,
-            quantity: qty,
-            unitPrice: Number(cake.ownerQuotedPrice),
-            image: cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
-          });
-        } else if (reqName && cartByTitleMap.has(reqName)) {
-          const verifiedCartRow = cartByTitleMap.get(reqName)!;
-          if (verifiedCartRow.aiCakeId && aiCakeMap.has(verifiedCartRow.aiCakeId)) {
-            const linkedCake = aiCakeMap.get(verifiedCartRow.aiCakeId)!;
-            if (linkedCake.quoteStatus !== "quoted" || !linkedCake.ownerQuotedPrice || Number(linkedCake.ownerQuotedPrice) <= 0) {
-              return res.status(400).json({
-                error: "AI tort narxi hali restoran egasi tomonidan tasdiqlanmagan.",
-              });
-            }
-            sanitizedItems.push({
-              productId: null,
-              aiCakeId: linkedCake.id,
-              restaurantId: linkedCake.matchedRestaurantId || null,
-              name: verifiedCartRow.customTitle || reqName,
-              quantity: qty,
-              unitPrice: Number(linkedCake.ownerQuotedPrice),
-              image: verifiedCartRow.imageUrl || undefined,
-            });
-          } else {
-            sanitizedItems.push({
-              productId: verifiedCartRow.productId,
-              aiCakeId: null,
-              restaurantId: null,
-              name: verifiedCartRow.customTitle || reqName,
-              quantity: qty,
-              unitPrice: Number(verifiedCartRow.unitPrice),
-              image: verifiedCartRow.imageUrl || undefined,
-            });
-          }
-        }
-      }
-
-      if (!sanitizedItems.length) {
-        return res.status(400).json({ error: "Savatchadagi mahsulotlar narxi tasdiqlanmadi yoki savatcha bo'sh." });
-      }
-
-      const settingsRows = await db.select().from(storeSettings).limit(1);
-      const settings = settingsRows[0];
-      const freeThreshold = settings?.freeDeliveryThreshold ?? 200000;
-      const cashbackPct = settings?.cashbackPercent ?? 5;
-      const deliverySpeed = normalizeDeliverySpeed(req.body?.deliverySpeed);
-
-      const subtotalAmount = sanitizedItems.reduce(
-        (sum, item) => sum + item.quantity * item.unitPrice,
-        0
-      );
-
-      const { deliveryFee, serviceFee } = computeAuthoritativeOrderCharges({
-        subtotalAmount,
-        deliverySpeed,
-        freeDeliveryThreshold: freeThreshold,
-        expressDeliveryFee: settings?.expressDeliveryFee ?? 35000,
-        standardDeliveryFee: settings?.standardDeliveryFee ?? settings?.deliveryFee ?? 15000,
-        slowDeliveryFee: settings?.slowDeliveryFee ?? 8000,
-        serviceFeePercent: settings?.serviceFeePercent ?? 5,
-        serviceFeeMax: settings?.serviceFeeMax ?? 35000,
+      const result = await createAuthoritativeOrderForUser({
+        userId: req.auth!.userId,
+        items: Array.isArray(req.body?.items) ? req.body.items : [],
+        deliverySpeed: req.body?.deliverySpeed,
+        useBonus: Boolean(req.body?.useBonus),
+        promoCode: typeof req.body?.promoCode === "string" ? req.body.promoCode : null,
+        deliveryAddress:
+          typeof req.body?.deliveryAddress === "string" ? req.body.deliveryAddress : null,
+        phone: typeof req.body?.phone === "string" ? req.body.phone : null,
+        paymentMethod:
+          typeof req.body?.paymentMethod === "string" ? req.body.paymentMethod : null,
+        customerNote:
+          typeof req.body?.customerNote === "string" ? req.body.customerNote : null,
+        notifyTelegram: true,
+        publicOrigin: getOriginFromReq(req),
       });
 
-      const useBonus = Boolean(req.body?.useBonus);
-      const bonusUsed = useBonus
-        ? Math.min(Math.max(0, user.bonusCoins), Math.floor(subtotalAmount * 0.5))
-        : 0;
-
-      // Optional order-level percent/fixed promo code (discounts ONLY subtotalAmount, never delivery/service fees)
-      let promoCodeApplied: string | null = null;
-      let promoDiscount = 0;
-      const promoInput =
-        typeof req.body?.promoCode === "string" ? req.body.promoCode.trim().toUpperCase() : "";
-      if (promoInput) {
-        const promoRows = await db
-          .select()
-          .from(promoCodes)
-          .where(and(eq(promoCodes.code, promoInput), eq(promoCodes.isActive, true)))
-          .limit(1);
-        if (promoRows.length > 0) {
-          const p = promoRows[0];
-          const notExpired = !p.expiresAt || new Date(p.expiresAt) > new Date();
-          const alreadyRedeemed = await db
-            .select()
-            .from(promoRedemptions)
-            .where(and(eq(promoRedemptions.promoId, p.id), eq(promoRedemptions.userId, userId)))
-            .limit(1);
-
-          if (
-            notExpired &&
-            alreadyRedeemed.length === 0 &&
-            p.usedCount < p.maxUses &&
-            subtotalAmount >= p.minOrderAmount &&
-            (p.discountType === "percent" || p.discountType === "fixed")
-          ) {
-            const incremented = await db
-              .update(promoCodes)
-              .set({ usedCount: sql`${promoCodes.usedCount} + 1` })
-              .where(
-                and(
-                  eq(promoCodes.id, p.id),
-                  eq(promoCodes.isActive, true),
-                  sql`${promoCodes.usedCount} < ${promoCodes.maxUses}`
-                )
-              )
-              .returning();
-
-            if (incremented.length > 0) {
-              promoCodeApplied = p.code;
-              promoDiscount =
-                p.discountType === "percent"
-                  ? Math.round((subtotalAmount * p.value) / 100)
-                  : Math.min(subtotalAmount, p.value);
-              await db.insert(promoRedemptions).values({ promoId: p.id, userId });
-            }
-          }
-        }
-      }
-
-      const discountedSubtotal = Math.max(0, subtotalAmount - bonusUsed - promoDiscount);
-      const totalAmount = discountedSubtotal + deliveryFee + serviceFee;
-
-      // Single atomic deduction of spent bonusCoins BEFORE inserting order (prevents race/double deduction)
-      let authoritativeBonus = user.bonusCoins;
-      if (bonusUsed > 0) {
-        const deductedUser = await db
-          .update(users)
-          .set({
-            bonusCoins: sql`${users.bonusCoins} - ${bonusUsed}`,
-            updatedAt: new Date(),
-          })
-          .where(and(eq(users.id, user.id), sql`${users.bonusCoins} >= ${bonusUsed}`))
-          .returning({ bonusCoins: users.bonusCoins });
-
-        if (!deductedUser.length) {
-          return res.status(409).json({ error: "Bonus balansingiz yetarli emas." });
-        }
-        authoritativeBonus = deductedUser[0].bonusCoins;
-      }
-
-      const deliveryAddress =
-        typeof req.body?.deliveryAddress === "string" && req.body.deliveryAddress.trim()
-          ? req.body.deliveryAddress.trim().slice(0, 200)
-          : user.address;
-      const phone =
-        typeof req.body?.phone === "string" && req.body.phone.trim()
-          ? req.body.phone.trim().slice(0, 32)
-          : user.phone;
-      const paymentMethod = String(req.body?.paymentMethod || user.preferredPayment || "Payme").slice(
-        0,
-        40
-      );
-      const customerNote =
-        typeof req.body?.customerNote === "string"
-          ? req.body.customerNote.trim().slice(0, 300)
-          : null;
-      const orderNumber = `#SW-${crypto.randomInt(10000, 99999)}`;
-
-      const speedLabels: Record<string, string> = {
-        fast: "Tez (Ekspress)",
-        medium: "O'rtacha (Standart)",
-        slow: "Loob (Rejali)",
-      };
-
-      let telegramNotified = false;
-      if (user.telegramId && isTelegramConfigured()) {
-        const lines = sanitizedItems.map(
-          (i) =>
-            `• ${i.name} × ${i.quantity} — ${(i.unitPrice * i.quantity).toLocaleString()} so'm`
-        );
-        const sent = await sendTelegramMessage(
-          user.telegramId,
-          `🎉 <b>Yangi buyurtma qabul qilindi: ${orderNumber}</b>\n\n${lines.join("\n")}\n\n🚚 <b>Yetkazish (${speedLabels[deliverySpeed]}):</b> ${deliveryFee === 0 ? "Bepul" : deliveryFee.toLocaleString() + " so'm"}\n🛡 <b>Xizmat haqi:</b> ${serviceFee.toLocaleString()} so'm\n💳 <b>To'lov:</b> ${paymentMethod}\n💰 <b>Jami:</b> ${totalAmount.toLocaleString()} so'm\n📍 <b>Manzil:</b> ${deliveryAddress}`
-        );
-        telegramNotified = Boolean(sent);
-      }
-
-      const snapshotItems = sanitizedItems.map((i) => ({
-        name: i.name,
-        quantity: i.quantity,
-        unitPrice: i.unitPrice,
-        image: i.image,
-      }));
-      const primaryRestaurantId = sanitizedItems.find((i) => i.restaurantId)?.restaurantId || null;
-
-      const created = await db
-        .insert(orders)
-        .values({
-          orderNumber,
-          userId,
-          restaurantId: primaryRestaurantId,
-          itemsJson: snapshotItems,
-          subtotalAmount,
-          deliverySpeed,
-          deliveryFee,
-          serviceFee,
-          bonusUsed,
-          promoCode: promoCodeApplied,
-          promoDiscount,
-          totalAmount,
-          status: "pending",
-          paymentMethod,
-          paymentStatus: "pending",
-          deliveryAddress,
-          phone,
-          customerNote,
-          telegramNotified,
-        })
-        .returning();
-
-      // Deduct stock, mark quoted AI cakes as ordered & increment salesCount
-      for (const item of sanitizedItems) {
-        if (item.productId && Number.isInteger(item.productId)) {
-          await db
-            .update(products)
-            .set({
-              salesCount: sql`${products.salesCount} + ${item.quantity}`,
-              stock: sql`GREATEST(0, ${products.stock} - ${item.quantity})`,
-            })
-            .where(eq(products.id, item.productId));
-        }
-        if (item.aiCakeId && Number.isInteger(item.aiCakeId)) {
-          await db
-            .update(aiCakes)
-            .set({ quoteStatus: "ordered", status: "ordered" })
-            .where(eq(aiCakes.id, item.aiCakeId));
-        }
-      }
-
-      // Award cashback if no bonus was used, and persist latest phone/address
-      const earnedCashback = bonusUsed > 0 ? 0 : Math.round((totalAmount * cashbackPct) / 100);
-      const updatedUserRows = await db
-        .update(users)
-        .set({
-          bonusCoins: sql`${users.bonusCoins} + ${earnedCashback}`,
-          phone: phone || user.phone,
-          address: deliveryAddress,
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, userId))
-        .returning({ bonusCoins: users.bonusCoins });
-      const nextBonus = updatedUserRows[0]?.bonusCoins ?? authoritativeBonus + earnedCashback;
-
-      await db.delete(cartItems).where(eq(cartItems.userId, userId));
-      await db.insert(auditLogs).values({
-        actor: user.firstName || "Mijoz",
-        action: "order_created",
-        entityType: "orders",
-        entityId: String(created[0].id),
-        details: `${orderNumber} (${totalAmount.toLocaleString()} so'm)`,
-      });
-
-      res.json({ order: created[0], bonusCoins: nextBonus });
-    } catch (error) {
+      res.json({ order: result.order, bonusCoins: result.bonusCoins });
+    } catch (error: any) {
       console.error("Create order error:", error);
-      res.status(500).json({ error: "Buyurtma yaratishda xatolik yuz berdi." });
+      const status = Number(error?.statusCode || 500);
+      res
+        .status(status)
+        .json({ error: error?.message || "Buyurtma yaratishda xatolik yuz berdi." });
     }
   });
 
@@ -1425,272 +1120,34 @@ export function createApiApp() {
     }
   });
 
-  // Real Non-Gemini AI Cake Image Generation (FLUX.1 Schnell / Dev via HF Router or fal.ai, or OpenAI GPT Image 2.5) + Vercel Blob + Neon
+  // Real Non-Gemini AI Cake Image Generation + Vercel Blob + Neon
   app.post("/api/ai-cakes/generate", optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
-      const flavor = String(req.body?.flavor || "Shokoladli").trim().slice(0, 80);
-      const size = String(req.body?.size || "1.5 kg").trim().slice(0, 40);
-      const topping = String(req.body?.topping || "Mevali va Oltin").trim().slice(0, 120);
-      const occasion = String(req.body?.occasion || "Bayramona tantana").trim().slice(0, 100);
-      const customPrompt = String(req.body?.prompt || "").trim().slice(0, 300);
-
-      const allowedModels = [
-        "black-forest-labs/FLUX.1-schnell",
-        "black-forest-labs/FLUX.1-dev",
-        "gpt-image-2.5-flare",
-      ] as const;
-      const requestedModel = allowedModels.includes(req.body?.model)
-        ? (req.body.model as (typeof allowedModels)[number])
-        : "black-forest-labs/FLUX.1-schnell";
-
-      const stabilityKey = (process.env.STABILITY_API_KEY || "").trim();
-      const hfToken = (process.env.HF_TOKEN || "").trim();
-      const falKey = (process.env.FAL_KEY || "").trim();
-      const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
-
-      if (!stabilityKey && !hfToken && !falKey && !openAiKey) {
-        return res.status(400).json({
-          errorCode: "IMAGE_PROVIDER_KEY_REQUIRED",
-          error:
-            "Rasm yaratish modeli ulanmagan. STABILITY_API_KEY, HF_TOKEN, FAL_KEY yoki OPENAI_API_KEY ni .env da sozlang.",
-        });
-      }
-
-      const promptText = [
-        `Luxury commercial patisserie food photography of a bespoke custom celebration cake.`,
-        `Flavor profile: ${flavor}.`,
-        `Size / structure: ${size}.`,
-        `Decoration & topping style: ${topping}.`,
-        `Occasion theme: ${occasion}.`,
-        customPrompt ? `Special visual details: ${customPrompt}.` : "",
-        `Served on a refined ceramic cake stand over warm dark walnut or cream marble table, soft directional bakery studio lighting, sharp edible textures, glossy chocolate drip or delicate buttercream swirls, photorealistic, ultra detailed, no text or watermarks.`,
-      ]
-        .filter(Boolean)
-        .join(" ");
-
-      let generatedBase64: string | null = null;
-      let generatedMime = "image/png";
-      let modelUsed: string = requestedModel;
-      let providerUsed = "";
-
-      if (stabilityKey) {
-        modelUsed = "stability-ai/stable-image-core";
-        providerUsed = "Stability AI";
-
-        const formData = new FormData();
-        formData.append("prompt", promptText);
-        formData.append("output_format", "jpeg");
-        formData.append("aspect_ratio", "1:1");
-
-        const stabRes = await fetch("https://api.stability.ai/v2beta/stable-image/generate/core", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${stabilityKey}`,
-            Accept: "application/json",
-          },
-          body: formData,
-        });
-        const stabJson: any = await stabRes.json().catch(() => ({}));
-        if (!stabRes.ok || !stabJson?.image) {
-          throw new Error(
-            stabJson?.message || stabJson?.errors?.[0] || `Stability AI error (HTTP ${stabRes.status})`
-          );
-        }
-        generatedBase64 = stabJson.image;
-        generatedMime = "image/jpeg";
-      } else if (hfToken) {
-        const hfModel =
-          requestedModel === "black-forest-labs/FLUX.1-dev"
-            ? "black-forest-labs/FLUX.1-dev"
-            : "black-forest-labs/FLUX.1-schnell";
-        modelUsed = hfModel;
-        providerUsed = "Hugging Face";
-
-        const hfRes = await fetch(`https://router.huggingface.co/hf-inference/models/${hfModel}`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${hfToken}`,
-            "Content-Type": "application/json",
-            Accept: "image/png",
-          },
-          body: JSON.stringify({ inputs: promptText }),
-        });
-        if (!hfRes.ok) {
-          const errText = await hfRes.text().catch(() => "");
-          throw new Error(`Hugging Face xatosi (${hfRes.status}): ${errText.slice(0, 140)}`);
-        }
-        const arrayBuf = await hfRes.arrayBuffer();
-        generatedBase64 = Buffer.from(arrayBuf).toString("base64");
-        generatedMime = hfRes.headers.get("content-type") || "image/png";
-      } else if (falKey) {
-        modelUsed = "fal-ai/flux/schnell";
-        providerUsed = "fal.ai";
-        const falRes = await fetch("https://fal.run/fal-ai/flux/schnell", {
-          method: "POST",
-          headers: {
-            Authorization: `Key ${falKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ prompt: promptText, image_size: "square_hd" }),
-        });
-        const falJson: any = await falRes.json().catch(() => ({}));
-        const imgUrl = falJson?.images?.[0]?.url;
-        if (!falRes.ok || !imgUrl) {
-          throw new Error(falJson?.detail || `fal.ai error (HTTP ${falRes.status})`);
-        }
-        const imgFetch = await fetch(imgUrl);
-        const buf = await imgFetch.arrayBuffer();
-        generatedBase64 = Buffer.from(buf).toString("base64");
-        generatedMime = imgFetch.headers.get("content-type") || "image/png";
-      } else if (openAiKey) {
-        modelUsed = "gpt-image-1";
-        providerUsed = "OpenAI";
-        const oaRes = await fetch("https://api.openai.com/v1/images/generations", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${openAiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ model: "gpt-image-1", prompt: promptText, size: "1024x1024" }),
-        });
-        const oaJson: any = await oaRes.json().catch(() => ({}));
-        const b64 = oaJson?.data?.[0]?.b64_json;
-        if (!oaRes.ok || !b64) {
-          throw new Error(oaJson?.error?.message || `OpenAI image error (HTTP ${oaRes.status})`);
-        }
-        generatedBase64 = b64;
-        generatedMime = "image/png";
-      }
-
-      if (!generatedBase64) {
-        return res.status(502).json({
-          error:
-            "Rasm generatori javob qaytarmadi. Iltimos, boshqa tavsif bilan qayta urinib ko'ring.",
-        });
-      }
-
-      let finalImageUrl = `data:${generatedMime};base64,${generatedBase64}`;
-      let savedBlobInfo: { url: string; pathname: string; sizeBytes: number } | null = null;
-
-      if (isBlobConfigured()) {
-        const ext = generatedMime.includes("jpeg") ? "jpg" : "png";
-        const uploaded = await uploadImageToBlob({
-          dataBase64: generatedBase64,
-          contentType: generatedMime,
-          originalName: `ai-cake-${Date.now()}.${ext}`,
-          purpose: "custom_cake",
-        });
-        finalImageUrl = uploaded.url;
-        savedBlobInfo = {
-          url: uploaded.url,
-          pathname: uploaded.pathname,
-          sizeBytes: uploaded.sizeBytes,
-        };
-      }
-
-      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      const db = dbReady ? getDb() : null;
-      const allRestaurants = db
-        ? await db.select().from(restaurants).where(eq(restaurants.isActive, true)).orderBy(restaurants.id)
-        : [];
-
-      const advisory = await estimateAdvisoryCakePriceAndMatchRestaurant(
-        { flavor, size, topping, occasion, customPrompt },
-        allRestaurants
-      );
-      const matchedRestaurant = allRestaurants.find((r) => r.id === advisory.matchedRestaurantId) || null;
-
-      const aiTextNote = `${providerUsed} (${modelUsed}): ${flavor}, ${size}, ${topping}`;
-      let savedCake: any = {
-        flavor,
-        size,
-        topping,
-        prompt: customPrompt || promptText,
-        occasion,
-        aiModel: modelUsed,
-        aiDescription: aiTextNote,
-        imageUrl: finalImageUrl,
-        price: 0,
-        estimatedMinPrice: advisory.estimatedMinPrice,
-        estimatedMaxPrice: advisory.estimatedMaxPrice,
-        matchedRestaurantId: matchedRestaurant?.id ?? null,
-        matchedRestaurantName: matchedRestaurant?.name ?? null,
-        aiMatchReason: advisory.aiMatchReason,
-        ownerQuotedPrice: null,
-        quoteStatus: "generated",
-        status: "generated",
-      };
-
-      if (dbReady && db) {
-        const userId =
-          req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null;
-
-        if (savedBlobInfo) {
-          await db.insert(mediaFiles).values({
-            userId,
-            fileName: `ai-cake-${Date.now()}.png`,
-            contentType: generatedMime,
-            sizeBytes: savedBlobInfo.sizeBytes,
-            blobUrl: savedBlobInfo.url,
-            blobPathname: savedBlobInfo.pathname,
-            purpose: "custom_cake",
-          });
-        }
-
-        const inserted = await db
-          .insert(aiCakes)
-          .values({
-            userId,
-            flavor,
-            size,
-            topping,
-            prompt: customPrompt || null,
-            occasion,
-            aiModel: modelUsed,
-            aiDescription: aiTextNote,
-            imageUrl: savedBlobInfo ? savedBlobInfo.url : null,
-            price: 0,
-            estimatedMinPrice: advisory.estimatedMinPrice,
-            estimatedMaxPrice: advisory.estimatedMaxPrice,
-            matchedRestaurantId: matchedRestaurant?.id ?? null,
-            aiMatchReason: advisory.aiMatchReason,
-            quoteStatus: "generated",
-            status: "generated",
-          })
-          .returning();
-
-        savedCake = {
-          ...inserted[0],
-          matchedRestaurantName: matchedRestaurant?.name ?? null,
-          imageUrl: finalImageUrl,
-        };
-
-        await db.insert(auditLogs).values({
-          actor: providerUsed || "AI Studio",
-          action: "ai_cake_generated",
-          entityType: "ai_cakes",
-          entityId: String(inserted[0].id),
-          details: `${modelUsed}: ${flavor}, ${size} -> Restoran: ${matchedRestaurant?.name || "Tanlanmadi"}`,
-        });
-      }
+      const result = await generateAiCakeAndSave({
+        flavor: String(req.body?.flavor || "Shokoladli"),
+        size: String(req.body?.size || "1.5 kg"),
+        topping: String(req.body?.topping || "Mevali va Oltin"),
+        occasion: String(req.body?.occasion || "Bayramona tantana"),
+        customPrompt: String(req.body?.prompt || ""),
+        model: typeof req.body?.model === "string" ? req.body.model : undefined,
+        userId: req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null,
+      });
 
       res.json({
-        cake: savedCake,
-        matchedRestaurant: matchedRestaurant
-          ? {
-              id: matchedRestaurant.id,
-              name: matchedRestaurant.name,
-              address: matchedRestaurant.address,
-              rating: matchedRestaurant.rating,
-              specialties: matchedRestaurant.specialties,
-            }
-          : null,
-        imageUrl: finalImageUrl,
-        modelUsed,
-        providerUsed,
-        storedInBlob: Boolean(savedBlobInfo),
+        cake: result.cake,
+        matchedRestaurant: result.matchedRestaurant,
+        imageUrl: result.imageUrl,
+        modelUsed: result.modelUsed,
+        providerUsed: result.providerUsed,
+        storedInBlob: result.storedInBlob,
       });
     } catch (error: any) {
+      if (error instanceof ImageProviderMissingError) {
+        return res.status(400).json({
+          errorCode: error.code,
+          error: error.message,
+        });
+      }
       console.error("AI cake image generation error:", error);
       res.status(500).json({
         error: error?.message || "AI tort rasmini yaratishda xatolik yuz berdi.",
@@ -1705,118 +1162,19 @@ export function createApiApp() {
       if (!Number.isInteger(cakeId) || cakeId <= 0) {
         return res.status(400).json({ error: "Yaroqsiz AI tort ID." });
       }
-      await ensureDatabaseReady();
-      const db = getDb();
-      const userId = req.auth!.userId;
-
-      const cakeRows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
-      if (!cakeRows.length) {
-        return res.status(404).json({ error: "AI tort topilmadi." });
-      }
-      const cake = cakeRows[0];
-      if (cake.userId && cake.userId !== userId) {
-        return res.status(403).json({ error: "Bu tort dizayni boshqa foydalanuvchiga tegishli." });
-      }
-
-      const requestedRestId = req.body?.restaurantId ? Number(req.body.restaurantId) : cake.matchedRestaurantId;
-      const customerRequestNote =
-        typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 260) : null;
-
-      let chosenRest: any = null;
-      if (requestedRestId && Number.isInteger(requestedRestId)) {
-        const rRows = await db
-          .select()
-          .from(restaurants)
-          .where(and(eq(restaurants.id, requestedRestId), eq(restaurants.isActive, true)))
-          .limit(1);
-        chosenRest = rRows[0] || null;
-      }
-      if (!chosenRest) {
-        const firstActive = await db
-          .select()
-          .from(restaurants)
-          .where(eq(restaurants.isActive, true))
-          .limit(1);
-        chosenRest = firstActive[0] || null;
-      }
-
-      const nextPrompt = customerRequestNote
-        ? [cake.prompt, `Mijoz ilovasi: ${customerRequestNote}`].filter(Boolean).join(" | ").slice(0, 500)
-        : cake.prompt;
-
-      const updated = await db
-        .update(aiCakes)
-        .set({
-          userId: cake.userId || userId,
-          matchedRestaurantId: chosenRest?.id ?? cake.matchedRestaurantId,
-          prompt: nextPrompt,
-          quoteStatus: "pending_quote",
-          status: "pending_quote",
-        })
-        .where(eq(aiCakes.id, cakeId))
-        .returning();
-
-      const custRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-      const customer = custRows[0];
-
-      // Notify Restaurant Owner & Master Admin via Telegram Bot with interactive quote instructions
-      const notifyTargets = new Set<string>();
-      if (chosenRest?.ownerTelegramId) notifyTargets.add(String(chosenRest.ownerTelegramId).trim());
-      const masterIds = getEnvAdminTelegramIds();
-      if (masterIds[0]) notifyTargets.add(masterIds[0]);
-
-      let ownerNotified = false;
-      if (isTelegramConfigured() && notifyTargets.size > 0) {
-        const caption = [
-          `📩 <b>YANGI AI TORT ARIZASI (#${cake.id})</b>`,
-          chosenRest ? `🏪 <b>Restoran:</b> ${chosenRest.name}` : "",
-          `👤 <b>Mijoz:</b> ${customer?.firstName || "Mijoz"} ${customer?.phone ? "(" + customer.phone + ")" : ""}`,
-          `🎂 <b>Ta'm & Vazn:</b> ${cake.flavor} · ${cake.size}`,
-          `✨ <b>Bezak:</b> ${cake.topping}`,
-          cake.occasion ? `🎉 <b>Tadbir:</b> ${cake.occasion}` : "",
-          nextPrompt ? `📝 <b>Izoh:</b> ${nextPrompt}` : "",
-          `💡 <b>AI Taxminiy baho:</b> ~${cake.estimatedMinPrice.toLocaleString()} – ${cake.estimatedMaxPrice.toLocaleString()} so'm`,
-          ``,
-          `💰 <b>Narx qo'yish uchun yozing:</b>\n<code>/narx ${cake.id} 320000 3 soat</code>`,
-        ]
-          .filter(Boolean)
-          .join("\n");
-
-        const markup = {
-          inline_keyboard: [
-            [
-              { text: "💰 Narx Qo'yish Yo'riqnomasi", callback_data: `quote_prompt:${cake.id}` },
-              { text: "❌ Rad Etish", callback_data: `quote_reject:${cake.id}` },
-            ],
-          ],
-        };
-
-        for (const tgTarget of notifyTargets) {
-          const sent = await sendTelegramPhoto(tgTarget, cake.imageUrl, caption, {
-            reply_markup: markup,
-          });
-          if (sent) ownerNotified = true;
-        }
-      }
-
-      await db.insert(auditLogs).values({
-        actor: customer?.firstName || "Mijoz",
-        action: "ai_cake_quote_requested",
-        entityType: "ai_cakes",
-        entityId: String(cakeId),
-        details: `${chosenRest?.name || "Restoran"} ga ariza yuborildi`,
+      const result = await submitAiCakeQuoteApplication({
+        cakeId,
+        userId: req.auth!.userId,
+        restaurantId: req.body?.restaurantId ? Number(req.body.restaurantId) : null,
+        note: typeof req.body?.note === "string" ? req.body.note : null,
+        publicOrigin: getOriginFromReq(req),
       });
 
-      res.json({
-        cake: {
-          ...updated[0],
-          matchedRestaurantName: chosenRest?.name ?? null,
-        },
-        ownerNotified,
-      });
-    } catch (error) {
+      res.json(result);
+    } catch (error: any) {
       console.error("Submit AI cake quote error:", error);
-      res.status(500).json({ error: "Restoranga ariza yuborib bo'lmadi." });
+      const status = Number(error?.statusCode || 500);
+      res.status(status).json({ error: error?.message || "Restoranga ariza yuborib bo'lmadi." });
     }
   });
 
@@ -1942,15 +1300,24 @@ export function createApiApp() {
         .where(eq(aiCakes.id, cakeId))
         .returning();
 
-      if (cake.userId) {
-        const custRows = await db.select().from(users).where(eq(users.id, cake.userId)).limit(1);
-        if (custRows[0]?.telegramId && isTelegramConfigured()) {
-          await sendTelegramMessage(
-            custRows[0].telegramId,
-            `🎂 <b>Restoran AI Tortingizga Narx Qo'ydi!</b>\n\n• <b>Tort:</b> ${cake.flavor} (${cake.size})\n• <b>Tasdiqlangan narx:</b> <b>${quotedPrice.toLocaleString()} so'm</b>\n• <b>Tayyorlash vaqti:</b> ${ownerPrepTime}${ownerNote ? `\n• <b>Izoh:</b> ${ownerNote}` : ""}\n\nIlovani ochib savatga qo'shishingiz mumkin!`
-          );
-        }
+      let matchedRestName: string | null = null;
+      if (cake.matchedRestaurantId) {
+        const rRows = await db
+          .select({ name: restaurants.name })
+          .from(restaurants)
+          .where(eq(restaurants.id, cake.matchedRestaurantId))
+          .limit(1);
+        matchedRestName = rRows[0]?.name || null;
       }
+
+      await notifyCustomerAiCakeQuoted({
+        cake,
+        quotedPrice,
+        ownerPrepTime,
+        ownerNote,
+        restaurantName: matchedRestName,
+        publicOrigin: getOriginFromReq(req),
+      });
 
       res.json({ quote: updated[0] });
     } catch (error) {

@@ -16,6 +16,8 @@ import {
   promoRedemptions,
   restaurants,
   storeSettings,
+  supportMessages,
+  supportThreads,
   users,
 } from "../db/schema.ts";
 import {
@@ -36,10 +38,15 @@ import {
   verifySessionToken,
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured } from "../lib/blob.ts";
+import { notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
+import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
 import {
+  callTelegramBotApi,
+  getTelegramBotToken,
   getTelegramBotUsername,
   getTelegramWebhookInfo,
   isTelegramConfigured,
+  resolvePublicHttpsOrigin,
   sendTelegramMessage,
 } from "../lib/telegram.ts";
 
@@ -594,6 +601,7 @@ export function createAdminRouter() {
         recentLogs,
         settingsRows,
         adminCredRows,
+        allChatThreads,
       ] = await Promise.all([
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(products).orderBy(desc(products.salesCount)),
@@ -605,7 +613,12 @@ export function createAdminRouter() {
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(30),
         db.select().from(storeSettings).limit(1),
         db.select().from(adminCredentials).limit(1),
+        db.select({ unreadAdminCount: supportThreads.unreadAdminCount }).from(supportThreads),
       ]);
+      const unreadChatCount = allChatThreads.reduce(
+        (s, t) => s + Number(t.unreadAdminCount || 0),
+        0
+      );
 
       const nonCancelledOrders = allOrders.filter((o) => o.status !== "cancelled");
       const totalRevenue = nonCancelledOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
@@ -704,6 +717,7 @@ export function createAdminRouter() {
           totalPromoDiscount,
           totalBonusUsed,
           totalOutstandingBonus,
+          unreadChatCount,
         },
         revenueSeries: Array.from(dayBuckets.entries()).map(([date, val]) => ({
           date,
@@ -1320,16 +1334,19 @@ export function createAdminRouter() {
         matchedRestName = rRows[0]?.name || null;
       }
 
-      // Notify customer on Telegram if linked
-      if (cake.userId && isTelegramConfigured()) {
-        const custRows = await db.select().from(users).where(eq(users.id, cake.userId)).limit(1);
-        if (custRows[0]?.telegramId) {
-          await sendTelegramMessage(
-            custRows[0].telegramId,
-            `🎂 <b>AI Tortingiz Uchun Yakuniy Narx Tasdiqlandi!</b>\n\n${matchedRestName ? `🏪 <b>Restoran:</b> ${matchedRestName}\n` : ""}• <b>Tort:</b> ${cake.flavor} (${cake.size})\n• <b>Tasdiqlangan narx:</b> <b>${quotedPrice.toLocaleString()} so'm</b>\n• <b>Tayyorlash vaqti:</b> ${ownerPrepTime}${ownerNote ? `\n• <b>Izoh:</b> ${ownerNote}` : ""}\n\nIlovani ochib savatga qo'shishingiz va buyurtma berishingiz mumkin!`
-          );
-        }
-      }
+      // Notify customer on Telegram with photo & direct Add-to-Cart button
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const publicOrigin = resolvePublicHttpsOrigin(host, proto);
+
+      await notifyCustomerAiCakeQuoted({
+        cake,
+        quotedPrice,
+        ownerPrepTime,
+        ownerNote,
+        restaurantName: matchedRestName,
+        publicOrigin,
+      });
 
       await logAudit(
         "Admin",
@@ -1867,6 +1884,198 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Telegram broadcast error:", error);
       res.status(500).json({ error: "Telegram xabarnoma yuborib bo'lmadi." });
+    }
+  });
+
+  // Bidirectional Customer–Operator Live Chat CRM Endpoints
+  router.get("/chats", async (req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const statusFilter =
+        typeof req.query.status === "string" ? req.query.status.trim() : "all";
+
+      const threads = await db
+        .select()
+        .from(supportThreads)
+        .orderBy(desc(supportThreads.lastMessageAt));
+
+      const filtered =
+        statusFilter === "open" || statusFilter === "closed"
+          ? threads.filter((t) => t.status === statusFilter)
+          : threads;
+
+      const totalUnread = threads.reduce(
+        (sum, t) => sum + Number(t.unreadAdminCount || 0),
+        0
+      );
+
+      res.json({ threads: filtered, totalUnread });
+    } catch (error) {
+      console.error("Admin chats list error:", error);
+      res.status(500).json({ error: "Suhbatlar ro'yxatini yuklab bo'lmadi." });
+    }
+  });
+
+  router.get("/chats/tg-media/:fileId", async (req, res) => {
+    try {
+      const fileId = String(req.params.fileId || "").trim();
+      if (!/^[A-Za-z0-9_-]{8,180}$/.test(fileId)) {
+        return res.status(400).json({ error: "Yaroqsiz media ID." });
+      }
+      const token = getTelegramBotToken();
+      if (!token) {
+        return res.status(404).json({ error: "Telegram bot ulanmagan." });
+      }
+      const info = await callTelegramBotApi("getFile", { file_id: fileId });
+      const filePath = info?.file_path;
+      if (!filePath || typeof filePath !== "string") {
+        return res.status(404).json({ error: "Media fayli topilmadi." });
+      }
+      const fileRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+      if (!fileRes.ok) {
+        return res.status(502).json({ error: "Media faylini yuklab bo'lmadi." });
+      }
+      const buf = Buffer.from(await fileRes.arrayBuffer());
+      const contentType = filePath.toLowerCase().endsWith(".png")
+        ? "image/png"
+        : filePath.toLowerCase().endsWith(".webp")
+        ? "image/webp"
+        : "image/jpeg";
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.send(buf);
+    } catch (error) {
+      console.error("Telegram media proxy error:", error);
+      res.status(500).json({ error: "Media faylni ko'rsatib bo'lmadi." });
+    }
+  });
+
+  router.get("/chats/:id", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz suhbat ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const tRows = await db
+        .select()
+        .from(supportThreads)
+        .where(eq(supportThreads.id, id))
+        .limit(1);
+      if (!tRows.length) {
+        return res.status(404).json({ error: "Suhbat topilmadi." });
+      }
+
+      if (Number(tRows[0].unreadAdminCount || 0) > 0) {
+        await db
+          .update(supportThreads)
+          .set({ unreadAdminCount: 0, updatedAt: new Date() })
+          .where(eq(supportThreads.id, id));
+      }
+
+      const msgs = await db
+        .select()
+        .from(supportMessages)
+        .where(eq(supportMessages.threadId, id))
+        .orderBy(supportMessages.createdAt, supportMessages.id);
+
+      res.json({
+        thread: { ...tRows[0], unreadAdminCount: 0 },
+        messages: msgs,
+      });
+    } catch (error) {
+      console.error("Admin chat detail error:", error);
+      res.status(500).json({ error: "Suhbat tarixini yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/chats/:id/reply", async (req: AuthenticatedRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz suhbat ID." });
+      }
+      const text =
+        typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 2000) : "";
+      const photoUrl =
+        typeof req.body?.photoUrl === "string" &&
+        (req.body.photoUrl.startsWith("https://") || req.body.photoUrl.startsWith("/"))
+          ? req.body.photoUrl.trim().slice(0, 500)
+          : null;
+
+      if (!text && !photoUrl) {
+        return res.status(400).json({ error: "Xabar matni yoki rasm yuboring." });
+      }
+
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      let adminName = "Operator";
+      if (req.auth?.userId && req.auth.userId > 0) {
+        const uRows = await db
+          .select({ firstName: users.firstName })
+          .from(users)
+          .where(eq(users.id, req.auth.userId))
+          .limit(1);
+        if (uRows[0]?.firstName) adminName = uRows[0].firstName;
+      }
+
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const publicOrigin = resolvePublicHttpsOrigin(host, proto);
+
+      const delivered = await deliverAdminChatReplyToCustomer({
+        threadId: id,
+        adminName,
+        text: text || null,
+        photoUrl,
+        publicOrigin,
+      });
+
+      await logAudit("Admin", "support_chat_replied", "support_threads", id, text.slice(0, 80));
+      res.json(delivered);
+    } catch (error: any) {
+      console.error("Admin chat reply error:", error);
+      const status = Number(error?.statusCode || 500);
+      res.status(status).json({ error: error?.message || "Javob yuborib bo'lmadi." });
+    }
+  });
+
+  router.patch("/chats/:id/status", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz suhbat ID." });
+      }
+      const status = req.body?.status === "closed" ? "closed" : "open";
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const updated = await db
+        .update(supportThreads)
+        .set({ status, unreadAdminCount: 0, updatedAt: new Date() })
+        .where(eq(supportThreads.id, id))
+        .returning();
+
+      if (!updated.length) {
+        return res.status(404).json({ error: "Suhbat topilmadi." });
+      }
+
+      if (status === "closed" && updated[0].telegramId && isTelegramConfigured()) {
+        await sendTelegramMessage(
+          updated[0].telegramId,
+          "✅ Murojaatingiz operator tomonidan yakunlandi. Yangi savol bo'lsa /chat yuboring."
+        );
+      }
+
+      await logAudit("Admin", "support_chat_status", "support_threads", id, status);
+      res.json({ thread: updated[0] });
+    } catch (error) {
+      console.error("Admin chat status error:", error);
+      res.status(500).json({ error: "Suhbat holatini yangilab bo'lmadi." });
     }
   });
 

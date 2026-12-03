@@ -15,6 +15,7 @@ const ALLOWED_PURPOSES = new Set([
   "custom_cake",
   "banner",
   "receipt",
+  "chat",
   "general",
 ]);
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB

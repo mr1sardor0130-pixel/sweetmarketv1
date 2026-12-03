@@ -1,53 +1,43 @@
 import crypto from "crypto";
-import { desc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
-import { aiCakes, auditLogs, orders, restaurants, telegramAuthSessions, users } from "../db/schema.ts";
+import { telegramAuthSessions, users } from "../db/schema.ts";
 import { isEnvAdminTelegramId } from "./auth.ts";
+import {
+  clearBotState,
+  getBotState,
+  handleBotCallbackQuery,
+  handleConversationalStateOrCommand,
+  sendMainHub,
+  showCheckoutAddressStep,
+} from "./telegramFlows.ts";
+import {
+  buildWebAppKeyboard,
+  callTelegramBotApi,
+  escapeTelegramHtml,
+  getTelegramBotToken,
+  getTelegramBotUsername,
+  getTelegramWebhookSecret,
+  isTelegramConfigured,
+  resolvePublicHttpsOrigin,
+  sendTelegramMessage,
+  sendTelegramPhoto,
+} from "./telegramHelpers.ts";
+
+export {
+  buildWebAppKeyboard,
+  callTelegramBotApi,
+  escapeTelegramHtml,
+  getTelegramBotToken,
+  getTelegramBotUsername,
+  getTelegramWebhookSecret,
+  isTelegramConfigured,
+  resolvePublicHttpsOrigin,
+  sendTelegramMessage,
+  sendTelegramPhoto,
+};
 
 let lastConfiguredWebhookUrl: string | null = null;
-
-export function getTelegramBotToken(): string {
-  return (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-}
-
-export function getTelegramBotUsername(): string {
-  return (process.env.TELEGRAM_BOT_USERNAME || "").trim().replace(/^@/, "");
-}
-
-export function getTelegramWebhookSecret(): string {
-  const raw = (process.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
-  if (!raw) return "";
-  return raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 256);
-}
-
-export function isTelegramConfigured(): boolean {
-  return getTelegramBotToken().length > 0;
-}
-
-export function resolvePublicHttpsOrigin(fallbackHost?: string, fallbackProto?: string): string | null {
-  const candidates = [
-    process.env.APP_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL
-      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-      : "",
-    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "",
-    fallbackHost && fallbackProto === "https" ? `https://${fallbackHost}` : "",
-  ];
-
-  for (const candidate of candidates) {
-    const trimmed = (candidate || "").trim().replace(/\/+$/, "");
-    if (!trimmed || trimmed === "MY_APP_URL") continue;
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === "https:" && !parsed.hostname.includes("localhost")) {
-        return parsed.origin;
-      }
-    } catch {
-      // Ignore malformed candidate
-    }
-  }
-  return null;
-}
 
 export function generateSpecialNumericCode(): string {
   return String(crypto.randomInt(100000, 1000000));
@@ -119,75 +109,14 @@ export function verifyTelegramWebAppInitData(
   }
 }
 
-export async function callTelegramBotApi(method: string, body: Record<string, unknown>) {
-  const token = getTelegramBotToken();
-  if (!token) {
-    throw new Error("TELEGRAM_BOT_TOKEN sozlanmagan.");
-  }
-
-  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  const data = (await res.json()) as { ok: boolean; result?: unknown; description?: string };
-  if (!data.ok) {
-    throw new Error(data.description || `Telegram API xatoligi (${method})`);
-  }
-  return data.result;
-}
-
-export async function sendTelegramMessage(
-  chatId: string | number,
-  text: string,
-  extra: Record<string, unknown> = {}
-) {
-  if (!isTelegramConfigured()) return null;
-  try {
-    return await callTelegramBotApi("sendMessage", {
-      chat_id: chatId,
-      text,
-      parse_mode: "HTML",
-      ...extra,
-    });
-  } catch (error) {
-    console.error("Telegram sendMessage failed:", error);
-    return null;
-  }
-}
-
-export async function sendTelegramPhoto(
-  chatId: string | number,
-  photoUrl: string | null | undefined,
-  caption: string,
-  extra: Record<string, unknown> = {}
-) {
-  if (!isTelegramConfigured()) return null;
-  if (photoUrl && /^https:\/\//i.test(photoUrl)) {
-    try {
-      return await callTelegramBotApi("sendPhoto", {
-        chat_id: chatId,
-        photo: photoUrl,
-        caption: caption.slice(0, 1020),
-        parse_mode: "HTML",
-        ...extra,
-      });
-    } catch (error) {
-      console.warn("Telegram sendPhoto fallback to sendMessage:", error);
-    }
-  }
-  return await sendTelegramMessage(chatId, caption, extra);
-}
-
-export async function ensureTelegramWebhook(publicHttpsOrigin: string) {
+export async function ensureTelegramWebhook(publicHttpsOrigin: string, force = false) {
   const token = getTelegramBotToken();
   if (!token || !publicHttpsOrigin) {
     return { configured: false, reason: "Missing bot token or HTTPS origin" };
   }
 
   const webhookUrl = `${publicHttpsOrigin.replace(/\/+$/, "")}/api/telegram/webhook`;
-  if (lastConfiguredWebhookUrl === webhookUrl) {
+  if (!force && lastConfiguredWebhookUrl === webhookUrl) {
     return { configured: true, webhookUrl, cached: true };
   }
 
@@ -204,7 +133,7 @@ export async function ensureTelegramWebhook(publicHttpsOrigin: string) {
 
   await callTelegramBotApi("setWebhook", webhookPayload);
 
-  // Set persistent Mini App Menu Button so users can launch SweetMarket straight inside Telegram
+  // Persistent Mini App Menu Button
   await callTelegramBotApi("setChatMenuButton", {
     menu_button: {
       type: "web_app",
@@ -213,12 +142,17 @@ export async function ensureTelegramWebhook(publicHttpsOrigin: string) {
     },
   });
 
-  // Register localized Telegram bot command menu
+  // Short slash command navigation inside Telegram chat
   await callTelegramBotApi("setMyCommands", {
     commands: [
-      { command: "start", description: "SweetMarket ilovasini ochish" },
-      { command: "orders", description: "Buyurtmalarim holatini ko'rish" },
-      { command: "phone", description: "Telefon raqamni hisobga ulash" },
+      { command: "start", description: "SweetMarket bosh menyu" },
+      { command: "menu", description: "Rasmli shirinliklar katalogi" },
+      { command: "cart", description: "Savatcha va buyurtma berish" },
+      { command: "ai_tort", description: "AI Tort dizayneri va arizalar" },
+      { command: "orders", description: "Buyurtmalarim holati" },
+      { command: "chat", description: "Operator bilan jonli chat" },
+      { command: "partner", description: "Restoran hamkor kabineti" },
+      { command: "phone", description: "Telefon raqamni ulash" },
     ],
   });
 
@@ -284,20 +218,6 @@ export async function upsertTelegramUser(tgUser: VerifiedTelegramUser, phone?: s
   return inserted[0];
 }
 
-function buildWebAppKeyboard(publicOrigin: string | null) {
-  if (!publicOrigin) return undefined;
-  return {
-    inline_keyboard: [
-      [
-        {
-          text: "🍰 SweetMarket Ilovasini Ochish",
-          web_app: { url: publicOrigin },
-        },
-      ],
-    ],
-  };
-}
-
 export async function verifyCodeSessionFromBot(
   codeOrToken: string,
   tgUser: VerifiedTelegramUser,
@@ -341,81 +261,30 @@ export async function verifyCodeSessionFromBot(
   return { session, user };
 }
 
-async function canTelegramUserQuoteCake(
-  tgId: string,
-  cake: { matchedRestaurantId: number | null }
-): Promise<boolean> {
-  if (isEnvAdminTelegramId(tgId)) return true;
-  const db = getDb();
-  const uRows = await db.select().from(users).where(eq(users.telegramId, tgId)).limit(1);
-  if (uRows.length > 0 && (uRows[0].role === "admin" || uRows[0].role === "manager") && !uRows[0].isBlocked) {
-    return true;
-  }
-  if (cake.matchedRestaurantId) {
-    const rRows = await db
-      .select()
-      .from(restaurants)
-      .where(eq(restaurants.id, cake.matchedRestaurantId))
-      .limit(1);
-    if (rRows.length > 0) {
-      if (rRows[0].ownerTelegramId && rRows[0].ownerTelegramId.trim() === tgId) {
-        return true;
-      }
-      if (uRows.length > 0 && rRows[0].ownerUserId && rRows[0].ownerUserId === uRows[0].id) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 export async function handleTelegramUpdate(update: any, publicOrigin: string | null) {
-  // Handle inline button clicks on AI Cake quote applications
+  // 1. Inline callback queries
   if (update?.callback_query) {
     const cq = update.callback_query;
-    const fromId = String(cq.from?.id || "");
-    const chatId = cq.message?.chat?.id || fromId;
-    const data = String(cq.data || "");
+    const tgUser: VerifiedTelegramUser = {
+      id: String(cq.from?.id || ""),
+      firstName: String(cq.from?.first_name || "Foydalanuvchi"),
+      lastName: cq.from?.last_name ? String(cq.from.last_name) : undefined,
+      username: cq.from?.username ? String(cq.from.username) : undefined,
+    };
 
-    try {
-      await callTelegramBotApi("answerCallbackQuery", { callback_query_id: cq.id });
-    } catch {
-      // Ignore callback answer timeout
+    if (!isDatabaseConfigured()) {
+      await sendTelegramMessage(
+        cq.message?.chat?.id || tgUser.id,
+        "Ma'lumotlar bazasi hali ulanmagan."
+      );
+      return { handled: true, action: "no_db" };
     }
 
-    if (data.startsWith("quote_prompt:")) {
-      const cakeId = Number(data.split(":")[1]);
-      if (Number.isInteger(cakeId) && cakeId > 0) {
-        await sendTelegramMessage(
-          chatId,
-          `💬 <b>Ariza #${cakeId} uchun narx qo'yish:</b>\n\nQuyidagi formatda xabar yuboring:\n<code>/narx ${cakeId} 320000 3 soat</code>\n\n<i>(Birinchi raqam — ariza ID, ikkinchi raqam — yakuniy narx so'mda, qolgani tayyorlash vaqti)</i>`
-        );
-      }
-      return { handled: true, action: "quote_prompt" };
-    }
-
-    if (data.startsWith("quote_reject:") && isDatabaseConfigured()) {
-      const cakeId = Number(data.split(":")[1]);
-      if (Number.isInteger(cakeId) && cakeId > 0) {
-        await ensureDatabaseReady();
-        const db = getDb();
-        const rows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
-        if (rows.length > 0 && (await canTelegramUserQuoteCake(fromId, rows[0]))) {
-          await db
-            .update(aiCakes)
-            .set({ quoteStatus: "rejected", status: "rejected", ownerNote: "Restoran hozircha band." })
-            .where(eq(aiCakes.id, cakeId));
-          await logAuditTelegram(cq.from?.first_name || "Restoran", "ai_cake_rejected", cakeId, "Telegram bot orqali rad etildi");
-          await sendTelegramMessage(chatId, `❌ Ariza #${cakeId} rad etildi.`);
-        } else {
-          await sendTelegramMessage(chatId, "⛔ Sizda bu arizani boshqarish huquqi yo'q.");
-        }
-      }
-      return { handled: true, action: "quote_reject" };
-    }
-    return { handled: false };
+    const user = await upsertTelegramUser(tgUser);
+    return await handleBotCallbackQuery({ cq, user, tgUser, publicOrigin });
   }
 
+  // 2. Incoming messages
   const message = update?.message;
   if (!message || !message.from) {
     return { handled: false };
@@ -432,34 +301,55 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
   const webAppMarkup = buildWebAppKeyboard(publicOrigin);
   const text = typeof message.text === "string" ? message.text.trim() : "";
 
-  // 1. Contact shared by user (Telegram phone number verification)
-  if (message.contact && String(message.contact.user_id || "") === tgUser.id) {
-    const sharedPhone = String(message.contact.phone_number || "").trim();
-    if (isDatabaseConfigured()) {
-      await upsertTelegramUser(tgUser, sharedPhone);
-    }
+  if (!isDatabaseConfigured()) {
     await sendTelegramMessage(
       chatId,
-      `✅ Telefon raqamingiz (<b>${sharedPhone}</b>) SweetMarket hisobingizga ulandi!\n\nIlovaga qaytishingiz yoki quyidagi tugma orqali ochishingiz mumkin.`,
-      {
-        reply_markup: webAppMarkup || { remove_keyboard: true },
-      }
+      "🎂 SweetMarket bot faol! Mini App ni ochish uchun pastdagi tugmani bosing.",
+      { reply_markup: webAppMarkup }
     );
+    return { handled: true, action: "no_db_fallback" };
+  }
+
+  const user = await upsertTelegramUser(tgUser);
+
+  // 2a. Contact shared (Telegram phone linking or checkout phone step)
+  if (message.contact && String(message.contact.user_id || "") === tgUser.id) {
+    const sharedPhone = String(message.contact.phone_number || "").trim();
+    const updatedUser = await upsertTelegramUser(tgUser, sharedPhone);
+    const state = await getBotState(tgUser.id);
+
+    await sendTelegramMessage(
+      chatId,
+      `✅ Telefon raqamingiz (<b>${escapeTelegramHtml(
+        sharedPhone
+      )}</b>) SweetMarket hisobingizga ulandi!`,
+      { reply_markup: { remove_keyboard: true } }
+    );
+
+    if (state.mode === "checkout_phone") {
+      await showCheckoutAddressStep(chatId, updatedUser, tgUser.id);
+    } else {
+      await sendMainHub({ chatId, user: updatedUser, publicOrigin });
+    }
     return { handled: true, action: "contact_linked" };
   }
 
-  // 2. /start or /start auth_<code>
+  // 2b. /start or /start auth_<code>
   if (text.startsWith("/start")) {
-    const arg = text.replace("/start", "").trim();
+    await clearBotState(tgUser.id);
+    const arg = text.replace(/^\/start(@\S+)?/i, "").trim();
     if (arg.startsWith("auth_")) {
       const code = arg.slice(5).trim();
       const verified = await verifyCodeSessionFromBot(code, tgUser);
       if (verified) {
         await sendTelegramMessage(
           chatId,
-          `🎉 <b>SweetMarket hisobingiz tasdiqlandi!</b>\n\nSalom, ${tgUser.firstName}! Endi brauzerda avtomatik kirishingiz yoki ilovani shu yerdan ochishingiz mumkin.`,
+          `🎉 <b>SweetMarket hisobingiz tasdiqlandi!</b>\n\nSalom, ${escapeTelegramHtml(
+            tgUser.firstName
+          )}! Endi brauzerda avtomatik kirishingiz yoki quyidagi tugmalar orqali botda davom etishingiz mumkin.`,
           { reply_markup: webAppMarkup }
         );
+        await sendMainHub({ chatId, user: verified.user, publicOrigin });
         return { handled: true, action: "auth_verified" };
       }
       await sendTelegramMessage(
@@ -470,20 +360,13 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
       return { handled: true, action: "auth_expired" };
     }
 
-    if (isDatabaseConfigured()) {
-      await upsertTelegramUser(tgUser);
-    }
-
-    await sendTelegramMessage(
-      chatId,
-      `🎂 <b>SweetMarket</b> rasmiy botiga xush kelibsiz, ${tgUser.firstName}!\n\n• Ilovani Telegram ichida ochish uchun pastdagi tugmani bosing.\n• Saytdan kirish uchun berilgan <b>6 xonali maxsus kodni</b> shu yerga yuboring.\n• Telefon raqamingizni ulash uchun /phone buyrug'ini yuboring.`,
-      { reply_markup: webAppMarkup }
-    );
+    await sendMainHub({ chatId, user, publicOrigin });
     return { handled: true, action: "start" };
   }
 
-  // 3. /phone -> ask user to share Telegram contact button
+  // 2c. /phone -> ask user to share Telegram contact button
   if (text === "/phone") {
+    await clearBotState(tgUser.id);
     await sendTelegramMessage(
       chatId,
       "📱 SweetMarket hisobingizga telefon raqamini biriktirish uchun pastdagi tugmani bosing:",
@@ -498,123 +381,20 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     return { handled: true, action: "phone_prompt" };
   }
 
-  // 4. /orders -> show latest user orders from Neon
-  if (text === "/orders") {
-    if (!isDatabaseConfigured()) {
-      await sendTelegramMessage(chatId, "Buyurtmalar bazasi hali ulanmagan.");
-      return { handled: true, action: "orders_no_db" };
-    }
-    await ensureDatabaseReady();
-    const db = getDb();
-    const foundUser = await db
-      .select()
-      .from(users)
-      .where(eq(users.telegramId, tgUser.id))
-      .limit(1);
-
-    if (!foundUser.length) {
-      await sendTelegramMessage(
-        chatId,
-        "Sizda hali buyurtmalar topilmadi. Ilovani ochib birinchi buyurtmangizni bering!",
-        { reply_markup: webAppMarkup }
-      );
-      return { handled: true, action: "orders_empty" };
-    }
-
-    const userOrders = await db
-      .select()
-      .from(orders)
-      .where(eq(orders.userId, foundUser[0].id))
-      .orderBy(desc(orders.createdAt))
-      .limit(5);
-
-    if (!userOrders.length) {
-      await sendTelegramMessage(
-        chatId,
-        "Sizda hozircha buyurtmalar yo'q.",
-        { reply_markup: webAppMarkup }
-      );
-      return { handled: true, action: "orders_none" };
-    }
-
-    const lines = userOrders.map(
-      (o) => `• <b>${o.orderNumber}</b> — ${o.totalAmount.toLocaleString()} so'm (${o.status})`
-    );
-    await sendTelegramMessage(
-      chatId,
-      `📦 <b>So'nggi buyurtmalaringiz:</b>\n\n${lines.join("\n")}`,
-      { reply_markup: webAppMarkup }
-    );
-    return { handled: true, action: "orders_listed" };
+  // 2d. Conversational bot flows & short slash commands (/menu, /cart, /ai_tort, /orders, /chat, /partner, /narx)
+  const flowResult = await handleConversationalStateOrCommand({
+    chatId,
+    message,
+    user,
+    tgUser,
+    text,
+    publicOrigin,
+  });
+  if (flowResult.handled) {
+    return flowResult;
   }
 
-  // 5. Restaurant owner / Admin quote command: /narx <cakeId> <price> [prepTime]
-  if (text.startsWith("/narx")) {
-    if (!isDatabaseConfigured()) {
-      await sendTelegramMessage(chatId, "Ma'lumotlar bazasi hali ulanmagan.");
-      return { handled: true, action: "narx_no_db" };
-    }
-    const parts = text.replace(/^\/narx\s*/i, "").trim().split(/\s+/);
-    const cakeId = Number(parts[0]);
-    const priceRaw = Number((parts[1] || "").replace(/[^\d]/g, ""));
-    const prepTime = parts.slice(2).join(" ").trim().slice(0, 60) || "2–3 soat";
-
-    if (!Number.isInteger(cakeId) || cakeId <= 0 || !Number.isFinite(priceRaw) || priceRaw < 50000 || priceRaw > 50000000) {
-      await sendTelegramMessage(
-        chatId,
-        "⚠️ Noto'g'ri format. Namuna:\n<code>/narx 12 320000 3 soat</code>"
-      );
-      return { handled: true, action: "narx_invalid" };
-    }
-
-    await ensureDatabaseReady();
-    const db = getDb();
-    const cakeRows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
-    if (!cakeRows.length) {
-      await sendTelegramMessage(chatId, `❌ Ariza #${cakeId} topilmadi.`);
-      return { handled: true, action: "narx_not_found" };
-    }
-    const cake = cakeRows[0];
-    if (!(await canTelegramUserQuoteCake(tgUser.id, cake))) {
-      await sendTelegramMessage(chatId, "⛔ Sizda ushbu arizaga narx qo'yish ruxsati yo'q.");
-      return { handled: true, action: "narx_forbidden" };
-    }
-
-    const quotedPrice = Math.round(priceRaw);
-    await db
-      .update(aiCakes)
-      .set({
-        ownerQuotedPrice: quotedPrice,
-        price: quotedPrice,
-        ownerPrepTime: prepTime,
-        quoteStatus: "quoted",
-        status: "quoted",
-        quotedAt: new Date(),
-      })
-      .where(eq(aiCakes.id, cakeId));
-
-    await logAuditTelegram(tgUser.firstName, "ai_cake_quoted_telegram", cakeId, `${quotedPrice.toLocaleString()} so'm`);
-
-    // Notify customer via Telegram if linked
-    if (cake.userId) {
-      const custRows = await db.select().from(users).where(eq(users.id, cake.userId)).limit(1);
-      if (custRows.length > 0 && custRows[0].telegramId) {
-        await sendTelegramMessage(
-          custRows[0].telegramId,
-          `🎂 <b>Maxsus AI Tortingiz Narxi Tasdiqlandi!</b>\n\n• <b>Tort:</b> ${cake.flavor} (${cake.size})\n• <b>Tasdiqlangan narx:</b> <b>${quotedPrice.toLocaleString()} so'm</b>\n• <b>Tayyorlash vaqti:</b> ${prepTime}\n\nIlovani ochib savatchaga qo'shishingiz va buyurtma berishingiz mumkin!`,
-          { reply_markup: webAppMarkup }
-        );
-      }
-    }
-
-    await sendTelegramMessage(
-      chatId,
-      `✅ <b>Ariza #${cakeId} narxi tasdiqlandi!</b>\n💰 Narx: <b>${quotedPrice.toLocaleString()} so'm</b>\n⏱ Tayyorlash: ${prepTime}\nMijozga xabar yuborildi.`
-    );
-    return { handled: true, action: "narx_quoted" };
-  }
-
-  // 6. 6-digit special numeric verification code sent directly to the bot
+  // 2e. 6-digit login code sent directly when user is idle
   if (/^\d{6}$/.test(text)) {
     const verified = await verifyCodeSessionFromBot(text, tgUser);
     if (verified) {
@@ -632,26 +412,7 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     return { handled: true, action: "code_invalid" };
   }
 
-  // Default fallback reply
-  await sendTelegramMessage(
-    chatId,
-    "🍰 SweetMarket ilovasini ochish uchun tugmani bosing yoki saytdagi 6 xonali kirish kodini yuboring.",
-    { reply_markup: webAppMarkup }
-  );
-  return { handled: true, action: "fallback" };
-}
-
-async function logAuditTelegram(actor: string, action: string, entityId: number, details: string) {
-  try {
-    const db = getDb();
-    await db.insert(auditLogs).values({
-      actor,
-      action,
-      entityType: "ai_cakes",
-      entityId: String(entityId),
-      details,
-    });
-  } catch {
-    // Non-critical audit skip
-  }
+  // 2f. Default photo hub fallback
+  await sendMainHub({ chatId, user, publicOrigin });
+  return { handled: true, action: "fallback_hub" };
 }

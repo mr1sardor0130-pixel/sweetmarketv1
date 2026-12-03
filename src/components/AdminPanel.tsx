@@ -21,6 +21,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MessageSquare,
   Package,
   Plus,
   QrCode,
@@ -48,6 +49,7 @@ type AdminSection =
   | "customers"
   | "restaurants"
   | "ai_cakes"
+  | "chats"
   | "marketing"
   | "media"
   | "settings";
@@ -76,6 +78,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   customers: "Mijozlar CRM & Rollar",
   restaurants: "Hamkor Restoranlar & Qandolatxonalar",
   ai_cakes: "AI Tort Arizalari & Narxlash",
+  chats: "Mijozlar Chati (Telegram Live Support)",
   marketing: "Promokodlar, Bonuslar va Bannerlar",
   media: "Vercel Blob Media",
   settings: "Tariflar, Xavfsizlik & Bot Sozlamalari",
@@ -246,9 +249,22 @@ export default function AdminPanel({
   const [totpEnableCode, setTotpEnableCode] = useState("");
   const [isSettingUpTotp, setIsSettingUpTotp] = useState(false);
 
+  // Live Support Chat CRM State
+  const [chatThreads, setChatThreads] = useState<any[]>([]);
+  const [chatUnreadTotal, setChatUnreadTotal] = useState<number>(0);
+  const [chatStatusFilter, setChatStatusFilter] = useState<"all" | "open" | "closed">("all");
+  const [chatSearch, setChatSearch] = useState("");
+  const [selectedChatThread, setSelectedChatThread] = useState<any | null>(null);
+  const [chatMessages, setChatMessages] = useState<any[]>([]);
+  const [loadingChatMessages, setLoadingChatMessages] = useState(false);
+  const [chatReplyInput, setChatReplyInput] = useState("");
+  const [chatReplyPhotoUrl, setChatReplyPhotoUrl] = useState<string | null>(null);
+  const [isSendingChatReply, setIsSendingChatReply] = useState(false);
+
   const productFileRef = useRef<HTMLInputElement | null>(null);
   const bannerFileRef = useRef<HTMLInputElement | null>(null);
   const mediaFileRef = useRef<HTMLInputElement | null>(null);
+  const chatFileRef = useRef<HTMLInputElement | null>(null);
 
   const isAuthenticated = Boolean(adminToken || cookieAuthenticated);
 
@@ -347,6 +363,10 @@ export default function AdminPanel({
         const data = await apiFetch("/api/admin/ai-cakes");
         setAiCakes(data.aiCakes || []);
         setRestaurants(data.restaurants || []);
+      } else if (targetSection === "chats") {
+        const data = await apiFetch("/api/admin/chats");
+        setChatThreads(data.threads || []);
+        setChatUnreadTotal(Number(data.totalUnread || 0));
       } else if (targetSection === "marketing") {
         const [pData, bData] = await Promise.all([
           apiFetch("/api/admin/promos"),
@@ -372,11 +392,47 @@ export default function AdminPanel({
     }
   };
 
+  const openChatThread = async (thread: any, silent = false) => {
+    setSelectedChatThread(thread);
+    if (!silent) setLoadingChatMessages(true);
+    try {
+      const data = await apiFetch(`/api/admin/chats/${thread.id}`);
+      setSelectedChatThread(data.thread || thread);
+      setChatMessages(data.messages || []);
+      setChatThreads((prev) =>
+        prev.map((t) => (t.id === thread.id ? { ...t, unreadAdminCount: 0 } : t))
+      );
+    } catch (err: any) {
+      if (!silent) showToast(err.message || "Suhbatni yuklab bo'lmadi");
+    } finally {
+      if (!silent) setLoadingChatMessages(false);
+    }
+  };
+
   useEffect(() => {
     if (isAuthenticated) {
       loadAllAdminData(section);
     }
   }, [isAuthenticated, section]);
+
+  useEffect(() => {
+    if (!isAuthenticated || section !== "chats") return;
+    const timer = setInterval(async () => {
+      try {
+        const data = await apiFetch("/api/admin/chats");
+        setChatThreads(data.threads || []);
+        setChatUnreadTotal(Number(data.totalUnread || 0));
+        if (selectedChatThread?.id) {
+          const detail = await apiFetch(`/api/admin/chats/${selectedChatThread.id}`);
+          setSelectedChatThread(detail.thread || selectedChatThread);
+          setChatMessages(detail.messages || []);
+        }
+      } catch {
+        // Silent poll ignore
+      }
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [isAuthenticated, section, selectedChatThread?.id]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -452,7 +508,7 @@ export default function AdminPanel({
 
   const uploadBlobFile = async (
     file: File,
-    purpose: "product" | "banner" | "general"
+    purpose: "product" | "banner" | "chat" | "general"
   ): Promise<string | null> => {
     if (!file.type.startsWith("image/")) {
       showToast("Faqat rasm fayli tanlang");
@@ -862,6 +918,20 @@ export default function AdminPanel({
           e.target.value = "";
         }}
       />
+      <input
+        ref={chatFileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            const url = await uploadBlobFile(f, "chat");
+            if (url) setChatReplyPhotoUrl(url);
+          }
+          e.target.value = "";
+        }}
+      />
 
       {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
@@ -897,15 +967,21 @@ export default function AdminPanel({
 
           <nav className="p-3 space-y-1">
             {[
-              { id: "overview", label: "Boshqaruv Markazi", icon: LayoutDashboard },
-              { id: "orders", label: "Buyurtmalar", icon: ShoppingBag },
-              { id: "products", label: "Mahsulotlar", icon: Package },
-              { id: "customers", label: "Mijozlar CRM", icon: Users },
-              { id: "restaurants", label: "Hamkor Restoranlar", icon: Store },
-              { id: "ai_cakes", label: "AI Tort Arizalari", icon: Sparkles },
-              { id: "marketing", label: "Marketing & Promolar", icon: Tag },
-              { id: "media", label: "Blob Media Kutubxona", icon: FolderOpen },
-              { id: "settings", label: "Tariflar va Sozlamalar", icon: Settings },
+              { id: "overview", label: "Boshqaruv Markazi", icon: LayoutDashboard, badge: 0 },
+              { id: "orders", label: "Buyurtmalar", icon: ShoppingBag, badge: 0 },
+              { id: "products", label: "Mahsulotlar", icon: Package, badge: 0 },
+              { id: "customers", label: "Mijozlar CRM", icon: Users, badge: 0 },
+              { id: "restaurants", label: "Hamkor Restoranlar", icon: Store, badge: 0 },
+              { id: "ai_cakes", label: "AI Tort Arizalari", icon: Sparkles, badge: 0 },
+              {
+                id: "chats",
+                label: "Mijozlar Chati",
+                icon: MessageSquare,
+                badge: chatUnreadTotal || Number(dashboard?.kpis?.unreadChatCount || 0),
+              },
+              { id: "marketing", label: "Marketing & Promolar", icon: Tag, badge: 0 },
+              { id: "media", label: "Blob Media Kutubxona", icon: FolderOpen, badge: 0 },
+              { id: "settings", label: "Tariflar va Sozlamalar", icon: Settings, badge: 0 },
             ].map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -917,14 +993,25 @@ export default function AdminPanel({
                     setSection(item.id as AdminSection);
                     setSidebarOpen(false);
                   }}
-                  className={`w-full px-3 py-2.5 rounded-lg text-[13px] font-medium flex items-center gap-3 transition cursor-pointer whitespace-nowrap ${
+                  className={`w-full px-3 py-2.5 rounded-lg text-[13px] font-medium flex items-center justify-between gap-2 transition cursor-pointer whitespace-nowrap ${
                     active
                       ? "bg-[#5B2E10] text-white"
                       : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0 ${
+                        active ? "bg-amber-300 text-[#5B2E10]" : "bg-rose-600 text-white"
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -2212,6 +2299,317 @@ export default function AdminPanel({
                         </div>
                       );
                     })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 5B. BIDIRECTIONAL CUSTOMER SUPPORT CHAT SECTION */}
+          {section === "chats" && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 h-[calc(100vh-145px)] min-h-[540px]">
+              {/* Left Thread Directory */}
+              <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col min-h-0">
+                <div className="p-3.5 border-b border-slate-200 space-y-2.5">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={chatSearch}
+                      onChange={(e) => setChatSearch(e.target.value)}
+                      placeholder="Mijoz ismi, @username yoki ID..."
+                      className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-[11px] font-semibold">
+                    {[
+                      { id: "all", label: "Barchasi" },
+                      { id: "open", label: "Ochiq" },
+                      { id: "closed", label: "Yopiq" },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setChatStatusFilter(tab.id as "all" | "open" | "closed")}
+                        className={`flex-1 py-1.5 rounded-md cursor-pointer transition ${
+                          chatStatusFilter === tab.id
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+                  {chatThreads
+                    .filter((t) => chatStatusFilter === "all" || t.status === chatStatusFilter)
+                    .filter((t) => {
+                      const q = chatSearch.toLowerCase().trim();
+                      if (!q) return true;
+                      return (
+                        String(t.customerName || "").toLowerCase().includes(q) ||
+                        String(t.customerUsername || "").toLowerCase().includes(q) ||
+                        String(t.telegramId || "").includes(q)
+                      );
+                    })
+                    .map((thread) => {
+                      const selected = selectedChatThread?.id === thread.id;
+                      const unread = Number(thread.unreadAdminCount || 0);
+                      return (
+                        <button
+                          key={thread.id}
+                          type="button"
+                          onClick={() => openChatThread(thread)}
+                          className={`w-full text-left px-4 py-3 flex items-start justify-between gap-3 transition cursor-pointer ${
+                            selected ? "bg-amber-50/70 border-l-2 border-l-[#5B2E10]" : "hover:bg-slate-50"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-xs text-slate-900 truncate">
+                                {thread.customerName || "Mijoz"}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                  thread.status === "open"
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : "bg-slate-100 text-slate-500 border-slate-200"
+                                }`}
+                              >
+                                {thread.status === "open" ? "Ochiq" : "Yopiq"}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                              {thread.lastMessagePreview || "Suhbat boshlandi"}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0 space-y-1">
+                            <div className="text-[10px] text-slate-400 tabular-nums">
+                              {thread.lastMessageAt
+                                ? new Date(thread.lastMessageAt).toLocaleTimeString("uz-UZ", {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })
+                                : ""}
+                            </div>
+                            {unread > 0 && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold tabular-nums">
+                                {unread}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                  {chatThreads.length === 0 && (
+                    <div className="p-8 text-center text-xs text-slate-400">
+                      Hozircha Telegram bot orqali yozilgan chat murojaatlari yo&apos;q.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Conversation Stream & Composer */}
+              <div className="lg:col-span-8 flex flex-col min-h-0 bg-slate-50/50">
+                {!selectedChatThread ? (
+                  <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
+                    <MessageSquare className="w-8 h-8 text-slate-300" />
+                    <p className="text-sm font-semibold text-slate-700">
+                      Mijoz suhbatini tanlang
+                    </p>
+                    <p className="text-xs text-slate-500 max-w-sm">
+                      Mijozlar Telegram botda /chat orqali yuborgan matn va rasmlar shu yerda hamda
+                      Admin Telegram chatida bir vaqtda ko&apos;rinadi.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="px-5 py-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-sm font-bold text-slate-900 truncate">
+                            {selectedChatThread.customerName}
+                          </h3>
+                          <span className="text-[11px] font-mono text-slate-400">
+                            #CHAT-{selectedChatThread.id}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {selectedChatThread.customerUsername
+                            ? `@${selectedChatThread.customerUsername} · `
+                            : ""}
+                          Telegram ID: {selectedChatThread.telegramId}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const nextStatus =
+                            selectedChatThread.status === "open" ? "closed" : "open";
+                          try {
+                            const res = await apiFetch(
+                              `/api/admin/chats/${selectedChatThread.id}/status`,
+                              {
+                                method: "PATCH",
+                                body: JSON.stringify({ status: nextStatus }),
+                              }
+                            );
+                            setSelectedChatThread(res.thread);
+                            setChatThreads((prev) =>
+                              prev.map((t) => (t.id === res.thread.id ? res.thread : t))
+                            );
+                            showToast(
+                              nextStatus === "closed" ? "Suhbat yopildi" : "Suhbat qayta ochildi"
+                            );
+                          } catch (err: any) {
+                            showToast(err.message);
+                          }
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                          selectedChatThread.status === "open"
+                            ? "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200"
+                            : "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200"
+                        }`}
+                      >
+                        {selectedChatThread.status === "open" ? "Suhbatni Yopish" : "Qayta Ochish"}
+                      </button>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-5 space-y-3">
+                      {loadingChatMessages ? (
+                        <div className="py-10 text-center text-xs text-slate-400">
+                          Xabarlar yuklanmoqda...
+                        </div>
+                      ) : chatMessages.length === 0 ? (
+                        <div className="py-10 text-center text-xs text-slate-400">
+                          Ushbu suhbatda hali xabarlar yo&apos;q.
+                        </div>
+                      ) : (
+                        chatMessages.map((msg) => {
+                          const isAdminMsg = msg.senderType === "admin";
+                          return (
+                            <div
+                              key={msg.id}
+                              className={`flex ${isAdminMsg ? "justify-end" : "justify-start"}`}
+                            >
+                              <div
+                                className={`max-w-[78%] rounded-xl px-3.5 py-2.5 text-xs space-y-1.5 ${
+                                  isAdminMsg
+                                    ? "bg-[#5B2E10] text-white"
+                                    : "bg-white border border-slate-200 text-slate-800"
+                                }`}
+                              >
+                                <div
+                                  className={`flex items-center justify-between gap-4 text-[10px] ${
+                                    isAdminMsg ? "text-amber-200" : "text-slate-400"
+                                  }`}
+                                >
+                                  <span className="font-semibold">{msg.senderName}</span>
+                                  <span className="tabular-nums">
+                                    {msg.createdAt
+                                      ? new Date(msg.createdAt).toLocaleTimeString("uz-UZ", {
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        })
+                                      : ""}
+                                  </span>
+                                </div>
+                                {msg.photoUrl && (
+                                  <img
+                                    src={msg.photoUrl}
+                                    alt="Chat media"
+                                    referrerPolicy="no-referrer"
+                                    className="max-h-56 w-auto rounded-lg object-cover border border-black/10"
+                                  />
+                                )}
+                                {msg.messageText && (
+                                  <p className="whitespace-pre-wrap leading-relaxed">
+                                    {msg.messageText}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!chatReplyInput.trim() && !chatReplyPhotoUrl) return;
+                        setIsSendingChatReply(true);
+                        try {
+                          const res = await apiFetch(
+                            `/api/admin/chats/${selectedChatThread.id}/reply`,
+                            {
+                              method: "POST",
+                              body: JSON.stringify({
+                                text: chatReplyInput.trim(),
+                                photoUrl: chatReplyPhotoUrl,
+                              }),
+                            }
+                          );
+                          setChatMessages((prev) => [...prev, res.message]);
+                          setChatReplyInput("");
+                          setChatReplyPhotoUrl(null);
+                          loadAllAdminData("chats");
+                        } catch (err: any) {
+                          showToast(err.message || "Javob yuborib bo'lmadi");
+                        } finally {
+                          setIsSendingChatReply(false);
+                        }
+                      }}
+                      className="p-3.5 bg-white border-t border-slate-200 space-y-2"
+                    >
+                      {chatReplyPhotoUrl && (
+                        <div className="flex items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded-lg p-2">
+                          <img
+                            src={chatReplyPhotoUrl}
+                            alt="Biriktirilgan rasm"
+                            className="w-10 h-10 rounded object-cover"
+                          />
+                          <span className="flex-1 text-slate-600 truncate">
+                            Rasm biriktirildi
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setChatReplyPhotoUrl(null)}
+                            className="p-1 text-slate-500 hover:text-rose-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isUploadingBlob}
+                          onClick={() => chatFileRef.current?.click()}
+                          className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer shrink-0"
+                          title="Rasm biriktirish"
+                        >
+                          <ImagePlus className="w-4 h-4" />
+                        </button>
+                        <input
+                          value={chatReplyInput}
+                          onChange={(e) => setChatReplyInput(e.target.value)}
+                          placeholder="Mijozga javob yozing (Telegram botga darhol boradi)..."
+                          className="flex-1 px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isSendingChatReply || (!chatReplyInput.trim() && !chatReplyPhotoUrl)}
+                          className="px-4 py-2.5 rounded-lg bg-[#5B2E10] hover:bg-[#4D2409] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{isSendingChatReply ? "..." : "Yuborish"}</span>
+                        </button>
+                      </div>
+                    </form>
+                  </>
                 )}
               </div>
             </div>

@@ -1,0 +1,2780 @@
+import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import {
+  aiCakes,
+  auditLogs,
+  botChatStates,
+  cartItems,
+  categories,
+  favorites,
+  orders,
+  products,
+  restaurants,
+  storeSettings,
+  supportMessages,
+  supportThreads,
+  users,
+} from "../db/schema.ts";
+import { generateAiCakeAndSave, ImageProviderMissingError, notifyCustomerAiCakeQuoted, submitAiCakeQuoteApplication } from "./aiCakeService.ts";
+import { getEnvAdminTelegramIds, isEnvAdminTelegramId } from "./auth.ts";
+import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
+import { createAuthoritativeOrderForUser, validatePromoPreview } from "./orderService.ts";
+import {
+  answerCallbackQuerySafe,
+  buildWebAppKeyboard,
+  callTelegramBotApi,
+  editTelegramMessageCard,
+  escapeTelegramHtml,
+  getTelegramBotToken,
+  isTelegramConfigured,
+  resolveTelegramPhotoUrl,
+  sendTelegramMessage,
+  sendTelegramPhoto,
+} from "./telegramHelpers.ts";
+
+const FLAVORS = [
+  "Shokoladli",
+  "Vanilli & Qulupnay",
+  "Pistali & Malina",
+  "Red Velvet",
+  "Asalli Medovik",
+];
+const SIZES = ["1 kg", "1.5 kg", "2.5 kg", "3 Qavatli VIP"];
+const TOPPINGS = [
+  "Mevali va Oltin",
+  "Shokoladli Glazur",
+  "Makaron va Gullar",
+  "Velvet Krem",
+];
+const OCCASIONS = [
+  "Tug'ilgan kun",
+  "To'y va Marosim",
+  "Yubiley / VIP",
+  "Bayramona tantana",
+];
+const PAYMENT_METHODS = ["Payme", "Click", "Uzcard / Humo", "Naqd pul"];
+
+const ORDER_STATUS_UZ: Record<string, string> = {
+  pending: "⏳ Qabul qilindi",
+  preparing: "👨‍🍳 Tayyorlanmoqda",
+  delivering: "🚚 Yo'lda",
+  completed: "✅ Yetkazildi",
+  cancelled: "❌ Bekor qilindi",
+};
+
+const QUOTE_STATUS_UZ: Record<string, string> = {
+  generated: "🎨 Tayyor (ariza yuborilmagan)",
+  pending_quote: "⏳ Restoran javobi kutilmoqda",
+  quoted: "💰 Narx tasdiqlandi",
+  rejected: "❌ Rad etildi",
+  ordered: "✅ Buyurtma berilgan",
+};
+
+export interface TgFromUser {
+  id: string;
+  firstName: string;
+  lastName?: string;
+  username?: string;
+}
+
+export async function getBotState(telegramId: string): Promise<{
+  mode: string;
+  draftJson: Record<string, any>;
+}> {
+  if (!isDatabaseConfigured()) return { mode: "idle", draftJson: {} };
+  await ensureDatabaseReady();
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(botChatStates)
+    .where(eq(botChatStates.telegramId, telegramId))
+    .limit(1);
+  if (!rows.length) return { mode: "idle", draftJson: {} };
+  return {
+    mode: rows[0].mode || "idle",
+    draftJson: (rows[0].draftJson as Record<string, any>) || {},
+  };
+}
+
+export async function setBotState(
+  telegramId: string,
+  mode: string,
+  draftJson: Record<string, any> = {}
+) {
+  if (!isDatabaseConfigured()) return;
+  await ensureDatabaseReady();
+  const db = getDb();
+  const existing = await db
+    .select({ id: botChatStates.id })
+    .from(botChatStates)
+    .where(eq(botChatStates.telegramId, telegramId))
+    .limit(1);
+
+  if (existing.length > 0) {
+    await db
+      .update(botChatStates)
+      .set({ mode, draftJson, updatedAt: new Date() })
+      .where(eq(botChatStates.telegramId, telegramId));
+  } else {
+    await db.insert(botChatStates).values({ telegramId, mode, draftJson });
+  }
+}
+
+export async function clearBotState(telegramId: string) {
+  await setBotState(telegramId, "idle", {});
+}
+
+async function isTelegramUserAdmin(tgId: string): Promise<boolean> {
+  if (isEnvAdminTelegramId(tgId)) return true;
+  if (!isDatabaseConfigured()) return false;
+  await ensureDatabaseReady();
+  const db = getDb();
+  const rows = await db.select().from(users).where(eq(users.telegramId, tgId)).limit(1);
+  return Boolean(
+    rows[0] && !rows[0].isBlocked && (rows[0].role === "admin" || rows[0].role === "manager")
+  );
+}
+
+async function getPartnerRestaurantsForTgUser(tgId: string, userId: number) {
+  const db = getDb();
+  const all = await db.select().from(restaurants).orderBy(restaurants.id);
+  const isAdmin = await isTelegramUserAdmin(tgId);
+  const owned = all.filter(
+    (r) =>
+      (r.ownerTelegramId && r.ownerTelegramId.trim() === tgId) ||
+      (r.ownerUserId && r.ownerUserId === userId)
+  );
+  return { isAdmin, owned, all };
+}
+
+export async function canTelegramUserQuoteCake(
+  tgId: string,
+  cake: { matchedRestaurantId: number | null }
+): Promise<boolean> {
+  if (isEnvAdminTelegramId(tgId)) return true;
+  const db = getDb();
+  const uRows = await db.select().from(users).where(eq(users.telegramId, tgId)).limit(1);
+  if (
+    uRows.length > 0 &&
+    (uRows[0].role === "admin" || uRows[0].role === "manager") &&
+    !uRows[0].isBlocked
+  ) {
+    return true;
+  }
+  if (cake.matchedRestaurantId) {
+    const rRows = await db
+      .select()
+      .from(restaurants)
+      .where(eq(restaurants.id, cake.matchedRestaurantId))
+      .limit(1);
+    if (rRows.length > 0) {
+      if (rRows[0].ownerTelegramId && rRows[0].ownerTelegramId.trim() === tgId) {
+        return true;
+      }
+      if (uRows.length > 0 && rRows[0].ownerUserId && rRows[0].ownerUserId === uRows[0].id) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function logBotAudit(
+  actor: string,
+  action: string,
+  entityType: string,
+  entityId: string | number,
+  details: string
+) {
+  try {
+    const db = getDb();
+    await db.insert(auditLogs).values({
+      actor,
+      action,
+      entityType,
+      entityId: String(entityId),
+      details,
+    });
+  } catch {
+    // Non-critical audit skip
+  }
+}
+
+export async function downloadAndPersistTelegramPhoto(
+  fileId: string
+): Promise<string | null> {
+  const token = getTelegramBotToken();
+  if (!token || !fileId) return null;
+
+  try {
+    const fileInfo = await callTelegramBotApi("getFile", { file_id: fileId });
+    const filePath = fileInfo?.file_path;
+    if (!filePath || typeof filePath !== "string") {
+      return `/api/admin/chats/tg-media/${encodeURIComponent(fileId)}`;
+    }
+
+    if (isBlobConfigured()) {
+      const dlRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+      if (dlRes.ok) {
+        const buf = Buffer.from(await dlRes.arrayBuffer());
+        const ext = filePath.toLowerCase().endsWith(".png")
+          ? "image/png"
+          : filePath.toLowerCase().endsWith(".webp")
+          ? "image/webp"
+          : "image/jpeg";
+        const uploaded = await uploadImageToBlob({
+          dataBase64: buf.toString("base64"),
+          contentType: ext,
+          originalName: `tg-chat-${Date.now()}.jpg`,
+          purpose: "chat",
+        });
+        return uploaded.url;
+      }
+    }
+
+    // Never persist bot token in DB; use authenticated admin media proxy endpoint
+    return `/api/admin/chats/tg-media/${encodeURIComponent(fileId)}`;
+  } catch (error) {
+    console.warn("Telegram photo persist fallback:", error);
+    return `/api/admin/chats/tg-media/${encodeURIComponent(fileId)}`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. HUB / START MENU
+// ---------------------------------------------------------------------------
+export async function sendMainHub(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  user: any;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, user, publicOrigin } = params;
+  const db = getDb();
+
+  const [cartRows, restAccess] = await Promise.all([
+    db
+      .select({ quantity: cartItems.quantity })
+      .from(cartItems)
+      .where(eq(cartItems.userId, user.id)),
+    getPartnerRestaurantsForTgUser(String(user.telegramId || ""), user.id),
+  ]);
+
+  const cartCount = cartRows.reduce((s, c) => s + Number(c.quantity || 0), 0);
+  const showPartner = restAccess.isAdmin || restAccess.owned.length > 0;
+
+  const caption = [
+    `🎂 <b>SweetMarket</b> — Premium Qandolat &amp; AI Tort Studiyasi`,
+    ``,
+    `Salom, <b>${escapeTelegramHtml(user.firstName)}</b>!`,
+    `🪙 <b>Bonus balansingiz:</b> ${Number(user.bonusCoins || 0).toLocaleString()} so'm`,
+    `🛒 <b>Savatcha:</b> ${cartCount} ta mahsulot`,
+    user.phone ? `📱 <b>Telefon:</b> ${escapeTelegramHtml(user.phone)}` : `📱 Telefon ulash: /phone`,
+    ``,
+    `Quyidagi xizmatlardan birini tanlang yoki Mini App ni oching:`,
+  ].join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [
+    [
+      { text: "🛍 Katalog", callback_data: "nav:menu" },
+      { text: `🛒 Savatcha${cartCount > 0 ? ` (${cartCount})` : ""}`, callback_data: "nav:cart" },
+    ],
+    [
+      { text: "🎂 AI Tort", callback_data: "nav:ai_cake" },
+      { text: "📦 Buyurtmalar", callback_data: "nav:orders" },
+    ],
+    [
+      { text: "💬 Operator Chati", callback_data: "nav:chat" },
+      ...(showPartner ? [{ text: "🏪 Restoran Kabineti", callback_data: "nav:partner" }] : []),
+    ],
+  ];
+  if (publicOrigin) {
+    keyboard.push([{ text: "🍰 SweetMarket Mini App", web_app: { url: publicOrigin } }]);
+  }
+
+  const heroPhoto = resolveTelegramPhotoUrl(
+    "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+    publicOrigin
+  );
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: heroPhoto,
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 2. PHOTO-RICH CATALOG & PRODUCT CAROUSEL
+// ---------------------------------------------------------------------------
+export async function showCategoriesMenu(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, publicOrigin } = params;
+  const db = getDb();
+  const [cats, activeProds] = await Promise.all([
+    db
+      .select()
+      .from(categories)
+      .where(eq(categories.isActive, true))
+      .orderBy(categories.sortOrder, categories.id),
+    db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
+  ]);
+
+  const countByCat = new Map<string, number>();
+  for (const p of activeProds) {
+    countByCat.set(p.category, (countByCat.get(p.category) || 0) + 1);
+  }
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  for (let i = 0; i < cats.length; i += 2) {
+    const row: Array<Record<string, unknown>> = [];
+    for (const c of cats.slice(i, i + 2)) {
+      const cnt = countByCat.get(c.name) || 0;
+      row.push({
+        text: `${c.name} (${cnt})`,
+        callback_data: `prod:${c.slug}:0`,
+      });
+    }
+    keyboard.push(row);
+  }
+  keyboard.push([
+    { text: `✨ Barchasi (${activeProds.length})`, callback_data: "prod:all:0" },
+    { text: "🛒 Savatcha", callback_data: "nav:cart" },
+  ]);
+  keyboard.push([{ text: "🏠 Bosh menyu", callback_data: "hub:home" }]);
+
+  const coverPhoto = resolveTelegramPhotoUrl(
+    activeProds[0]?.imageUrl || "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+    publicOrigin
+  );
+
+  const caption = [
+    `🛍 <b>SweetMarket Shirinliklar Katalogi</b>`,
+    ``,
+    `Jami <b>${activeProds.length}</b> ta yangi tayyorlangan mahsulot mavjud.`,
+    `Bo'limni tanlang va rasmli kartochkalarda ko'rib chiqing:`,
+  ].join("\n");
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: coverPhoto,
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+export async function showProductCard(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  userId: number;
+  catSlug: string;
+  index: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, userId, catSlug, publicOrigin } = params;
+  const db = getDb();
+
+  const [cats, allActive, userCart, userFavs] = await Promise.all([
+    db.select().from(categories).where(eq(categories.isActive, true)),
+    db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
+    db.select().from(cartItems).where(eq(cartItems.userId, userId)),
+    db.select().from(favorites).where(eq(favorites.userId, userId)),
+  ]);
+
+  const catObj = cats.find((c) => c.slug === catSlug);
+  const list =
+    catSlug === "all" || !catObj
+      ? allActive
+      : allActive.filter((p) => p.category === catObj.name);
+
+  if (!list.length) {
+    await editTelegramMessageCard({
+      chatId,
+      messageId,
+      photoUrl: resolveTelegramPhotoUrl(
+        "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+        publicOrigin
+      ),
+      captionOrText: "Bu bo'limda hozircha faol mahsulot topilmadi.",
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: "📂 Boshqa kategoriyalar", callback_data: "nav:menu" }],
+          [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
+        ],
+      },
+      hasPhotoInOriginal,
+    });
+    return;
+  }
+
+  const total = list.length;
+  const safeIdx = ((params.index % total) + total) % total;
+  const prod = list[safeIdx];
+  const inCartQty = userCart.find((c) => c.productId === prod.id)?.quantity || 0;
+  const isFav = userFavs.some((f) => f.productId === prod.id);
+
+  const prevIdx = (safeIdx - 1 + total) % total;
+  const nextIdx = (safeIdx + 1) % total;
+
+  const caption = [
+    `🎂 <b>${escapeTelegramHtml(prod.name)}</b>`,
+    prod.isSpecialOffer ? `🔥 <i>Maxsus taklif!</i>` : "",
+    ``,
+    `🏪 <b>Do'kon:</b> ${escapeTelegramHtml(prod.seller)}  ·  ⭐ ${escapeTelegramHtml(prod.rating)}`,
+    `💰 <b>Narxi:</b> <b>${Number(prod.price).toLocaleString()} so'm</b>`,
+    `⚖️ <b>Og'irligi:</b> ${escapeTelegramHtml(prod.weight)}  ·  ⏱ ${escapeTelegramHtml(prod.prepTime)}`,
+    prod.description ? `\n📝 ${escapeTelegramHtml(prod.description)}` : "",
+    inCartQty > 0 ? `\n🛒 <b>Savatchangizda:</b> ${inCartQty} dona` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  if (total > 1) {
+    keyboard.push([
+      { text: "◀️ Oldingi", callback_data: `prod:${catSlug}:${prevIdx}` },
+      { text: `${safeIdx + 1} / ${total}`, callback_data: "noop" },
+      { text: "Keyingi ▶️", callback_data: `prod:${catSlug}:${nextIdx}` },
+    ]);
+  }
+  keyboard.push([
+    {
+      text: inCartQty > 0 ? `➕ Yana qo'shish (${inCartQty})` : "➕ Savatga qo'shish",
+      callback_data: `cart_add:${prod.id}:${catSlug}:${safeIdx}`,
+    },
+    {
+      text: isFav ? "❤️ Sevimlilarda" : "🔖 Sevimli",
+      callback_data: `fav_toggle:${prod.id}:${catSlug}:${safeIdx}`,
+    },
+  ]);
+  keyboard.push([
+    { text: "🛒 Savatcha", callback_data: "nav:cart" },
+    { text: "📂 Kategoriyalar", callback_data: "nav:menu" },
+  ]);
+  keyboard.push([{ text: "🏠 Bosh menyu", callback_data: "hub:home" }]);
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(prod.imageUrl, publicOrigin),
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 3. CART & FULL IN-BOT CHECKOUT WIZARD
+// ---------------------------------------------------------------------------
+export async function showCartCard(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  user: any;
+  focusIdx?: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, user, publicOrigin } = params;
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(cartItems)
+    .where(eq(cartItems.userId, user.id))
+    .orderBy(cartItems.id);
+
+  if (!rows.length) {
+    await editTelegramMessageCard({
+      chatId,
+      messageId,
+      photoUrl: resolveTelegramPhotoUrl(
+        "/src/assets/images/product_gift_basket_1796101393052.jpg",
+        publicOrigin
+      ),
+      captionOrText: `🛒 <b>Savatchangiz bo'sh</b>\n\nKatalogdan shirinliklar tanlang yoki AI Tort studiyasida maxsus tort yarating!`,
+      replyMarkup: {
+        inline_keyboard: [
+          [
+            { text: "🛍 Katalog", callback_data: "nav:menu" },
+            { text: "🎂 AI Tort", callback_data: "nav:ai_cake" },
+          ],
+          [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
+        ],
+      },
+      hasPhotoInOriginal,
+    });
+    return;
+  }
+
+  const totalItems = rows.length;
+  const idx = (((params.focusIdx || 0) % totalItems) + totalItems) % totalItems;
+  const focused = rows[idx];
+  const subtotal = rows.reduce((s, r) => s + Number(r.unitPrice) * Number(r.quantity), 0);
+
+  const lines = rows.map((r, i) => {
+    const marker = i === idx ? "👉 " : "• ";
+    const title = r.customTitle || `Mahsulot #${r.id}`;
+    return `${marker}<b>${escapeTelegramHtml(title)}</b> × ${r.quantity} = ${(
+      Number(r.unitPrice) * Number(r.quantity)
+    ).toLocaleString()} so'm`;
+  });
+
+  const caption = [
+    `🛒 <b>Sizning Savatchangiz</b> (${rows.reduce((s, r) => s + r.quantity, 0)} dona)`,
+    ``,
+    ...lines,
+    ``,
+    `💰 <b>Jami mahsulotlar:</b> <b>${subtotal.toLocaleString()} so'm</b>`,
+    `🪙 <b>Mavjud bonus:</b> ${Number(user.bonusCoins || 0).toLocaleString()} so'm`,
+  ].join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  if (totalItems > 1) {
+    keyboard.push([
+      { text: "◀️", callback_data: `cart_view:${(idx - 1 + totalItems) % totalItems}` },
+      { text: `Tanlangan (${idx + 1}/${totalItems})`, callback_data: "noop" },
+      { text: "▶️", callback_data: `cart_view:${(idx + 1) % totalItems}` },
+    ]);
+  }
+  keyboard.push([
+    { text: "➖ 1", callback_data: `cart_qty:${focused.id}:-1:${idx}` },
+    { text: `${focused.quantity} dona`, callback_data: "noop" },
+    { text: "➕ 1", callback_data: `cart_qty:${focused.id}:1:${idx}` },
+    { text: "🗑", callback_data: `cart_qty:${focused.id}:-99:${idx}` },
+  ]);
+  keyboard.push([
+    { text: "🛍 Yana qo'shish", callback_data: "nav:menu" },
+    { text: "🧹 Tozalash", callback_data: "cart_clear" },
+  ]);
+  keyboard.push([{ text: "✅ Buyurtma Berish", callback_data: "co:start" }]);
+  keyboard.push([{ text: "🏠 Bosh menyu", callback_data: "hub:home" }]);
+
+  const photo = resolveTelegramPhotoUrl(
+    focused.imageUrl || "/src/assets/images/product_gift_basket_1796101393052.jpg",
+    publicOrigin
+  );
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: photo,
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+export async function showCheckoutAddressStep(chatId: string | number, user: any, tgId: string) {
+  await setBotState(tgId, "checkout_address", {
+    address: user.address,
+    phone: user.phone,
+    deliverySpeed: "medium",
+    useBonus: false,
+    promoCode: null,
+    paymentMethod: user.preferredPayment || "Payme",
+  });
+
+  await sendTelegramMessage(
+    chatId,
+    `📍 <b>1-qadam: Yetkazib berish manzili</b>\n\nSaqlangan manzil:\n<i>${escapeTelegramHtml(user.address)}</i>\n\nShu manzildan foydalanasizmi yoki yangi manzil yuborasizmi? (Lokatsiya tugmasini bosishingiz yoki ko'cha/uy manzilini yozishingiz mumkin)`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "✅ Shu manzilga yetkazish", callback_data: "co:addr_keep" }],
+          [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
+        ],
+      },
+    }
+  );
+  await sendTelegramMessage(chatId, "📍 Yoki pastdagi tugma orqali GPS lokatsiya yuboring:", {
+    reply_markup: {
+      keyboard: [
+        [{ text: "📍 Lokatsiya yuborish", request_location: true }],
+        [{ text: "⬅️ Bekor qilish" }],
+      ],
+      resize_keyboard: true,
+      one_time_keyboard: true,
+    },
+  });
+}
+
+async function showCheckoutSpeedStep(chatId: string | number, user: any, tgId: string, draft: Record<string, any>) {
+  const db = getDb();
+  const [cartRows, settingsRows] = await Promise.all([
+    db.select().from(cartItems).where(eq(cartItems.userId, user.id)),
+    db.select().from(storeSettings).limit(1),
+  ]);
+  const s = settingsRows[0];
+  const subtotal = cartRows.reduce((sum, r) => sum + Number(r.unitPrice) * Number(r.quantity), 0);
+  const freeThreshold = s?.freeDeliveryThreshold ?? 200000;
+  const expressFee = s?.expressDeliveryFee ?? 35000;
+  const stdFee = s?.standardDeliveryFee ?? s?.deliveryFee ?? 15000;
+  const slowFee = s?.slowDeliveryFee ?? 8000;
+
+  await setBotState(tgId, "checkout_speed", draft);
+
+  await sendTelegramMessage(
+    chatId,
+    `🚚 <b>2-qadam: Yetkazib berish tezligini tanlang</b>\n\n📍 Manzil: <i>${escapeTelegramHtml(draft.address || user.address)}</i>\n💰 Mahsulotlar: ${subtotal.toLocaleString()} so'm`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: `⚡ Tez (Ekspress) — ${expressFee.toLocaleString()} so'm`,
+              callback_data: "co:set_speed:fast",
+            },
+          ],
+          [
+            {
+              text: `🚚 O'rtacha (Standart) — ${
+                subtotal >= freeThreshold ? "Bepul" : `${stdFee.toLocaleString()} so'm`
+              }`,
+              callback_data: "co:set_speed:medium",
+            },
+          ],
+          [
+            {
+              text: `🕒 Loob (Rejali) — ${
+                subtotal >= freeThreshold ? "Bepul" : `${slowFee.toLocaleString()} so'm`
+              }`,
+              callback_data: "co:set_speed:slow",
+            },
+          ],
+          [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
+        ],
+      },
+    }
+  );
+}
+
+async function showCheckoutPerksStep(chatId: string | number, user: any, tgId: string, draft: Record<string, any>) {
+  await setBotState(tgId, "checkout_perks", draft);
+  const bonusLabel = draft.useBonus
+    ? `✅ Bonus ishlatiladi (${Math.min(user.bonusCoins, 99999999).toLocaleString()} gacha)`
+    : `🪙 Bonus ishlatish (Balans: ${Number(user.bonusCoins || 0).toLocaleString()} so'm)`;
+
+  await sendTelegramMessage(
+    chatId,
+    `🎁 <b>3-qadam: Chegirma va Bonuslar</b>\n\n${
+      draft.promoCode
+        ? `🎟 Faol promokod: <b>${escapeTelegramHtml(draft.promoCode)}</b>`
+        : "🎟 Promokod kiritilmagan"
+    }\n🪙 Bonus: ${draft.useBonus ? "Yoqilgan (50% gacha chegirma)" : "O'chirilgan"}`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: bonusLabel, callback_data: "co:toggle_bonus" }],
+          [{ text: "🎟 Promokod Kiritish", callback_data: "co:promo_prompt" }],
+          [{ text: "➡️ To'lov Turiga O'tish", callback_data: "co:payment" }],
+          [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
+        ],
+      },
+    }
+  );
+}
+
+async function showCheckoutPaymentStep(chatId: string | number, tgId: string, draft: Record<string, any>) {
+  await setBotState(tgId, "checkout_payment", draft);
+  await sendTelegramMessage(chatId, `💳 <b>4-qadam: To'lov turini tanlang</b>`, {
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "💳 Payme", callback_data: "co:set_pay:Payme" },
+          { text: "💳 Click", callback_data: "co:set_pay:Click" },
+        ],
+        [
+          { text: "💳 Uzcard / Humo", callback_data: "co:set_pay:Uzcard / Humo" },
+          { text: "💵 Naqd pul", callback_data: "co:set_pay:Naqd pul" },
+        ],
+        [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
+      ],
+    },
+  });
+}
+
+async function showCheckoutReviewStep(chatId: string | number, user: any, tgId: string, draft: Record<string, any>) {
+  const db = getDb();
+  const [cartRows, settingsRows] = await Promise.all([
+    db.select().from(cartItems).where(eq(cartItems.userId, user.id)),
+    db.select().from(storeSettings).limit(1),
+  ]);
+  if (!cartRows.length) {
+    await clearBotState(tgId);
+    await sendTelegramMessage(chatId, "🛒 Savatchangiz bo'sh.");
+    return;
+  }
+
+  const s = settingsRows[0];
+  const subtotal = cartRows.reduce((sum, r) => sum + Number(r.unitPrice) * Number(r.quantity), 0);
+  const speed = (draft.deliverySpeed || "medium") as "fast" | "medium" | "slow";
+  const freeThreshold = s?.freeDeliveryThreshold ?? 200000;
+  const deliveryFee =
+    speed === "fast"
+      ? s?.expressDeliveryFee ?? 35000
+      : speed === "slow"
+      ? subtotal >= freeThreshold
+        ? 0
+        : s?.slowDeliveryFee ?? 8000
+      : subtotal >= freeThreshold
+      ? 0
+      : s?.standardDeliveryFee ?? s?.deliveryFee ?? 15000;
+  const rawService = Math.round((subtotal * (s?.serviceFeePercent ?? 5)) / 100);
+  const serviceFee = Math.min(s?.serviceFeeMax ?? 35000, rawService);
+  const bonusUsed = draft.useBonus
+    ? Math.min(Math.max(0, user.bonusCoins), Math.floor(subtotal * 0.5))
+    : 0;
+
+  let promoDiscount = 0;
+  let promoLabel = "";
+  if (draft.promoCode) {
+    const check = await validatePromoPreview({
+      code: String(draft.promoCode),
+      userId: user.id,
+      subtotalAmount: subtotal,
+    });
+    if (check.valid) {
+      promoDiscount = check.discount;
+      promoLabel = check.promo.code;
+    }
+  }
+
+  const total = Math.max(0, subtotal - bonusUsed - promoDiscount) + deliveryFee + serviceFee;
+  const speedText =
+    speed === "fast" ? "Tez (Ekspress)" : speed === "slow" ? "Loob (Rejali)" : "O'rtacha (Standart)";
+
+  await setBotState(tgId, "checkout_review", draft);
+
+  const itemLines = cartRows.map(
+    (r) => `• ${escapeTelegramHtml(r.customTitle || "Mahsulot")} × ${r.quantity} — ${(r.unitPrice * r.quantity).toLocaleString()} so'm`
+  );
+
+  const summary = [
+    `🧾 <b>Yakuniy Buyurtma Cheki</b>`,
+    ``,
+    ...itemLines,
+    ``,
+    `📍 <b>Manzil:</b> ${escapeTelegramHtml(draft.address || user.address)}`,
+    `📱 <b>Telefon:</b> ${escapeTelegramHtml(draft.phone || user.phone || "Kiritilmagan")}`,
+    `🚚 <b>Yetkazish (${speedText}):</b> ${deliveryFee === 0 ? "Bepul" : deliveryFee.toLocaleString() + " so'm"}`,
+    `🛡 <b>Xizmat haqi:</b> ${serviceFee.toLocaleString()} so'm`,
+    bonusUsed > 0 ? `🪙 <b>Bonus chegirma:</b> -${bonusUsed.toLocaleString()} so'm` : "",
+    promoDiscount > 0 ? `🎟 <b>Promokod (${escapeTelegramHtml(promoLabel)}):</b> -${promoDiscount.toLocaleString()} so'm` : "",
+    `💳 <b>To'lov:</b> ${escapeTelegramHtml(draft.paymentMethod || "Payme")}`,
+    ``,
+    `💰 <b>JAMI TO'LOV:</b> <b>${total.toLocaleString()} so'm</b>`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  await sendTelegramMessage(chatId, summary, {
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: "🎉 Buyurtmani Tasdiqlash", callback_data: "co:confirm" }],
+        [
+          { text: "⬅️ Orqaga", callback_data: "co:payment" },
+          { text: "❌ Bekor qilish", callback_data: "co:cancel" },
+        ],
+      ],
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 4. IN-BOT AI CAKE DESIGNER & QUOTE TRACKER
+// ---------------------------------------------------------------------------
+export async function showAiCakeHub(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  userId: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, userId, publicOrigin } = params;
+  const db = getDb();
+  const myCakes = await db
+    .select()
+    .from(aiCakes)
+    .where(eq(aiCakes.userId, userId))
+    .orderBy(desc(aiCakes.createdAt));
+
+  const quotedCount = myCakes.filter((c) => c.quoteStatus === "quoted").length;
+
+  const caption = [
+    `🎂 <b>AI Tort Dizayneri</b>`,
+    ``,
+    `O'zingiz istagan ta'm, o'lcham, bezak va tadbirni tanlang — sun'iy intellekt tort suratini chizib, taxminiy narx va eng mos hamkor qandolatxonani aniqlaydi!`,
+    ``,
+    `🎨 <b>Sizning dizaynlaringiz:</b> ${myCakes.length} ta${
+      quotedCount > 0 ? ` (${quotedCount} ta narxi tasdiqlangan)` : ""
+    }`,
+  ].join("\n");
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(
+      myCakes[0]?.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+      publicOrigin
+    ),
+    captionOrText: caption,
+    replyMarkup: {
+      inline_keyboard: [
+        [{ text: "✨ Yangi AI Tort Yaratish", callback_data: "ai:start" }],
+        ...(myCakes.length > 0
+          ? [[{ text: `🎨 Mening AI Tortlarim (${myCakes.length})`, callback_data: "ai:gallery:0" }]]
+          : []),
+        [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
+      ],
+    },
+    hasPhotoInOriginal,
+  });
+}
+
+async function generateBotAiCake(params: {
+  chatId: string | number;
+  tgId: string;
+  user: any;
+  draft: Record<string, any>;
+  publicOrigin: string | null;
+}) {
+  const { chatId, tgId, user, draft, publicOrigin } = params;
+  try {
+    await callTelegramBotApi("sendChatAction", { chat_id: chatId, action: "upload_photo" });
+  } catch {
+    // ignore typing action error
+  }
+  await sendTelegramMessage(
+    chatId,
+    "🎨 <b>Sun'iy intellekt tortingizni chizmoqda</b> va eng mos hamkor restoranni qidirmoqda... (5–12 soniya)"
+  );
+
+  try {
+    const result = await generateAiCakeAndSave({
+      flavor: draft.flavor || "Shokoladli",
+      size: draft.size || "1.5 kg",
+      topping: draft.topping || "Mevali va Oltin",
+      occasion: draft.occasion || "Bayramona tantana",
+      customPrompt: draft.customPrompt || "",
+      userId: user.id,
+    });
+    await clearBotState(tgId);
+
+    const cake = result.cake;
+    const caption = [
+      `✨ <b>AI Tort Dizayningiz Tayyor! (#${cake.id})</b>`,
+      ``,
+      `🎂 <b>Ta'm &amp; Vazn:</b> ${escapeTelegramHtml(cake.flavor)} · ${escapeTelegramHtml(cake.size)}`,
+      `✨ <b>Bezak:</b> ${escapeTelegramHtml(cake.topping)}`,
+      `🎉 <b>Tadbir:</b> ${escapeTelegramHtml(cake.occasion || "Tantana")}`,
+      `💡 <b>Taxminiy bozor bahosi:</b> ~${Number(cake.estimatedMinPrice).toLocaleString()} – ${Number(
+        cake.estimatedMaxPrice
+      ).toLocaleString()} so'm`,
+      result.matchedRestaurant
+        ? `🏪 <b>Tavsiya etilgan restoran:</b> ${escapeTelegramHtml(result.matchedRestaurant.name)} (${escapeTelegramHtml(
+            result.matchedRestaurant.rating
+          )}★)`
+        : "",
+      cake.aiMatchReason ? `🤖 <i>${escapeTelegramHtml(cake.aiMatchReason)}</i>` : "",
+      ``,
+      `Yakuniy narxni bilish uchun restoranga 1 tugma bilan ariza yuboring:`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const photoToSend =
+      resolveTelegramPhotoUrl(result.imageUrl, publicOrigin) || result.imageUrl;
+
+    await sendTelegramPhoto(chatId, photoToSend, caption, {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "📩 Restoranga Ariza Yuborish", callback_data: `ai:submit_quote:${cake.id}` }],
+          [
+            { text: "🔄 Yangisini Yaratish", callback_data: "ai:start" },
+            { text: "🏠 Bosh menyu", callback_data: "hub:home" },
+          ],
+        ],
+      },
+    });
+  } catch (err: any) {
+    await clearBotState(tgId);
+    const msg =
+      err instanceof ImageProviderMissingError
+        ? "⚠️ Rasm yaratish AI kaliti (.env da HF_TOKEN, STABILITY_API_KEY, FAL_KEY yoki OPENAI_API_KEY) hali ulanmagan."
+        : `⚠️ Tort yaratishda xatolik: ${escapeTelegramHtml(err?.message || "Noma'lum xato")}`;
+    await sendTelegramMessage(chatId, msg, {
+      reply_markup: {
+        inline_keyboard: [[{ text: "🏠 Bosh menyu", callback_data: "hub:home" }]],
+      },
+    });
+  }
+}
+
+async function showAiCakeGallery(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  userId: number;
+  index: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, userId, publicOrigin } = params;
+  const db = getDb();
+  const [cakes, allRests] = await Promise.all([
+    db.select().from(aiCakes).where(eq(aiCakes.userId, userId)).orderBy(desc(aiCakes.createdAt)),
+    db.select().from(restaurants),
+  ]);
+
+  if (!cakes.length) {
+    await showAiCakeHub({ chatId, messageId, hasPhotoInOriginal, userId, publicOrigin });
+    return;
+  }
+
+  const restMap = new Map(allRests.map((r) => [r.id, r.name]));
+  const total = cakes.length;
+  const idx = ((params.index % total) + total) % total;
+  const cake = cakes[idx];
+  const restName = cake.matchedRestaurantId ? restMap.get(cake.matchedRestaurantId) : null;
+
+  const caption = [
+    `🎨 <b>AI Tort #${cake.id}</b> (${idx + 1}/${total})`,
+    ``,
+    `🎂 <b>Ta'm &amp; Vazn:</b> ${escapeTelegramHtml(cake.flavor)} · ${escapeTelegramHtml(cake.size)}`,
+    `✨ <b>Bezak:</b> ${escapeTelegramHtml(cake.topping)}`,
+    restName ? `🏪 <b>Restoran:</b> ${escapeTelegramHtml(restName)}` : "",
+    `📊 <b>Holat:</b> ${QUOTE_STATUS_UZ[cake.quoteStatus] || cake.quoteStatus}`,
+    cake.quoteStatus === "quoted" && cake.ownerQuotedPrice
+      ? `💰 <b>Tasdiqlangan narx:</b> <b>${Number(cake.ownerQuotedPrice).toLocaleString()} so'm</b> (${escapeTelegramHtml(
+          cake.ownerPrepTime || "2–3 soat"
+        )})`
+      : `💡 <b>AI Taxminiy:</b> ~${Number(cake.estimatedMinPrice).toLocaleString()} – ${Number(
+          cake.estimatedMaxPrice
+        ).toLocaleString()} so'm`,
+    cake.ownerNote ? `💬 <b>Restoran izohi:</b> ${escapeTelegramHtml(cake.ownerNote)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  if (total > 1) {
+    keyboard.push([
+      { text: "◀️ Oldingi", callback_data: `ai:gallery:${(idx - 1 + total) % total}` },
+      { text: `${idx + 1} / ${total}`, callback_data: "noop" },
+      { text: "Keyingi ▶️", callback_data: `ai:gallery:${(idx + 1) % total}` },
+    ]);
+  }
+  if (cake.quoteStatus === "generated") {
+    keyboard.push([
+      { text: "📩 Restoranga Ariza Yuborish", callback_data: `ai:submit_quote:${cake.id}` },
+    ]);
+  } else if (cake.quoteStatus === "quoted" && cake.ownerQuotedPrice) {
+    keyboard.push([
+      { text: "🛒 Savatga qo'shish", callback_data: `cart_add_ai:${cake.id}` },
+    ]);
+  }
+  keyboard.push([
+    { text: "✨ Yangi Yaratish", callback_data: "ai:start" },
+    { text: "🏠 Bosh menyu", callback_data: "hub:home" },
+  ]);
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(
+      cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+      publicOrigin
+    ),
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 5. ORDERS HISTORY & REORDER
+// ---------------------------------------------------------------------------
+export async function showOrdersCard(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  userId: number;
+  index: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, userId, publicOrigin } = params;
+  const db = getDb();
+  const userOrders = await db
+    .select()
+    .from(orders)
+    .where(eq(orders.userId, userId))
+    .orderBy(desc(orders.createdAt))
+    .limit(10);
+
+  if (!userOrders.length) {
+    await editTelegramMessageCard({
+      chatId,
+      messageId,
+      photoUrl: resolveTelegramPhotoUrl(
+        "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+        publicOrigin
+      ),
+      captionOrText: `📦 <b>Buyurtmalar tarixi bo'sh</b>\n\nKatalogdan mazali shirinliklar tanlab birinchi buyurtmangizni bering!`,
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: "🛍 Katalogga o'tish", callback_data: "nav:menu" }],
+          [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
+        ],
+      },
+      hasPhotoInOriginal,
+    });
+    return;
+  }
+
+  const total = userOrders.length;
+  const idx = ((params.index % total) + total) % total;
+  const ord = userOrders[idx];
+  const items = Array.isArray(ord.itemsJson) ? ord.itemsJson : [];
+  const itemLines = items.map(
+    (it) => `• ${escapeTelegramHtml(it.name)} × ${it.quantity} — ${(it.unitPrice * it.quantity).toLocaleString()} so'm`
+  );
+
+  const caption = [
+    `📦 <b>Buyurtma ${escapeTelegramHtml(ord.orderNumber)}</b> (${idx + 1}/${total})`,
+    `📊 <b>Holat:</b> ${ORDER_STATUS_UZ[ord.status] || ord.status}`,
+    ``,
+    ...itemLines,
+    ``,
+    `💰 <b>Jami:</b> <b>${Number(ord.totalAmount).toLocaleString()} so'm</b>`,
+    `💳 <b>To'lov:</b> ${escapeTelegramHtml(ord.paymentMethod)}`,
+    `📍 <b>Manzil:</b> ${escapeTelegramHtml(ord.deliveryAddress)}`,
+  ].join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  if (total > 1) {
+    keyboard.push([
+      { text: "◀️ Oldingi", callback_data: `ord:view:${(idx - 1 + total) % total}` },
+      { text: `${idx + 1} / ${total}`, callback_data: "noop" },
+      { text: "Keyingi ▶️", callback_data: `ord:view:${(idx + 1) % total}` },
+    ]);
+  }
+  keyboard.push([
+    { text: "🔄 Qayta buyurtma", callback_data: `ord:reorder:${ord.id}` },
+    { text: "💬 Operator", callback_data: "nav:chat" },
+  ]);
+  keyboard.push([{ text: "🏠 Bosh menyu", callback_data: "hub:home" }]);
+
+  const firstImg = items[0]?.image || "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(firstImg, publicOrigin),
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 6. PARTNER RESTAURANT OWNER BOT CABINET
+// ---------------------------------------------------------------------------
+export async function showPartnerCabinet(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  tgId: string;
+  user: any;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, tgId, user, publicOrigin } = params;
+  const { isAdmin, owned, all } = await getPartnerRestaurantsForTgUser(tgId, user.id);
+
+  if (!isAdmin && !owned.length) {
+    await sendTelegramMessage(
+      chatId,
+      "⛔ Bu bo'lim faqat hamkor restoran egalari va administratorlar uchun."
+    );
+    return;
+  }
+
+  const db = getDb();
+  const ownedIds = new Set((isAdmin ? all : owned).map((r) => r.id));
+  const [allCakes, allOrders] = await Promise.all([
+    db.select().from(aiCakes).orderBy(desc(aiCakes.createdAt)),
+    db.select().from(orders).orderBy(desc(orders.createdAt)),
+  ]);
+
+  const pendingQuotes = allCakes.filter(
+    (c) =>
+      c.quoteStatus === "pending_quote" &&
+      (isAdmin || (c.matchedRestaurantId && ownedIds.has(c.matchedRestaurantId)))
+  );
+  const activeOrders = allOrders.filter(
+    (o) =>
+      ["pending", "preparing", "delivering"].includes(o.status) &&
+      (isAdmin || (o.restaurantId && ownedIds.has(o.restaurantId)))
+  );
+
+  const restTitle = isAdmin
+    ? "Barcha Hamkor Restoranlar (Admin)"
+    : owned.map((r) => escapeTelegramHtml(r.name)).join(", ");
+
+  const caption = [
+    `🏪 <b>Restoran Hamkor Kabineti</b>`,
+    `📍 <b>Bo'lim:</b> ${restTitle}`,
+    ``,
+    `🎂 <b>Kutilayotgan AI tort arizalari:</b> ${pendingQuotes.length} ta`,
+    `📦 <b>Faol buyurtmalar:</b> ${activeOrders.length} ta`,
+  ].join("\n");
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(
+      "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+      publicOrigin
+    ),
+    captionOrText: caption,
+    replyMarkup: {
+      inline_keyboard: [
+        [{ text: `🎂 AI Tort Arizalari (${pendingQuotes.length})`, callback_data: "ptr:quotes:0" }],
+        [{ text: `📦 Faol Buyurtmalar (${activeOrders.length})`, callback_data: "ptr:orders:0" }],
+        [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
+      ],
+    },
+    hasPhotoInOriginal,
+  });
+}
+
+async function showPartnerQuotesCard(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  tgId: string;
+  user: any;
+  index: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, tgId, user, publicOrigin } = params;
+  const { isAdmin, owned, all } = await getPartnerRestaurantsForTgUser(tgId, user.id);
+  if (!isAdmin && !owned.length) return;
+
+  const db = getDb();
+  const ownedIds = new Set((isAdmin ? all : owned).map((r) => r.id));
+  const [allCakes, allUsers] = await Promise.all([
+    db.select().from(aiCakes).orderBy(desc(aiCakes.createdAt)),
+    db.select().from(users),
+  ]);
+  const relevant = allCakes.filter(
+    (c) =>
+      c.quoteStatus === "pending_quote" &&
+      (isAdmin || (c.matchedRestaurantId && ownedIds.has(c.matchedRestaurantId)))
+  );
+
+  if (!relevant.length) {
+    await editTelegramMessageCard({
+      chatId,
+      messageId,
+      photoUrl: resolveTelegramPhotoUrl(
+        "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+        publicOrigin
+      ),
+      captionOrText: "🎉 Hozircha narx kutayotgan yangi AI tort arizalari yo'q!",
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: "⬅️ Kabinetga qaytish", callback_data: "nav:partner" }],
+          [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
+        ],
+      },
+      hasPhotoInOriginal,
+    });
+    return;
+  }
+
+  const total = relevant.length;
+  const idx = ((params.index % total) + total) % total;
+  const cake = relevant[idx];
+  const cust = cake.userId ? allUsers.find((u) => u.id === cake.userId) : null;
+  const rest = cake.matchedRestaurantId ? all.find((r) => r.id === cake.matchedRestaurantId) : null;
+  const midPrice =
+    Math.round(
+      ((Number(cake.estimatedMinPrice || 180000) + Number(cake.estimatedMaxPrice || 240000)) / 2) /
+        5000
+    ) * 5000;
+
+  const caption = [
+    `🎂 <b>AI Tort Arizasi #${cake.id}</b> (${idx + 1}/${total})`,
+    rest ? `🏪 <b>Restoran:</b> ${escapeTelegramHtml(rest.name)}` : "",
+    cust ? `👤 <b>Mijoz:</b> ${escapeTelegramHtml(cust.firstName)} (${escapeTelegramHtml(cust.phone || "Raqamsiz")})` : "",
+    `🍰 <b>Tort:</b> ${escapeTelegramHtml(cake.flavor)} · ${escapeTelegramHtml(cake.size)}`,
+    `✨ <b>Bezak:</b> ${escapeTelegramHtml(cake.topping)}`,
+    cake.prompt ? `📝 <b>Izoh:</b> ${escapeTelegramHtml(cake.prompt)}` : "",
+    `💡 <b>AI Taxminiy:</b> ~${Number(cake.estimatedMinPrice).toLocaleString()} – ${Number(
+      cake.estimatedMaxPrice
+    ).toLocaleString()} so'm`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  if (total > 1) {
+    keyboard.push([
+      { text: "◀️", callback_data: `ptr:quotes:${(idx - 1 + total) % total}` },
+      { text: `${idx + 1} / ${total}`, callback_data: "noop" },
+      { text: "▶️", callback_data: `ptr:quotes:${(idx + 1) % total}` },
+    ]);
+  }
+  keyboard.push([
+    {
+      text: `⚡ ${midPrice.toLocaleString()} so'm (3 soat)`,
+      callback_data: `partner_quick_quote:${cake.id}:${midPrice}`,
+    },
+  ]);
+  keyboard.push([
+    { text: "✍️ Boshqa Narx Kiritish", callback_data: `quote_prompt:${cake.id}` },
+    { text: "❌ Rad Etish", callback_data: `quote_reject:${cake.id}` },
+  ]);
+  keyboard.push([{ text: "⬅️ Kabinetga qaytish", callback_data: "nav:partner" }]);
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(
+      cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+      publicOrigin
+    ),
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+async function showPartnerOrdersCard(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  tgId: string;
+  user: any;
+  index: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, tgId, user, publicOrigin } = params;
+  const { isAdmin, owned, all } = await getPartnerRestaurantsForTgUser(tgId, user.id);
+  if (!isAdmin && !owned.length) return;
+
+  const db = getDb();
+  const ownedIds = new Set((isAdmin ? all : owned).map((r) => r.id));
+  const allOrders = await db.select().from(orders).orderBy(desc(orders.createdAt));
+  const relevant = allOrders.filter(
+    (o) =>
+      ["pending", "preparing", "delivering"].includes(o.status) &&
+      (isAdmin || (o.restaurantId && ownedIds.has(o.restaurantId)))
+  );
+
+  if (!relevant.length) {
+    await editTelegramMessageCard({
+      chatId,
+      messageId,
+      photoUrl: resolveTelegramPhotoUrl(
+        "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+        publicOrigin
+      ),
+      captionOrText: "📦 Hozircha faol buyurtmalar yo'q.",
+      replyMarkup: {
+        inline_keyboard: [[{ text: "⬅️ Kabinetga qaytish", callback_data: "nav:partner" }]],
+      },
+      hasPhotoInOriginal,
+    });
+    return;
+  }
+
+  const total = relevant.length;
+  const idx = ((params.index % total) + total) % total;
+  const ord = relevant[idx];
+  const items = Array.isArray(ord.itemsJson) ? ord.itemsJson : [];
+  const itemLines = items.map((i) => `• ${escapeTelegramHtml(i.name)} × ${i.quantity}`);
+
+  const caption = [
+    `📦 <b>Buyurtma ${escapeTelegramHtml(ord.orderNumber)}</b> (${idx + 1}/${total})`,
+    `📊 <b>Holat:</b> ${ORDER_STATUS_UZ[ord.status] || ord.status}`,
+    ``,
+    ...itemLines,
+    ``,
+    `💰 <b>Jami:</b> ${Number(ord.totalAmount).toLocaleString()} so'm`,
+    `📱 <b>Mijoz tel:</b> ${escapeTelegramHtml(ord.phone || "Kiritilmagan")}`,
+    `📍 <b>Manzil:</b> ${escapeTelegramHtml(ord.deliveryAddress)}`,
+  ].join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  if (total > 1) {
+    keyboard.push([
+      { text: "◀️", callback_data: `ptr:orders:${(idx - 1 + total) % total}` },
+      { text: `${idx + 1} / ${total}`, callback_data: "noop" },
+      { text: "▶️", callback_data: `ptr:orders:${(idx + 1) % total}` },
+    ]);
+  }
+  keyboard.push([
+    { text: "👨‍🍳 Tayyorlanmoqda", callback_data: `partner_order_status:${ord.id}:preparing` },
+    { text: "🚚 Yo'lda", callback_data: `partner_order_status:${ord.id}:delivering` },
+  ]);
+  keyboard.push([
+    { text: "✅ Yetkazildi", callback_data: `partner_order_status:${ord.id}:completed` },
+    { text: "⬅️ Kabinet", callback_data: "nav:partner" },
+  ]);
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(
+      items[0]?.image || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+      publicOrigin
+    ),
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+async function applyQuoteAndNotify(params: {
+  chatId: string | number;
+  tgUser: TgFromUser;
+  cakeId: number;
+  quotedPrice: number;
+  prepTime: string;
+  publicOrigin: string | null;
+}) {
+  const { chatId, tgUser, cakeId, quotedPrice, prepTime, publicOrigin } = params;
+  const db = getDb();
+  const rows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
+  if (!rows.length) {
+    await sendTelegramMessage(chatId, `❌ Ariza #${cakeId} topilmadi.`);
+    return;
+  }
+  const cake = rows[0];
+  if (!(await canTelegramUserQuoteCake(tgUser.id, cake))) {
+    await sendTelegramMessage(chatId, "⛔ Sizda ushbu arizaga narx qo'yish ruxsati yo'q.");
+    return;
+  }
+
+  await db
+    .update(aiCakes)
+    .set({
+      ownerQuotedPrice: quotedPrice,
+      price: quotedPrice,
+      ownerPrepTime: prepTime,
+      quoteStatus: "quoted",
+      status: "quoted",
+      quotedAt: new Date(),
+    })
+    .where(eq(aiCakes.id, cakeId));
+
+  await logBotAudit(
+    tgUser.firstName,
+    "ai_cake_quoted_telegram",
+    "ai_cakes",
+    cakeId,
+    `${quotedPrice.toLocaleString()} so'm`
+  );
+
+  let restName: string | null = null;
+  if (cake.matchedRestaurantId) {
+    const rRows = await db
+      .select({ name: restaurants.name })
+      .from(restaurants)
+      .where(eq(restaurants.id, cake.matchedRestaurantId))
+      .limit(1);
+    restName = rRows[0]?.name || null;
+  }
+
+  await notifyCustomerAiCakeQuoted({
+    cake,
+    quotedPrice,
+    ownerPrepTime: prepTime,
+    restaurantName: restName,
+    publicOrigin,
+  });
+
+  await sendTelegramMessage(
+    chatId,
+    `✅ <b>Ariza #${cakeId} narxi tasdiqlandi!</b>\n💰 Narx: <b>${quotedPrice.toLocaleString()} so'm</b>\n⏱ Tayyorlash: ${escapeTelegramHtml(prepTime)}\nMijozga rasmli bildirishnoma va savatga qo'shish tugmasi yuborildi.`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 7. BIDIRECTIONAL CUSTOMER–OPERATOR LIVE CHAT
+// ---------------------------------------------------------------------------
+async function enterCustomerLiveChat(chatId: string | number, user: any, tgId: string) {
+  const db = getDb();
+  await setBotState(tgId, "live_chat", {});
+
+  const existing = await db
+    .select()
+    .from(supportThreads)
+    .where(and(eq(supportThreads.telegramId, tgId), ne(supportThreads.status, "closed")))
+    .orderBy(desc(supportThreads.lastMessageAt))
+    .limit(1);
+
+  if (!existing.length) {
+    await db.insert(supportThreads).values({
+      userId: user.id,
+      telegramId: tgId,
+      customerName: [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || "Mijoz",
+      customerUsername: user.telegramUsername || null,
+      status: "open",
+      unreadAdminCount: 0,
+      lastMessagePreview: "Chat ochildi",
+    });
+  }
+
+  await sendTelegramMessage(
+    chatId,
+    `💬 <b>Operator bilan jonli chat faollashdi!</b>\n\nSavolingiz, buyurtma raqamingiz yoki tort namunasining rasmini shu yerga yozib yuboring.\nXabaringiz ham <b>Admin CRM</b> ga, ham <b>Telegram operator chatiga</b> darhol yetkaziladi.`,
+    {
+      reply_markup: {
+        inline_keyboard: [[{ text: "🚪 Chatni Yakunlash", callback_data: "chat:exit" }]],
+      },
+    }
+  );
+}
+
+async function handleCustomerLiveChatMessage(params: {
+  chatId: string | number;
+  message: any;
+  user: any;
+  tgUser: TgFromUser;
+  text: string;
+}) {
+  const { chatId, message, user, tgUser, text } = params;
+  const db = getDb();
+
+  let photoUrl: string | null = null;
+  let largestFileId: string | null = null;
+  if (Array.isArray(message.photo) && message.photo.length > 0) {
+    largestFileId = String(message.photo[message.photo.length - 1].file_id || "");
+    photoUrl = await downloadAndPersistTelegramPhoto(largestFileId);
+  }
+  const captionText = typeof message.caption === "string" ? message.caption.trim() : "";
+  const bodyText = (text || captionText).slice(0, 2000);
+
+  if (!bodyText && !photoUrl) {
+    await sendTelegramMessage(chatId, "Iltimos, matn yoki rasm yuboring.");
+    return;
+  }
+
+  const openThreads = await db
+    .select()
+    .from(supportThreads)
+    .where(and(eq(supportThreads.telegramId, tgUser.id), ne(supportThreads.status, "closed")))
+    .orderBy(desc(supportThreads.lastMessageAt))
+    .limit(1);
+
+  const customerDisplayName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || tgUser.firstName;
+  const preview = bodyText
+    ? bodyText.slice(0, 120)
+    : photoUrl
+    ? "📷 Rasm yuborildi"
+    : "Yangi xabar";
+
+  let thread = openThreads[0];
+  let isFreshThread = false;
+  if (!thread) {
+    isFreshThread = true;
+    const created = await db
+      .insert(supportThreads)
+      .values({
+        userId: user.id,
+        telegramId: tgUser.id,
+        customerName: customerDisplayName,
+        customerUsername: tgUser.username || null,
+        status: "open",
+        unreadAdminCount: 1,
+        lastMessagePreview: preview,
+        lastMessageAt: new Date(),
+      })
+      .returning();
+    thread = created[0];
+  } else {
+    const prevMsgs = await db
+      .select({ id: supportMessages.id })
+      .from(supportMessages)
+      .where(eq(supportMessages.threadId, thread.id))
+      .limit(1);
+    isFreshThread = prevMsgs.length === 0;
+
+    const updated = await db
+      .update(supportThreads)
+      .set({
+        userId: user.id,
+        customerName: customerDisplayName,
+        customerUsername: tgUser.username || thread.customerUsername,
+        status: "open",
+        unreadAdminCount: sql`${supportThreads.unreadAdminCount} + 1`,
+        lastMessagePreview: preview,
+        lastMessageAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(supportThreads.id, thread.id))
+      .returning();
+    thread = updated[0] || thread;
+  }
+
+  // Relay to all Telegram Admin IDs
+  const adminIds = getEnvAdminTelegramIds();
+  const relayMeta: Array<{ adminChatId: string; messageId: number }> = [];
+  const header = [
+    `💬 <b>Mijoz Xabari [#CHAT-${thread.id}]</b>`,
+    `👤 <b>Mijoz:</b> ${escapeTelegramHtml(customerDisplayName)}${
+      tgUser.username ? ` (@${escapeTelegramHtml(tgUser.username)})` : ""
+    }${user.phone ? ` · ${escapeTelegramHtml(user.phone)}` : ""}`,
+    bodyText ? `\n${escapeTelegramHtml(bodyText)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const relayMarkup = {
+    inline_keyboard: [
+      [
+        { text: "✍️ Javob Berish", callback_data: `admin_reply:${thread.id}` },
+        { text: "✅ Yopish", callback_data: `admin_close:${thread.id}` },
+      ],
+    ],
+  };
+
+  for (const adminTgId of adminIds) {
+    if (adminTgId === tgUser.id) continue; // Avoid echoing back to self if admin is testing /chat
+    let sent: any = null;
+    if (largestFileId) {
+      try {
+        sent = await callTelegramBotApi("sendPhoto", {
+          chat_id: adminTgId,
+          photo: largestFileId,
+          caption: header.slice(0, 1020),
+          parse_mode: "HTML",
+          reply_markup: relayMarkup,
+        });
+      } catch {
+        sent = await sendTelegramMessage(adminTgId, header, { reply_markup: relayMarkup });
+      }
+    } else {
+      sent = await sendTelegramMessage(adminTgId, header, { reply_markup: relayMarkup });
+    }
+    if (sent?.message_id) {
+      relayMeta.push({ adminChatId: adminTgId, messageId: Number(sent.message_id) });
+    }
+  }
+
+  await db.insert(supportMessages).values({
+    threadId: thread.id,
+    senderType: "customer",
+    senderName: customerDisplayName,
+    messageText: bodyText || null,
+    photoUrl,
+    telegramMessageId: message.message_id ? String(message.message_id) : null,
+    adminRelayMessageIdsJson: relayMeta,
+  });
+
+  if (isFreshThread) {
+    await sendTelegramMessage(
+      chatId,
+      "✅ Xabaringiz operatorga va Admin CRM tizimiga yetkazildi. Javob shu chatga keladi.",
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: "🚪 Chatni Yakunlash", callback_data: "chat:exit" }]],
+        },
+      }
+    );
+  }
+}
+
+export async function deliverAdminChatReplyToCustomer(params: {
+  threadId: number;
+  adminName: string;
+  text: string | null;
+  photoUrl?: string | null;
+  telegramFileId?: string | null;
+  publicOrigin?: string | null;
+}) {
+  const db = getDb();
+  const threadRows = await db
+    .select()
+    .from(supportThreads)
+    .where(eq(supportThreads.id, params.threadId))
+    .limit(1);
+
+  if (!threadRows.length) {
+    throw Object.assign(new Error("Chat suhbati topilmadi."), { statusCode: 404 });
+  }
+  const thread = threadRows[0];
+  const cleanText = params.text ? params.text.trim().slice(0, 2000) : "";
+
+  const msgBody = cleanText
+    ? `👨‍💼 <b>Operator javobi (${escapeTelegramHtml(params.adminName)}):</b>\n\n${escapeTelegramHtml(
+        cleanText
+      )}`
+    : `👨‍💼 <b>Operator (${escapeTelegramHtml(params.adminName)}) rasm yubordi</b>`;
+
+  const replyKeyboard = {
+    inline_keyboard: [
+      [
+        { text: "💬 Javob yozish", callback_data: "nav:chat" },
+        { text: "🏠 Bosh menyu", callback_data: "hub:home" },
+      ],
+    ],
+  };
+
+  let sentToTg: any = null;
+  if (isTelegramConfigured()) {
+    if (params.telegramFileId) {
+      sentToTg = await callTelegramBotApi("sendPhoto", {
+        chat_id: thread.telegramId,
+        photo: params.telegramFileId,
+        caption: msgBody.slice(0, 1020),
+        parse_mode: "HTML",
+        reply_markup: replyKeyboard,
+      }).catch(() => null);
+    } else if (params.photoUrl) {
+      const resolved = resolveTelegramPhotoUrl(params.photoUrl, params.publicOrigin || null);
+      sentToTg = await sendTelegramPhoto(thread.telegramId, resolved, msgBody, {
+        reply_markup: replyKeyboard,
+      });
+    } else {
+      sentToTg = await sendTelegramMessage(thread.telegramId, msgBody, {
+        reply_markup: replyKeyboard,
+      });
+    }
+  }
+
+  const inserted = await db
+    .insert(supportMessages)
+    .values({
+      threadId: thread.id,
+      senderType: "admin",
+      senderName: params.adminName,
+      messageText: cleanText || null,
+      photoUrl: params.photoUrl || null,
+      telegramMessageId: sentToTg?.message_id ? String(sentToTg.message_id) : null,
+      adminRelayMessageIdsJson: [],
+    })
+    .returning();
+
+  await db
+    .update(supportThreads)
+    .set({
+      status: "open",
+      unreadAdminCount: 0,
+      lastMessagePreview: cleanText
+        ? `Operator: ${cleanText.slice(0, 100)}`
+        : "Operator rasm yubordi",
+      lastMessageAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(eq(supportThreads.id, thread.id));
+
+  return { message: inserted[0], telegramDelivered: Boolean(sentToTg) };
+}
+
+// ---------------------------------------------------------------------------
+// 8. CALLBACK QUERY ROUTER & CONVERSATION DISPATCHER
+// ---------------------------------------------------------------------------
+export async function handleBotCallbackQuery(params: {
+  cq: any;
+  user: any;
+  tgUser: TgFromUser;
+  publicOrigin: string | null;
+}) {
+  const { cq, user, tgUser, publicOrigin } = params;
+  const chatId = cq.message?.chat?.id || tgUser.id;
+  const messageId = cq.message?.message_id ? Number(cq.message.message_id) : undefined;
+  const hasPhotoInOriginal = Boolean(cq.message?.photo && cq.message.photo.length > 0);
+  const data = String(cq.data || "");
+
+  if (data === "noop") {
+    await answerCallbackQuerySafe(cq.id);
+    return { handled: true, action: "noop" };
+  }
+
+  // Navigation callbacks
+  if (data === "hub:home") {
+    await answerCallbackQuerySafe(cq.id);
+    await clearBotState(tgUser.id);
+    await sendMainHub({ chatId, messageId, hasPhotoInOriginal, user, publicOrigin });
+    return { handled: true, action: "hub_home" };
+  }
+
+  if (data === "nav:menu") {
+    await answerCallbackQuerySafe(cq.id);
+    await showCategoriesMenu({ chatId, messageId, hasPhotoInOriginal, publicOrigin });
+    return { handled: true, action: "nav_menu" };
+  }
+
+  if (data === "nav:cart") {
+    await answerCallbackQuerySafe(cq.id);
+    await showCartCard({ chatId, messageId, hasPhotoInOriginal, user, focusIdx: 0, publicOrigin });
+    return { handled: true, action: "nav_cart" };
+  }
+
+  if (data === "nav:ai_cake") {
+    await answerCallbackQuerySafe(cq.id);
+    await showAiCakeHub({ chatId, messageId, hasPhotoInOriginal, userId: user.id, publicOrigin });
+    return { handled: true, action: "nav_ai_cake" };
+  }
+
+  if (data === "nav:orders") {
+    await answerCallbackQuerySafe(cq.id);
+    await showOrdersCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      userId: user.id,
+      index: 0,
+      publicOrigin,
+    });
+    return { handled: true, action: "nav_orders" };
+  }
+
+  if (data === "nav:partner") {
+    await answerCallbackQuerySafe(cq.id);
+    await showPartnerCabinet({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      tgId: tgUser.id,
+      user,
+      publicOrigin,
+    });
+    return { handled: true, action: "nav_partner" };
+  }
+
+  if (data === "nav:chat") {
+    await answerCallbackQuerySafe(cq.id);
+    await enterCustomerLiveChat(chatId, user, tgUser.id);
+    return { handled: true, action: "nav_chat" };
+  }
+
+  // Product Carousel & Cart Actions
+  if (data.startsWith("prod:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const [, catSlug, idxRaw] = data.split(":");
+    await showProductCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      userId: user.id,
+      catSlug: catSlug || "all",
+      index: Number(idxRaw || 0),
+      publicOrigin,
+    });
+    return { handled: true, action: "prod_view" };
+  }
+
+  if (data.startsWith("cart_add:")) {
+    const [, prodIdRaw, catSlug, idxRaw] = data.split(":");
+    const prodId = Number(prodIdRaw);
+    const db = getDb();
+    const pRows = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.id, prodId), eq(products.isActive, true)))
+      .limit(1);
+    if (!pRows.length) {
+      await answerCallbackQuerySafe(cq.id, "Mahsulot topilmadi", true);
+      return { handled: true, action: "cart_add_missing" };
+    }
+    const p = pRows[0];
+    const existing = await db
+      .select()
+      .from(cartItems)
+      .where(and(eq(cartItems.userId, user.id), eq(cartItems.productId, p.id)))
+      .limit(1);
+    if (existing.length > 0) {
+      await db
+        .update(cartItems)
+        .set({
+          quantity: Math.min(50, existing[0].quantity + 1),
+          unitPrice: Number(p.price),
+          customTitle: p.name,
+          imageUrl: p.imageUrl,
+        })
+        .where(eq(cartItems.id, existing[0].id));
+    } else {
+      await db.insert(cartItems).values({
+        userId: user.id,
+        productId: p.id,
+        customTitle: p.name,
+        imageUrl: p.imageUrl,
+        unitPrice: Number(p.price),
+        quantity: 1,
+      });
+    }
+    await answerCallbackQuerySafe(cq.id, `✅ "${p.name}" savatchaga qo'shildi!`);
+    await showProductCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      userId: user.id,
+      catSlug: catSlug || "all",
+      index: Number(idxRaw || 0),
+      publicOrigin,
+    });
+    return { handled: true, action: "cart_add" };
+  }
+
+  if (data.startsWith("fav_toggle:")) {
+    const [, prodIdRaw, catSlug, idxRaw] = data.split(":");
+    const prodId = Number(prodIdRaw);
+    const db = getDb();
+    const existing = await db
+      .select()
+      .from(favorites)
+      .where(and(eq(favorites.userId, user.id), eq(favorites.productId, prodId)))
+      .limit(1);
+    if (existing.length > 0) {
+      await db.delete(favorites).where(eq(favorites.id, existing[0].id));
+      await answerCallbackQuerySafe(cq.id, "Sevimlilardan olib tashlandi");
+    } else {
+      await db.insert(favorites).values({ userId: user.id, productId: prodId, occasionTag: "Tantana" });
+      await answerCallbackQuerySafe(cq.id, "❤️ Sevimlilarga saqlandi!");
+    }
+    await showProductCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      userId: user.id,
+      catSlug: catSlug || "all",
+      index: Number(idxRaw || 0),
+      publicOrigin,
+    });
+    return { handled: true, action: "fav_toggle" };
+  }
+
+  if (data.startsWith("cart_add_ai:")) {
+    const cakeId = Number(data.split(":")[1]);
+    const db = getDb();
+    const cakeRows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
+    if (!cakeRows.length) {
+      await answerCallbackQuerySafe(cq.id, "AI tort topilmadi.", true);
+      return { handled: true, action: "cart_add_ai_missing" };
+    }
+    const cake = cakeRows[0];
+    if (cake.userId && cake.userId !== user.id) {
+      await answerCallbackQuerySafe(cq.id, "Ruxsat yo'q.", true);
+      return { handled: true, action: "cart_add_ai_forbidden" };
+    }
+    if (cake.quoteStatus !== "quoted" || !cake.ownerQuotedPrice || Number(cake.ownerQuotedPrice) <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Narx hali restoran tomonidan tasdiqlanmagan.", true);
+      return { handled: true, action: "cart_add_ai_unquoted" };
+    }
+    const existingAi = await db
+      .select()
+      .from(cartItems)
+      .where(and(eq(cartItems.userId, user.id), eq(cartItems.aiCakeId, cake.id)))
+      .limit(1);
+    if (existingAi.length > 0) {
+      await db
+        .update(cartItems)
+        .set({
+          quantity: Math.min(50, existingAi[0].quantity + 1),
+          unitPrice: Number(cake.ownerQuotedPrice),
+        })
+        .where(eq(cartItems.id, existingAi[0].id));
+    } else {
+      await db.insert(cartItems).values({
+        userId: user.id,
+        aiCakeId: cake.id,
+        customTitle: `AI Tort (Tasdiqlangan): ${cake.flavor} (${cake.size})`,
+        imageUrl: cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+        unitPrice: Number(cake.ownerQuotedPrice),
+        quantity: 1,
+      });
+    }
+    await answerCallbackQuerySafe(cq.id, "✅ AI tort savatchaga qo'shildi!");
+    await showCartCard({ chatId, user, focusIdx: 0, publicOrigin });
+    return { handled: true, action: "cart_add_ai" };
+  }
+
+  if (data.startsWith("cart_view:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[1] || 0);
+    await showCartCard({ chatId, messageId, hasPhotoInOriginal, user, focusIdx: idx, publicOrigin });
+    return { handled: true, action: "cart_view" };
+  }
+
+  if (data.startsWith("cart_qty:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const [, idRaw, deltaRaw, idxRaw] = data.split(":");
+    const itemId = Number(idRaw);
+    const delta = Number(deltaRaw);
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(cartItems)
+      .where(and(eq(cartItems.id, itemId), eq(cartItems.userId, user.id)))
+      .limit(1);
+    if (rows.length > 0) {
+      const nextQty = rows[0].quantity + delta;
+      if (nextQty <= 0) {
+        await db.delete(cartItems).where(eq(cartItems.id, rows[0].id));
+      } else {
+        await db
+          .update(cartItems)
+          .set({ quantity: Math.min(50, nextQty) })
+          .where(eq(cartItems.id, rows[0].id));
+      }
+    }
+    await showCartCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      user,
+      focusIdx: Number(idxRaw || 0),
+      publicOrigin,
+    });
+    return { handled: true, action: "cart_qty" };
+  }
+
+  if (data === "cart_clear") {
+    const db = getDb();
+    await db.delete(cartItems).where(eq(cartItems.userId, user.id));
+    await answerCallbackQuerySafe(cq.id, "Savatcha tozalandi");
+    await showCartCard({ chatId, messageId, hasPhotoInOriginal, user, focusIdx: 0, publicOrigin });
+    return { handled: true, action: "cart_clear" };
+  }
+
+  // Checkout wizard callbacks
+  if (data === "co:start") {
+    await answerCallbackQuerySafe(cq.id);
+    const db = getDb();
+    const rows = await db.select().from(cartItems).where(eq(cartItems.userId, user.id)).limit(1);
+    if (!rows.length) {
+      await sendTelegramMessage(chatId, "🛒 Savatchangiz bo'sh.");
+      return { handled: true, action: "co_empty" };
+    }
+    if (!user.phone) {
+      await setBotState(tgUser.id, "checkout_phone", {});
+      await sendTelegramMessage(
+        chatId,
+        "📱 Buyurtma berish uchun avval telefon raqamingizni ulashing yoki yozib yuboring:",
+        {
+          reply_markup: {
+            keyboard: [[{ text: "📱 Telefon raqamni ulashish", request_contact: true }]],
+            resize_keyboard: true,
+            one_time_keyboard: true,
+          },
+        }
+      );
+      return { handled: true, action: "co_phone_prompt" };
+    }
+    await showCheckoutAddressStep(chatId, user, tgUser.id);
+    return { handled: true, action: "co_start" };
+  }
+
+  if (data === "co:addr_keep") {
+    await answerCallbackQuerySafe(cq.id);
+    const state = await getBotState(tgUser.id);
+    const draft = { ...state.draftJson, address: user.address };
+    await showCheckoutSpeedStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_addr_keep" };
+  }
+
+  if (data.startsWith("co:set_speed:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const speed = data.split(":")[2] || "medium";
+    const state = await getBotState(tgUser.id);
+    const draft = { ...state.draftJson, deliverySpeed: speed };
+    await showCheckoutPerksStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_speed" };
+  }
+
+  if (data === "co:toggle_bonus") {
+    await answerCallbackQuerySafe(cq.id);
+    const state = await getBotState(tgUser.id);
+    const draft = { ...state.draftJson, useBonus: !state.draftJson.useBonus };
+    await showCheckoutPerksStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_toggle_bonus" };
+  }
+
+  if (data === "co:promo_prompt") {
+    await answerCallbackQuerySafe(cq.id);
+    const state = await getBotState(tgUser.id);
+    await setBotState(tgUser.id, "checkout_promo", state.draftJson);
+    await sendTelegramMessage(chatId, "🎟 Promokodni yozib yuboring (masalan: <code>BAHOR15</code>):");
+    return { handled: true, action: "co_promo_prompt" };
+  }
+
+  if (data === "co:payment") {
+    await answerCallbackQuerySafe(cq.id);
+    const state = await getBotState(tgUser.id);
+    await showCheckoutPaymentStep(chatId, tgUser.id, state.draftJson);
+    return { handled: true, action: "co_payment" };
+  }
+
+  if (data.startsWith("co:set_pay:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const method = data.slice("co:set_pay:".length) || "Payme";
+    const state = await getBotState(tgUser.id);
+    const draft = { ...state.draftJson, paymentMethod: method };
+    await showCheckoutReviewStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_set_pay" };
+  }
+
+  if (data === "co:confirm") {
+    await answerCallbackQuerySafe(cq.id, "Buyurtma rasmiylashtirilmoqda...");
+    const state = await getBotState(tgUser.id);
+    const draft = state.draftJson || {};
+    const db = getDb();
+    const cartRows = await db.select().from(cartItems).where(eq(cartItems.userId, user.id));
+    if (!cartRows.length) {
+      await clearBotState(tgUser.id);
+      await sendTelegramMessage(chatId, "🛒 Savatchangiz bo'sh.");
+      return { handled: true, action: "co_confirm_empty" };
+    }
+
+    try {
+      const items = cartRows.map((c) => ({
+        productId: c.productId,
+        aiCakeId: c.aiCakeId,
+        name: c.customTitle || "Mahsulot",
+        quantity: c.quantity,
+      }));
+      const result = await createAuthoritativeOrderForUser({
+        userId: user.id,
+        items,
+        deliverySpeed: draft.deliverySpeed || "medium",
+        useBonus: Boolean(draft.useBonus),
+        promoCode: draft.promoCode || null,
+        deliveryAddress: draft.address || user.address,
+        phone: draft.phone || user.phone,
+        paymentMethod: draft.paymentMethod || user.preferredPayment || "Payme",
+        notifyTelegram: true,
+        publicOrigin,
+      });
+      await clearBotState(tgUser.id);
+      await sendTelegramMessage(
+        chatId,
+        `✅ <b>Buyurtmangiz (${escapeTelegramHtml(
+          result.order.orderNumber
+        )}) muvaffaqiyatli yaratildi!</b>\n🪙 Yangi bonus balans: ${result.bonusCoins.toLocaleString()} so'm`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: "📦 Buyurtmalarim", callback_data: "nav:orders" },
+                { text: "🏠 Bosh menyu", callback_data: "hub:home" },
+              ],
+            ],
+          },
+        }
+      );
+    } catch (err: any) {
+      await sendTelegramMessage(
+        chatId,
+        `⚠️ Buyurtmani yakunlab bo'lmadi: ${escapeTelegramHtml(err?.message || "Xatolik")}`
+      );
+    }
+    return { handled: true, action: "co_confirm" };
+  }
+
+  if (data === "co:cancel") {
+    await answerCallbackQuerySafe(cq.id, "Bekor qilindi");
+    await clearBotState(tgUser.id);
+    await sendTelegramMessage(chatId, "Buyurtma rasmiylashtirish bekor qilindi.", {
+      reply_markup: { remove_keyboard: true },
+    });
+    await sendMainHub({ chatId, user, publicOrigin });
+    return { handled: true, action: "co_cancel" };
+  }
+
+  // AI Cake Builder callbacks
+  if (data === "ai:start") {
+    await answerCallbackQuerySafe(cq.id);
+    await setBotState(tgUser.id, "ai_cake_step", {});
+    await sendTelegramMessage(chatId, "🎂 <b>1/5 — Tort ta'mini tanlang:</b>", {
+      reply_markup: {
+        inline_keyboard: FLAVORS.map((f, idx) => [{ text: f, callback_data: `ai:flavor:${idx}` }]),
+      },
+    });
+    return { handled: true, action: "ai_start" };
+  }
+
+  if (data.startsWith("ai:flavor:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[2] || 0);
+    const flavor = FLAVORS[idx] || FLAVORS[0];
+    const state = await getBotState(tgUser.id);
+    await setBotState(tgUser.id, "ai_cake_step", { ...state.draftJson, flavor });
+    await sendTelegramMessage(
+      chatId,
+      `🎂 Ta'm: <b>${escapeTelegramHtml(flavor)}</b>\n\n⚖️ <b>2/5 — Vazn va o'lchamni tanlang:</b>`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            SIZES.slice(0, 2).map((s, i) => ({ text: s, callback_data: `ai:size:${i}` })),
+            SIZES.slice(2).map((s, i) => ({ text: s, callback_data: `ai:size:${i + 2}` })),
+          ],
+        },
+      }
+    );
+    return { handled: true, action: "ai_flavor" };
+  }
+
+  if (data.startsWith("ai:size:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[2] || 1);
+    const size = SIZES[idx] || SIZES[1];
+    const state = await getBotState(tgUser.id);
+    await setBotState(tgUser.id, "ai_cake_step", { ...state.draftJson, size });
+    await sendTelegramMessage(
+      chatId,
+      `⚖️ Vazn: <b>${escapeTelegramHtml(size)}</b>\n\n✨ <b>3/5 — Bezak turini tanlang:</b>`,
+      {
+        reply_markup: {
+          inline_keyboard: TOPPINGS.map((t, i) => [{ text: t, callback_data: `ai:topping:${i}` }]),
+        },
+      }
+    );
+    return { handled: true, action: "ai_size" };
+  }
+
+  if (data.startsWith("ai:topping:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[2] || 0);
+    const topping = TOPPINGS[idx] || TOPPINGS[0];
+    const state = await getBotState(tgUser.id);
+    await setBotState(tgUser.id, "ai_cake_step", { ...state.draftJson, topping });
+    await sendTelegramMessage(
+      chatId,
+      `✨ Bezak: <b>${escapeTelegramHtml(topping)}</b>\n\n🎉 <b>4/5 — Qaysi tadbir uchun?</b>`,
+      {
+        reply_markup: {
+          inline_keyboard: OCCASIONS.map((o, i) => [{ text: o, callback_data: `ai:occasion:${i}` }]),
+        },
+      }
+    );
+    return { handled: true, action: "ai_topping" };
+  }
+
+  if (data.startsWith("ai:occasion:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[2] || 0);
+    const occasion = OCCASIONS[idx] || OCCASIONS[0];
+    const state = await getBotState(tgUser.id);
+    await setBotState(tgUser.id, "ai_cake_prompt", { ...state.draftJson, occasion });
+    await sendTelegramMessage(
+      chatId,
+      `🎉 Tadbir: <b>${escapeTelegramHtml(occasion)}</b>\n\n📝 <b>5/5 — Maxsus tilak yoki bezak tafsilotini yozing</b> (masalan: <i>"Oltin toj va Azizbek 25 yosh yozuvi"</i>) yoki tayyor tugmani bosing:`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "⏭ Tavsifsiz Yaratish", callback_data: "ai:generate_now" }],
+            [{ text: "❌ Bekor qilish", callback_data: "hub:home" }],
+          ],
+        },
+      }
+    );
+    return { handled: true, action: "ai_occasion" };
+  }
+
+  if (data === "ai:generate_now") {
+    await answerCallbackQuerySafe(cq.id, "AI tort yaratilmoqda...");
+    const state = await getBotState(tgUser.id);
+    await generateBotAiCake({
+      chatId,
+      tgId: tgUser.id,
+      user,
+      draft: state.draftJson,
+      publicOrigin,
+    });
+    return { handled: true, action: "ai_generate_now" };
+  }
+
+  if (data.startsWith("ai:submit_quote:")) {
+    const cakeId = Number(data.split(":")[2]);
+    try {
+      const res = await submitAiCakeQuoteApplication({
+        cakeId,
+        userId: user.id,
+        publicOrigin,
+      });
+      await answerCallbackQuerySafe(cq.id, "📩 Ariza restoranga yuborildi!");
+      await sendTelegramMessage(
+        chatId,
+        `📩 <b>Ariza #${cakeId} yuborildi!</b>\n🏪 Restoran: <b>${escapeTelegramHtml(
+          res.cake.matchedRestaurantName || "Hamkor qandolatxona"
+        )}</b>\n\nRestoran egasi yakuniy narxni tasdiqlashi bilan shu chatga rasm va "🛒 Savatga qo'shish" tugmasi keladi!`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: "🎨 Mening AI Tortlarim", callback_data: "ai:gallery:0" }],
+              [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
+            ],
+          },
+        }
+      );
+    } catch (err: any) {
+      await answerCallbackQuerySafe(cq.id, err?.message || "Xatolik", true);
+    }
+    return { handled: true, action: "ai_submit_quote" };
+  }
+
+  if (data.startsWith("ai:gallery:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[2] || 0);
+    await showAiCakeGallery({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      userId: user.id,
+      index: idx,
+      publicOrigin,
+    });
+    return { handled: true, action: "ai_gallery" };
+  }
+
+  // Orders callbacks
+  if (data.startsWith("ord:view:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[2] || 0);
+    await showOrdersCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      userId: user.id,
+      index: idx,
+      publicOrigin,
+    });
+    return { handled: true, action: "ord_view" };
+  }
+
+  if (data.startsWith("ord:reorder:")) {
+    const orderId = Number(data.split(":")[2]);
+    const db = getDb();
+    const ordRows = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.userId, user.id)))
+      .limit(1);
+    if (!ordRows.length) {
+      await answerCallbackQuerySafe(cq.id, "Buyurtma topilmadi", true);
+      return { handled: true, action: "ord_reorder_missing" };
+    }
+    const activeProducts = await db
+      .select()
+      .from(products)
+      .where(eq(products.isActive, true));
+    const prodByName = new Map(activeProducts.map((p) => [p.name.toLowerCase(), p]));
+    let added = 0;
+
+    for (const item of ordRows[0].itemsJson || []) {
+      const matchedProd = prodByName.get(String(item.name || "").toLowerCase());
+      if (matchedProd) {
+        const existing = await db
+          .select()
+          .from(cartItems)
+          .where(and(eq(cartItems.userId, user.id), eq(cartItems.productId, matchedProd.id)))
+          .limit(1);
+        if (existing.length > 0) {
+          await db
+            .update(cartItems)
+            .set({
+              quantity: Math.min(50, existing[0].quantity + Math.max(1, item.quantity)),
+              unitPrice: Number(matchedProd.price),
+            })
+            .where(eq(cartItems.id, existing[0].id));
+        } else {
+          await db.insert(cartItems).values({
+            userId: user.id,
+            productId: matchedProd.id,
+            customTitle: matchedProd.name,
+            imageUrl: matchedProd.imageUrl,
+            unitPrice: Number(matchedProd.price),
+            quantity: Math.max(1, Math.min(50, item.quantity)),
+          });
+        }
+        added += 1;
+      }
+    }
+
+    if (added === 0) {
+      await answerCallbackQuerySafe(cq.id, "Bu buyurtmadagi mahsulotlar katalogda topilmadi.", true);
+      return { handled: true, action: "ord_reorder_empty" };
+    }
+    await answerCallbackQuerySafe(cq.id, `✅ ${added} ta mahsulot savatga qo'shildi!`);
+    await showCartCard({ chatId, user, focusIdx: 0, publicOrigin });
+    return { handled: true, action: "ord_reorder" };
+  }
+
+  // Partner cabinet callbacks
+  if (data.startsWith("ptr:quotes:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[2] || 0);
+    await showPartnerQuotesCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      tgId: tgUser.id,
+      user,
+      index: idx,
+      publicOrigin,
+    });
+    return { handled: true, action: "ptr_quotes" };
+  }
+
+  if (data.startsWith("ptr:orders:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const idx = Number(data.split(":")[2] || 0);
+    await showPartnerOrdersCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      tgId: tgUser.id,
+      user,
+      index: idx,
+      publicOrigin,
+    });
+    return { handled: true, action: "ptr_orders" };
+  }
+
+  if (data.startsWith("partner_quick_quote:")) {
+    const [, cakeIdRaw, priceRaw] = data.split(":");
+    const cakeId = Number(cakeIdRaw);
+    const quotedPrice = Math.round(Number(priceRaw || 0));
+    if (cakeId > 0 && quotedPrice >= 50000) {
+      await answerCallbackQuerySafe(cq.id, "Narx tasdiqlanmoqda...");
+      await applyQuoteAndNotify({
+        chatId,
+        tgUser,
+        cakeId,
+        quotedPrice,
+        prepTime: "2–3 soat",
+        publicOrigin,
+      });
+    } else {
+      await answerCallbackQuerySafe(cq.id, "Noto'g'ri narx", true);
+    }
+    return { handled: true, action: "partner_quick_quote" };
+  }
+
+  if (data.startsWith("quote_prompt:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const cakeId = Number(data.split(":")[1]);
+    if (Number.isInteger(cakeId) && cakeId > 0) {
+      const db = getDb();
+      const rows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
+      if (rows.length > 0 && (await canTelegramUserQuoteCake(tgUser.id, rows[0]))) {
+        await setBotState(tgUser.id, "partner_custom_quote", { cakeId });
+        await sendTelegramMessage(
+          chatId,
+          `💬 <b>Ariza #${cakeId} uchun narx va vaqtni yozing:</b>\n\nMasalan: <code>320000 3 soat</code>\n<i>(Yoki <code>/narx ${cakeId} 320000 3 soat</code>)</i>`
+        );
+      } else {
+        await sendTelegramMessage(chatId, "⛔ Sizda bu arizaga narx qo'yish huquqi yo'q.");
+      }
+    }
+    return { handled: true, action: "quote_prompt" };
+  }
+
+  if (data.startsWith("quote_reject:")) {
+    const cakeId = Number(data.split(":")[1]);
+    if (Number.isInteger(cakeId) && cakeId > 0) {
+      const db = getDb();
+      const rows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
+      if (rows.length > 0 && (await canTelegramUserQuoteCake(tgUser.id, rows[0]))) {
+        await db
+          .update(aiCakes)
+          .set({ quoteStatus: "rejected", status: "rejected", ownerNote: "Restoran hozircha band." })
+          .where(eq(aiCakes.id, cakeId));
+        await logBotAudit(tgUser.firstName, "ai_cake_rejected", "ai_cakes", cakeId, "Telegram bot orqali rad etildi");
+        await answerCallbackQuerySafe(cq.id, "❌ Ariza rad etildi");
+        await sendTelegramMessage(chatId, `❌ Ariza #${cakeId} rad etildi.`);
+      } else {
+        await answerCallbackQuerySafe(cq.id, "⛔ Ruxsat yo'q", true);
+      }
+    }
+    return { handled: true, action: "quote_reject" };
+  }
+
+  if (data.startsWith("partner_order_status:")) {
+    const [, orderIdRaw, nextStatus] = data.split(":");
+    const orderId = Number(orderIdRaw);
+    if (!["preparing", "delivering", "completed"].includes(nextStatus)) {
+      await answerCallbackQuerySafe(cq.id, "Noto'g'ri holat", true);
+      return { handled: true, action: "partner_order_invalid" };
+    }
+    const db = getDb();
+    const { isAdmin, owned } = await getPartnerRestaurantsForTgUser(tgUser.id, user.id);
+    const ordRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!ordRows.length) {
+      await answerCallbackQuerySafe(cq.id, "Buyurtma topilmadi", true);
+      return { handled: true, action: "partner_order_missing" };
+    }
+    const ord = ordRows[0];
+    const ownsOrderRest = Boolean(ord.restaurantId && owned.some((r) => r.id === ord.restaurantId));
+    if (!isAdmin && !ownsOrderRest) {
+      await answerCallbackQuerySafe(cq.id, "⛔ Ruxsat yo'q", true);
+      return { handled: true, action: "partner_order_forbidden" };
+    }
+
+    await db
+      .update(orders)
+      .set({ status: nextStatus, updatedAt: new Date() })
+      .where(eq(orders.id, orderId));
+
+    await logBotAudit(
+      tgUser.firstName,
+      "partner_order_status_updated",
+      "orders",
+      orderId,
+      `${ord.orderNumber} -> ${nextStatus}`
+    );
+
+    const custRows = await db.select().from(users).where(eq(users.id, ord.userId)).limit(1);
+    if (custRows[0]?.telegramId) {
+      await sendTelegramMessage(
+        custRows[0].telegramId,
+        `🔔 <b>Buyurtma ${escapeTelegramHtml(ord.orderNumber)} holati yangilandi:</b>\n\n${
+          ORDER_STATUS_UZ[nextStatus] || nextStatus
+        }`
+      );
+    }
+
+    await answerCallbackQuerySafe(cq.id, `✅ Holat: ${ORDER_STATUS_UZ[nextStatus]}`);
+    await showPartnerOrdersCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      tgId: tgUser.id,
+      user,
+      index: 0,
+      publicOrigin,
+    });
+    return { handled: true, action: "partner_order_status" };
+  }
+
+  // Support Chat callbacks (Customer + Admin)
+  if (data === "chat:exit") {
+    await answerCallbackQuerySafe(cq.id, "Chatdan chiqildi");
+    await clearBotState(tgUser.id);
+    await sendMainHub({ chatId, user, publicOrigin });
+    return { handled: true, action: "chat_exit" };
+  }
+
+  if (data.startsWith("admin_reply:")) {
+    if (!(await isTelegramUserAdmin(tgUser.id))) {
+      await answerCallbackQuerySafe(cq.id, "⛔ Faqat adminlar uchun", true);
+      return { handled: true, action: "admin_reply_forbidden" };
+    }
+    const threadId = Number(data.split(":")[1]);
+    await setBotState(tgUser.id, "admin_reply_chat", { threadId });
+    await answerCallbackQuerySafe(cq.id);
+    await sendTelegramMessage(
+      chatId,
+      `✍️ <b>Suhbat #CHAT-${threadId} uchun javobingizni yozing</b> (yoki rasm yuboring). Mijozga va Admin CRM ga darhol yetkaziladi.`
+    );
+    return { handled: true, action: "admin_reply_prompt" };
+  }
+
+  if (data.startsWith("admin_close:")) {
+    if (!(await isTelegramUserAdmin(tgUser.id))) {
+      await answerCallbackQuerySafe(cq.id, "⛔ Faqat adminlar uchun", true);
+      return { handled: true, action: "admin_close_forbidden" };
+    }
+    const threadId = Number(data.split(":")[1]);
+    const db = getDb();
+    const updated = await db
+      .update(supportThreads)
+      .set({ status: "closed", unreadAdminCount: 0, updatedAt: new Date() })
+      .where(eq(supportThreads.id, threadId))
+      .returning();
+
+    if (updated[0]?.telegramId) {
+      await sendTelegramMessage(
+        updated[0].telegramId,
+        "✅ Murojaatingiz operator tomonidan yakunlandi. Yangi savol bo'lsa /chat yuboring."
+      );
+    }
+    await answerCallbackQuerySafe(cq.id, "Suhbat yopildi");
+    await sendTelegramMessage(chatId, `✅ Suhbat #CHAT-${threadId} yopildi.`);
+    return { handled: true, action: "admin_close" };
+  }
+
+  return { handled: false };
+}
+
+export async function handleConversationalStateOrCommand(params: {
+  chatId: string | number;
+  message: any;
+  user: any;
+  tgUser: TgFromUser;
+  text: string;
+  publicOrigin: string | null;
+}): Promise<{ handled: boolean; action?: string }> {
+  const { chatId, message, user, tgUser, text, publicOrigin } = params;
+
+  // 1. Admin replying directly in Telegram via native swipe-reply to a relayed message
+  if (message.reply_to_message && (await isTelegramUserAdmin(tgUser.id))) {
+    const replyTarget = message.reply_to_message;
+    const replyBody = String(replyTarget.text || replyTarget.caption || "");
+    const idMatch = /#CHAT-(\d+)/.exec(replyBody);
+    let threadId = idMatch ? Number(idMatch[1]) : 0;
+
+    if (!threadId && replyTarget.message_id) {
+      const db = getDb();
+      const recentMsgs = await db
+        .select()
+        .from(supportMessages)
+        .where(eq(supportMessages.senderType, "customer"))
+        .orderBy(desc(supportMessages.createdAt))
+        .limit(40);
+      const found = recentMsgs.find(
+        (m) =>
+          Array.isArray(m.adminRelayMessageIdsJson) &&
+          m.adminRelayMessageIdsJson.some(
+            (r) => r.adminChatId === tgUser.id && Number(r.messageId) === Number(replyTarget.message_id)
+          )
+      );
+      if (found) threadId = found.threadId;
+    }
+
+    if (threadId > 0) {
+      let photoUrl: string | null = null;
+      let tgFileId: string | null = null;
+      if (Array.isArray(message.photo) && message.photo.length > 0) {
+        tgFileId = String(message.photo[message.photo.length - 1].file_id || "");
+        photoUrl = await downloadAndPersistTelegramPhoto(tgFileId);
+      }
+      const replyText = text || (typeof message.caption === "string" ? message.caption.trim() : "");
+      await deliverAdminChatReplyToCustomer({
+        threadId,
+        adminName: tgUser.firstName || "Operator",
+        text: replyText || null,
+        photoUrl,
+        telegramFileId: tgFileId,
+        publicOrigin,
+      });
+      await sendTelegramMessage(
+        chatId,
+        `✅ Javob mijozga (#CHAT-${threadId}) va Admin CRM ga yuborildi.`
+      );
+      return { handled: true, action: "admin_swipe_reply" };
+    }
+  }
+
+  // 2. Slash commands (always reset temporary non-chat states cleanly)
+  if (text.startsWith("/")) {
+    const cmd = text.split(/\s+/)[0].toLowerCase().split("@")[0];
+
+    if (cmd === "/menu") {
+      await clearBotState(tgUser.id);
+      await showCategoriesMenu({ chatId, publicOrigin });
+      return { handled: true, action: "cmd_menu" };
+    }
+    if (cmd === "/cart") {
+      await clearBotState(tgUser.id);
+      await showCartCard({ chatId, user, focusIdx: 0, publicOrigin });
+      return { handled: true, action: "cmd_cart" };
+    }
+    if (cmd === "/ai_tort") {
+      await clearBotState(tgUser.id);
+      await showAiCakeHub({ chatId, userId: user.id, publicOrigin });
+      return { handled: true, action: "cmd_ai_tort" };
+    }
+    if (cmd === "/orders") {
+      await clearBotState(tgUser.id);
+      await showOrdersCard({ chatId, userId: user.id, index: 0, publicOrigin });
+      return { handled: true, action: "cmd_orders" };
+    }
+    if (cmd === "/chat") {
+      await enterCustomerLiveChat(chatId, user, tgUser.id);
+      return { handled: true, action: "cmd_chat" };
+    }
+    if (cmd === "/partner") {
+      await clearBotState(tgUser.id);
+      await showPartnerCabinet({ chatId, tgId: tgUser.id, user, publicOrigin });
+      return { handled: true, action: "cmd_partner" };
+    }
+    if (cmd === "/narx") {
+      const parts = text.replace(/^\/narx(@\S+)?\s*/i, "").trim().split(/\s+/);
+      const cakeId = Number(parts[0]);
+      const priceRaw = Number((parts[1] || "").replace(/[^\d]/g, ""));
+      const prepTime = parts.slice(2).join(" ").trim().slice(0, 60) || "2–3 soat";
+      if (
+        !Number.isInteger(cakeId) ||
+        cakeId <= 0 ||
+        !Number.isFinite(priceRaw) ||
+        priceRaw < 50000 ||
+        priceRaw > 50000000
+      ) {
+        await sendTelegramMessage(
+          chatId,
+          "⚠️ Noto'g'ri format. Namuna:\n<code>/narx 12 320000 3 soat</code>"
+        );
+        return { handled: true, action: "narx_invalid" };
+      }
+      await applyQuoteAndNotify({
+        chatId,
+        tgUser,
+        cakeId,
+        quotedPrice: Math.round(priceRaw),
+        prepTime,
+        publicOrigin,
+      });
+      return { handled: true, action: "narx_quoted" };
+    }
+  }
+
+  // 3. Shared Telegram Location (during checkout)
+  const state = await getBotState(tgUser.id);
+
+  if (text === "⬅️ Bekor qilish") {
+    await clearBotState(tgUser.id);
+    await sendTelegramMessage(chatId, "Amal bekor qilindi.", {
+      reply_markup: { remove_keyboard: true },
+    });
+    await sendMainHub({ chatId, user, publicOrigin });
+    return { handled: true, action: "reply_cancel" };
+  }
+
+  if (message.location && state.mode === "checkout_address") {
+    const lat = Number(message.location.latitude).toFixed(5);
+    const lon = Number(message.location.longitude).toFixed(5);
+    const locAddr = `Telegram GPS (${lat}, ${lon})`;
+    const draft = { ...state.draftJson, address: locAddr };
+    await sendTelegramMessage(chatId, `📍 Lokatsiya qabul qilindi: ${locAddr}`, {
+      reply_markup: { remove_keyboard: true },
+    });
+    await showCheckoutSpeedStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_location" };
+  }
+
+  // 4. Active conversational modes
+  if (state.mode === "admin_reply_chat" && (await isTelegramUserAdmin(tgUser.id))) {
+    const threadId = Number(state.draftJson?.threadId || 0);
+    if (threadId > 0) {
+      let photoUrl: string | null = null;
+      let tgFileId: string | null = null;
+      if (Array.isArray(message.photo) && message.photo.length > 0) {
+        tgFileId = String(message.photo[message.photo.length - 1].file_id || "");
+        photoUrl = await downloadAndPersistTelegramPhoto(tgFileId);
+      }
+      const replyText = text || (typeof message.caption === "string" ? message.caption.trim() : "");
+      if (replyText || photoUrl) {
+        await deliverAdminChatReplyToCustomer({
+          threadId,
+          adminName: tgUser.firstName || "Operator",
+          text: replyText || null,
+          photoUrl,
+          telegramFileId: tgFileId,
+          publicOrigin,
+        });
+        await clearBotState(tgUser.id);
+        await sendTelegramMessage(
+          chatId,
+          `✅ Javob mijozga (#CHAT-${threadId}) va Admin CRM ga yuborildi.`
+        );
+        return { handled: true, action: "admin_mode_reply" };
+      }
+    }
+  }
+
+  if (state.mode === "partner_custom_quote") {
+    const cakeId = Number(state.draftJson?.cakeId || 0);
+    const tokens = text.trim().split(/\s+/);
+    const priceRaw = Number((tokens[0] || "").replace(/[^\d]/g, ""));
+    const prepTime = tokens.slice(1).join(" ").trim().slice(0, 60) || "2–3 soat";
+    if (cakeId > 0 && Number.isFinite(priceRaw) && priceRaw >= 50000 && priceRaw <= 50000000) {
+      await clearBotState(tgUser.id);
+      await applyQuoteAndNotify({
+        chatId,
+        tgUser,
+        cakeId,
+        quotedPrice: Math.round(priceRaw),
+        prepTime,
+        publicOrigin,
+      });
+      return { handled: true, action: "partner_custom_quote" };
+    }
+    await sendTelegramMessage(
+      chatId,
+      "⚠️ Narx kamida 50,000 so'm bo'lishi kerak. Namuna: <code>320000 3 soat</code>"
+    );
+    return { handled: true, action: "partner_custom_quote_retry" };
+  }
+
+  if (state.mode === "checkout_phone" && text) {
+    const cleanPhone = text.trim().slice(0, 32);
+    if (cleanPhone.replace(/[^\d]/g, "").length >= 7) {
+      const db = getDb();
+      await db
+        .update(users)
+        .set({ phone: cleanPhone, updatedAt: new Date() })
+        .where(eq(users.id, user.id));
+      user.phone = cleanPhone;
+      await sendTelegramMessage(chatId, `✅ Telefon saqlandi: <b>${escapeTelegramHtml(cleanPhone)}</b>`, {
+        reply_markup: { remove_keyboard: true },
+      });
+      await showCheckoutAddressStep(chatId, user, tgUser.id);
+      return { handled: true, action: "co_phone_text" };
+    }
+    await sendTelegramMessage(chatId, "Iltimos, to'g'ri telefon raqam kiriting (masalan: +998901234567).");
+    return { handled: true, action: "co_phone_invalid" };
+  }
+
+  if (state.mode === "checkout_address" && text) {
+    const addr = text.trim().slice(0, 200);
+    const draft = { ...state.draftJson, address: addr };
+    await sendTelegramMessage(chatId, `📍 Manzil saqlandi: <i>${escapeTelegramHtml(addr)}</i>`, {
+      reply_markup: { remove_keyboard: true },
+    });
+    await showCheckoutSpeedStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_address_text" };
+  }
+
+  if (state.mode === "checkout_promo" && text) {
+    const db = getDb();
+    const cartRows = await db.select().from(cartItems).where(eq(cartItems.userId, user.id));
+    const subtotal = cartRows.reduce((s, r) => s + Number(r.unitPrice) * Number(r.quantity), 0);
+    const check = await validatePromoPreview({
+      code: text,
+      userId: user.id,
+      subtotalAmount: subtotal,
+    });
+    if (!check.valid) {
+      await sendTelegramMessage(chatId, `⚠️ ${escapeTelegramHtml(check.error)}`, {
+        reply_markup: {
+          inline_keyboard: [[{ text: "➡️ Promokodsiz davom etish", callback_data: "co:payment" }]],
+        },
+      });
+      return { handled: true, action: "co_promo_invalid" };
+    }
+    const draft = { ...state.draftJson, promoCode: check.promo.code };
+    await sendTelegramMessage(
+      chatId,
+      `✅ Promokod <b>${escapeTelegramHtml(check.promo.code)}</b> qo'llandi (-${check.discount.toLocaleString()} so'm)!`
+    );
+    await showCheckoutPerksStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_promo_applied" };
+  }
+
+  if (state.mode === "ai_cake_prompt" && text) {
+    const draft = { ...state.draftJson, customPrompt: text.slice(0, 280) };
+    await generateBotAiCake({ chatId, tgId: tgUser.id, user, draft, publicOrigin });
+    return { handled: true, action: "ai_prompt_generated" };
+  }
+
+  if (state.mode === "live_chat") {
+    await handleCustomerLiveChatMessage({ chatId, message, user, tgUser, text });
+    return { handled: true, action: "live_chat_msg" };
+  }
+
+  return { handled: false };
+}
