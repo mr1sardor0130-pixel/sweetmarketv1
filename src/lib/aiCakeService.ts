@@ -55,8 +55,14 @@ export interface GenerateAiCakeParams {
   topping: string;
   occasion: string;
   cakeCategory?: string;
+  heightCm?: number | null;
+  widthCm?: number | null;
+  cakeShape?: string | null;
+  filling?: string | null;
+  sweetnessLevel?: string | null;
   customPrompt?: string;
   inscriptionText?: string;
+  inscriptionColor?: string | null;
   birthdayExtras?: string[];
   model?: string;
   userId?: number | null;
@@ -66,18 +72,34 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
   const flavor = String(params.flavor || "Shokoladli").trim().slice(0, 80) || "Shokoladli";
   const topping = String(params.topping || "Mevali va Oltin").trim().slice(0, 120) || "Mevali va Oltin";
   const occasion = String(params.occasion || "Bayramona tantana").trim().slice(0, 100) || "Bayramona tantana";
+  const filling =
+    typeof params.filling === "string" && params.filling.trim()
+      ? params.filling.trim().slice(0, 80)
+      : null;
+  const sweetnessLevel =
+    typeof params.sweetnessLevel === "string" && params.sweetnessLevel.trim()
+      ? params.sweetnessLevel.trim().slice(0, 40)
+      : null;
+  const inscriptionColor =
+    typeof params.inscriptionColor === "string" && params.inscriptionColor.trim()
+      ? params.inscriptionColor.trim().slice(0, 40)
+      : "Oq krem";
 
   const validation = validateConfectioneryPrompt({
     category: params.cakeCategory,
     size: params.size,
     customPrompt: params.customPrompt,
     inscriptionText: params.inscriptionText,
+    heightCm: params.heightCm,
+    widthCm: params.widthCm,
+    cakeShape: params.cakeShape,
   });
   if (!validation.ok) {
     throw new InvalidCakePromptError(validation.error);
   }
 
-  const { cleanCategory, cleanSize, cleanPrompt, cleanInscription } = validation;
+  const { cleanCategory, cleanSize, cleanPrompt, cleanInscription, heightCm, widthCm, cakeShape } =
+    validation;
   const cleanExtras = sanitizeBirthdayExtraIds(params.birthdayExtras);
 
   const allowedModels = [
@@ -98,27 +120,50 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     throw new ImageProviderMissingError();
   }
 
+  const shapeEn =
+    cakeShape === "To'rtburchak"
+      ? "rectangular slab"
+      : cakeShape === "Yurakcha"
+      ? "heart-shaped"
+      : "round";
+
+  const isVeryWide = Boolean(heightCm && widthCm && widthCm / heightCm >= 3.0);
+  const dimensionEn =
+    heightCm && widthCm
+      ? isVeryWide
+        ? `extra-wide low-profile flat ${shapeEn} cake (${widthCm} cm wide, shallow ${heightCm} cm height, wide broad horizontal flat top, low single-story cake sitting directly on a wide flat plate)`
+        : `single-story flat-top ${shapeEn} cake (${widthCm} cm wide, ${heightCm} cm tall, uniform one-story cylinder sitting directly on a flat plate)`
+      : `single-story flat-top ${shapeEn} cake (${cleanSize}, one horizontal cake body on a flat plate)`;
+
   const subjectLine =
     cleanCategory === "Savat shirinliklari"
       ? "Luxury commercial patisserie food photography of a beautifully arranged gourmet sweet gift basket filled ONLY with artisan chocolates, macarons, pralines, pastries, and confectionery sweets."
       : cleanCategory === "Shirinliklar"
       ? "Luxury commercial patisserie food photography of an elegant bakery assortment box of artisan pastries, macarons, eclairs, tartlets, and fine confectionery sweets."
-      : "Luxury commercial patisserie food photography of a bespoke custom celebration cake — STRICTLY SINGLE-TIER (one layer height only, flat top, NEVER two-tier, NEVER multi-tiered, NEVER stacked layers).";
+      : `Luxury commercial patisserie food photography, high-angle 45-degree view of ONE ${dimensionEn}.`;
+
+  const colorEn =
+    inscriptionColor === "Shokolad"
+      ? "dark chocolate"
+      : inscriptionColor === "Oltin"
+      ? "metallic gold"
+      : inscriptionColor === "Pushti"
+      ? "rose pink"
+      : "crisp white";
 
   const inscriptionPromptLine = cleanInscription
-    ? `Neatly piped buttercream or chocolate celebration greeting inscription reading "${cleanInscription}" on top of the frosting.`
-    : "No text, no letters, and no watermarks.";
+    ? `Prominently piped ${colorEn} buttercream celebration greeting inscription clearly readable on the smooth flat top frosting reading "${cleanInscription}".`
+    : "Clean smooth decorated frosting top with zero text or letters.";
 
   const promptText = [
     subjectLine,
-    `Category strictly limited to confectionery / patisserie / sweets (${cleanCategory}).`,
-    `Flavor profile: ${flavor}.`,
-    `Portion / size: ${cleanSize} (single-tier confectionery presentation only).`,
+    `Confectionery patisserie photography (${cleanCategory}).`,
+    `Flavor profile: ${flavor}${filling ? `, inner filling ${filling}` : ""}.`,
     `Decoration & topping style: ${topping}.`,
     `Occasion theme: ${occasion}.`,
     cleanPrompt ? `Edible pastry design details: ${cleanPrompt}.` : "",
     inscriptionPromptLine,
-    `Served on a refined ceramic stand or luxury bakery presentation over warm walnut or cream marble surface, soft studio lighting, sharp edible textures, photorealistic, ultra detailed, no watermarks or logos.`,
+    `Presented on a clean ceramic platter over a warm walnut or cream marble table, soft bakery studio lighting, sharp edible frosting texture, photorealistic, ultra detailed.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -249,7 +294,18 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     : [];
 
   const advisory = await estimateAdvisoryCakePriceAndMatchRestaurant(
-    { flavor, size: cleanSize, topping, occasion, customPrompt: cleanPrompt },
+    {
+      flavor,
+      size: cleanSize,
+      topping,
+      occasion,
+      customPrompt: cleanPrompt,
+      heightCm,
+      widthCm,
+      cakeShape,
+      filling,
+      sweetnessLevel,
+    },
     allRestaurants
   );
   const matchedRestaurant =
@@ -260,11 +316,17 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
   let savedCake: any = {
     flavor,
     size: cleanSize,
+    heightCm,
+    widthCm,
+    cakeShape,
+    filling,
+    sweetnessLevel,
     topping,
     cakeCategory: cleanCategory,
     prompt: cleanPrompt || promptText,
     occasion,
     inscriptionText: cleanInscription || null,
+    inscriptionColor: cleanInscription ? inscriptionColor : null,
     birthdayExtras: cleanExtras,
     birthdayExtrasJson: cleanExtras,
     aiModel: modelUsed,
@@ -302,11 +364,17 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
         userId: cleanUserId,
         flavor,
         size: cleanSize,
+        heightCm: heightCm ?? 10,
+        widthCm: widthCm ?? 28,
+        cakeShape,
+        filling,
+        sweetnessLevel,
         topping,
         cakeCategory: cleanCategory,
         prompt: cleanPrompt || null,
         occasion,
         inscriptionText: cleanInscription || null,
+        inscriptionColor: cleanInscription ? inscriptionColor : null,
         birthdayExtrasJson: cleanExtras,
         aiModel: modelUsed,
         aiDescription: aiTextNote,
@@ -437,11 +505,16 @@ export async function submitAiCakeQuoteApplication(params: {
       `📩 <b>YANGI AI ${escapeTelegramHtml((cake.cakeCategory || "TORT").toUpperCase())} ARIZASI (#${cake.id})</b>`,
       chosenRest ? `🏪 <b>Restoran:</b> ${escapeTelegramHtml(chosenRest.name)}` : "",
       `👤 <b>Mijoz:</b> ${escapeTelegramHtml(customer?.firstName || "Mijoz")} ${customer?.phone ? "(" + escapeTelegramHtml(customer.phone) + ")" : ""}`,
-      `🎂 <b>Ta'm &amp; Vazn:</b> ${escapeTelegramHtml(cake.flavor)} · ${escapeTelegramHtml(cake.size)} (1 qatli)`,
+      `🎂 <b>Ta'm &amp; O'lcham:</b> ${escapeTelegramHtml(cake.flavor)} · ${escapeTelegramHtml(cake.size)} (1 qatli)`,
+      cake.heightCm && cake.widthCm
+        ? `📐 <b>Aniq o'lcham:</b> Balandligi ${cake.heightCm} sm × Kengligi ${cake.widthCm} sm (${escapeTelegramHtml(cake.cakeShape || "Dumaloq")})`
+        : "",
+      cake.filling ? `🍓 <b>Nachinka:</b> ${escapeTelegramHtml(cake.filling)}` : "",
+      cake.sweetnessLevel ? `🍯 <b>Shirinlik:</b> ${escapeTelegramHtml(cake.sweetnessLevel)}` : "",
       `✨ <b>Bezak:</b> ${escapeTelegramHtml(cake.topping)}`,
       cake.occasion ? `🎉 <b>Tadbir:</b> ${escapeTelegramHtml(cake.occasion)}` : "",
       cake.inscriptionText
-        ? `✍️ <b>Tortga yozuv:</b> "${escapeTelegramHtml(cake.inscriptionText)}"`
+        ? `✍️ <b>Tortga yozuv (${escapeTelegramHtml(cake.inscriptionColor || "Oq krem")}):</b> "${escapeTelegramHtml(cake.inscriptionText)}"`
         : "",
       extrasSummary.labels.length > 0
         ? `🕯 <b>Qo'shimchalar:</b> ${escapeTelegramHtml(extrasSummary.labels.join(", "))}`

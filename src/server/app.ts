@@ -1316,9 +1316,16 @@ export function createApiApp() {
         topping: String(req.body?.topping || "Mevali va Oltin"),
         occasion: String(req.body?.occasion || "Bayramona tantana"),
         cakeCategory: typeof req.body?.cakeCategory === "string" ? req.body.cakeCategory : "Tortlar",
+        heightCm: req.body?.heightCm ? Number(req.body.heightCm) : null,
+        widthCm: req.body?.widthCm ? Number(req.body.widthCm) : null,
+        cakeShape: typeof req.body?.cakeShape === "string" ? req.body.cakeShape : null,
+        filling: typeof req.body?.filling === "string" ? req.body.filling : null,
+        sweetnessLevel: typeof req.body?.sweetnessLevel === "string" ? req.body.sweetnessLevel : null,
         customPrompt: String(req.body?.prompt || ""),
         inscriptionText:
           typeof req.body?.inscriptionText === "string" ? req.body.inscriptionText : "",
+        inscriptionColor:
+          typeof req.body?.inscriptionColor === "string" ? req.body.inscriptionColor : null,
         birthdayExtras: Array.isArray(req.body?.birthdayExtras) ? req.body.birthdayExtras : [],
         model: typeof req.body?.model === "string" ? req.body.model : undefined,
         userId: req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null,
@@ -1533,6 +1540,9 @@ export function createApiApp() {
         size: String(req.body?.size || "1.5 kg"),
         customPrompt: typeof req.body?.prompt === "string" ? req.body.prompt : "",
         inscriptionText: typeof req.body?.inscriptionText === "string" ? req.body.inscriptionText : "",
+        heightCm: req.body?.heightCm ? Number(req.body.heightCm) : null,
+        widthCm: req.body?.widthCm ? Number(req.body.widthCm) : null,
+        cakeShape: typeof req.body?.cakeShape === "string" ? req.body.cakeShape : null,
       });
       if (!validation.ok) {
         return res.status(400).json({ error: validation.error });
@@ -1554,7 +1564,15 @@ export function createApiApp() {
       const db = getDb();
       const activeRestaurants = await db.select().from(restaurants).where(eq(restaurants.isActive, true));
       const advisory = await estimateAdvisoryCakePriceAndMatchRestaurant(
-        { flavor, size, topping, occasion: "Tantana" },
+        {
+          flavor,
+          size,
+          topping,
+          occasion: "Tantana",
+          heightCm: validation.heightCm,
+          widthCm: validation.widthCm,
+          cakeShape: validation.cakeShape,
+        },
         activeRestaurants
       );
 
@@ -1564,7 +1582,11 @@ export function createApiApp() {
           userId: req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null,
           flavor,
           size,
+          heightCm: validation.heightCm ?? 10,
+          widthCm: validation.widthCm ?? 28,
+          cakeShape: validation.cakeShape,
           topping,
+          inscriptionText: validation.cleanInscription || null,
           imageUrl,
           price: 0,
           estimatedMinPrice: advisory.estimatedMinPrice,

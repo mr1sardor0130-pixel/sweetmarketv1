@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
+import { computeCakeVolumeAndWeight } from "./cakeRules.ts";
 
 export interface PartnerRestaurantCandidate {
   id: number;
@@ -19,6 +20,11 @@ export interface CakeEstimationInput {
   topping: string;
   occasion: string;
   customPrompt?: string;
+  heightCm?: number | null;
+  widthCm?: number | null;
+  cakeShape?: string | null;
+  filling?: string | null;
+  sweetnessLevel?: string | null;
 }
 
 export interface CakeEstimationResult {
@@ -43,8 +49,17 @@ function deterministicFallbackEstimate(
   input: CakeEstimationInput,
   restaurants: PartnerRestaurantCandidate[]
 ): CakeEstimationResult {
-  const [baseMin, baseMax] = BASE_ESTIMATE_BY_SIZE[input.size] || [200000, 280000];
-  const combinedText = `${input.flavor} ${input.size} ${input.topping} ${input.occasion} ${input.customPrompt || ""}`.toLowerCase();
+  let [baseMin, baseMax] = BASE_ESTIMATE_BY_SIZE[input.size] || [200000, 280000];
+  if (input.heightCm && input.widthCm) {
+    const calc = computeCakeVolumeAndWeight({
+      shape: input.cakeShape || "Dumaloq",
+      heightCm: input.heightCm,
+      widthCm: input.widthCm,
+    });
+    baseMin = roundToFiveThousand(calc.estimatedKg * 135000);
+    baseMax = Math.max(baseMin + 55000, roundToFiveThousand(calc.estimatedKg * 175000));
+  }
+  const combinedText = `${input.flavor} ${input.size} ${input.topping} ${input.occasion} ${input.filling || ""} ${input.cakeShape || ""} ${input.customPrompt || ""}`.toLowerCase();
 
   let extraFactor = 1.0;
   if (/oltin|gold|premium|vip|eksklyuziv|belgiya|pista|pistali/i.test(combinedText)) {
@@ -135,15 +150,22 @@ export async function estimateAdvisoryCakePriceAndMatchRestaurant(
     const prompt = [
       `Siz O'zbekistondagi premium qandolatchilik platformasi uchun aqlli narx baholovchi va restoran tanlovchi yordamchisiz.`,
       `MUHIM: Siz yakuniy narx qo'ymaysiz! Faqat bozor narxidan kelib chiqib EHTIYOTKOR taxminiy narx oralig'ini (UZS so'mda) hisoblaysiz, toki do'kon zarar ko'rmasin. Yakuniy narxni restoran egasi tasdiqlaydi.`,
-      `Tort parametrlari:`,
+      `Tort parametrlari (1 qatli):`,
       `- Ta'm: ${input.flavor}`,
       `- Vazn/O'lcham: ${input.size}`,
+      input.heightCm && input.widthCm
+        ? `- Aniq o'lcham: Balandligi ${input.heightCm} sm, Kengligi ${input.widthCm} sm (${input.cakeShape || "Dumaloq"})`
+        : "",
+      input.filling ? `- Ichki nachinka: ${input.filling}` : "",
+      input.sweetnessLevel ? `- Shirinlik darajasi: ${input.sweetnessLevel}` : "",
       `- Bezak: ${input.topping}`,
       `- Tadbir: ${input.occasion}`,
       `- Qo'shimcha izoh: ${input.customPrompt || "Yo'q"}`,
       `Faol hamkor restoranlar ro'yxati: ${JSON.stringify(restContext)}`,
       `Vazifa: Eng mos restoran ID sini tanlang, nima uchun mos ekanini o'zbek tilida (1-2 qisqa jumla) yozing va xavfsiz taxminiy min/max narx (UZS) qaytaring.`,
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     const response = await ai.models.generateContent({
       model: "gemini-2.5-flash",

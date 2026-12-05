@@ -83,11 +83,17 @@ export interface AiCakeRecord {
   id?: number;
   flavor: string;
   size: string;
+  heightCm?: number | null;
+  widthCm?: number | null;
+  cakeShape?: string | null;
+  filling?: string | null;
+  sweetnessLevel?: string | null;
   topping: string;
   cakeCategory?: string;
   occasion?: string;
   prompt?: string | null;
   inscriptionText?: string | null;
+  inscriptionColor?: string | null;
   birthdayExtras?: string[];
   aiModel?: string;
   aiDescription?: string;

@@ -52,6 +52,7 @@ import {
   BadgeCheck,
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
+import CakeDesignerPreview from "./components/CakeDesignerPreview";
 import DesktopStorefront from "./components/DesktopStorefront";
 import PartnerPortal from "./components/PartnerPortal";
 import {
@@ -59,7 +60,14 @@ import {
   AI_CAKE_SIZES,
   ALLOWED_ONLINE_PAYMENTS,
   BIRTHDAY_EXTRAS,
+  BIRTHDAY_INSCRIPTION_PRESETS,
+  CAKE_FILLINGS,
+  CAKE_SHAPES,
+  CAKE_SWEETNESS_LEVELS,
   computeBirthdayExtrasSummary,
+  computeCakeVolumeAndWeight,
+  DIMENSION_PRESETS,
+  INSCRIPTION_COLORS,
   normalizeOnlinePaymentMethod,
   validateConfectioneryPrompt,
 } from "./lib/cakeRules";
@@ -287,6 +295,13 @@ export default function App() {
   const [cakeCategory, setCakeCategory] = useState<string>("Tortlar");
   const [cakeFlavor, setCakeFlavor] = useState<string>("Shokoladli");
   const [cakeSize, setCakeSize] = useState<string>("1.5 kg");
+  const [cakeSizeMode, setCakeSizeMode] = useState<"preset" | "custom">("custom");
+  const [cakeHeightCm, setCakeHeightCm] = useState<number>(10);
+  const [cakeWidthCm, setCakeWidthCm] = useState<number>(30);
+  const [cakeShape, setCakeShape] = useState<string>("Dumaloq");
+  const [cakeFilling, setCakeFilling] = useState<string>("Klassik biskvit va qaymoq");
+  const [cakeSweetness, setCakeSweetness] = useState<string>("Me'yoriy");
+  const [inscriptionColor, setInscriptionColor] = useState<string>("Oq krem");
   const [cakeTopping, setCakeTopping] = useState<string>("Mevali va Oltin");
   const [cakeOccasion, setCakeOccasion] = useState<string>("Tug'ilgan kun");
   const [customCakePrompt, setCustomCakePrompt] = useState<string>("");
@@ -303,6 +318,15 @@ export default function App() {
   const [selectedQuoteRestaurantId, setSelectedQuoteRestaurantId] = useState<number | null>(null);
   const [quoteRequestNote, setQuoteRequestNote] = useState<string>("");
   const [isSubmittingQuoteId, setIsSubmittingQuoteId] = useState<number | null>(null);
+
+  // Guides, Mobile Quick Product Customizer & Gemini AI Confectionery Advisor
+  const [showHomeGuide, setShowHomeGuide] = useState<boolean>(false);
+  const [showStudioGuide, setShowStudioGuide] = useState<boolean>(false);
+  const [showCartGuide, setShowCartGuide] = useState<boolean>(false);
+  const [selectedMobileProduct, setSelectedMobileProduct] = useState<Product | null>(null);
+  const [geminiAdvisorPrompt, setGeminiAdvisorPrompt] = useState<string>("");
+  const [geminiAdvisorReply, setGeminiAdvisorReply] = useState<string>("");
+  const [isAskingGemini, setIsAskingGemini] = useState<boolean>(false);
 
   // Partner Restaurant Quotes Portal Modal
   const [showPartnerPortalModal, setShowPartnerPortalModal] = useState<boolean>(false);
@@ -1099,12 +1123,46 @@ export default function App() {
     }
   };
 
+  const handleAskGeminiAdvisor = async () => {
+    const q = geminiAdvisorPrompt.trim();
+    if (!q) {
+      showToastMsg("Savolingizni yozing (masalan: 25 kishilik tug'ilgan kun torti)");
+      return;
+    }
+    setIsAskingGemini(true);
+    try {
+      const token = await ensureSessionToken();
+      const res = await fetch("/api/gemini/recommend", {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify({
+          prompt: `${q} (${cakeShape}, ${cakeHeightCm}×${cakeWidthCm} sm, ${cakeFilling})`,
+          occasion: cakeOccasion,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Maslahatchidan javob olib bo'lmadi");
+        return;
+      }
+      setGeminiAdvisorReply(String(data.recommendation || "").trim());
+    } catch {
+      showToastMsg("Maslahatchi bilan bog'lanishda xatolik");
+    } finally {
+      setIsAskingGemini(false);
+    }
+  };
+
   const handleGenerateAiCake = async () => {
     const check = validateConfectioneryPrompt({
       category: cakeCategory,
       size: cakeSize,
       customPrompt: customCakePrompt,
       inscriptionText: cakeInscription,
+      heightCm: cakeSizeMode === "custom" ? cakeHeightCm : null,
+      widthCm: cakeSizeMode === "custom" ? cakeWidthCm : null,
+      cakeShape,
     });
     if (!check.ok) {
       setAiCakeError(check.error);
@@ -1121,7 +1179,13 @@ export default function App() {
         credentials: "include",
         body: JSON.stringify({
           flavor: cakeFlavor,
-          size: cakeSize,
+          size: check.cleanSize,
+          heightCm: cakeSizeMode === "custom" ? cakeHeightCm : null,
+          widthCm: cakeSizeMode === "custom" ? cakeWidthCm : null,
+          cakeShape,
+          filling: cakeFilling,
+          sweetnessLevel: cakeSweetness,
+          inscriptionColor,
           topping: cakeTopping,
           occasion: cakeOccasion,
           cakeCategory,
@@ -1143,7 +1207,13 @@ export default function App() {
       const createdRecord: AiCakeRecord = {
         id: data.cake?.id,
         flavor: data.cake?.flavor || cakeFlavor,
-        size: data.cake?.size || cakeSize,
+        size: data.cake?.size || check.cleanSize,
+        heightCm: data.cake?.heightCm ?? (cakeSizeMode === "custom" ? cakeHeightCm : null),
+        widthCm: data.cake?.widthCm ?? (cakeSizeMode === "custom" ? cakeWidthCm : null),
+        cakeShape: data.cake?.cakeShape || cakeShape,
+        filling: data.cake?.filling || cakeFilling,
+        sweetnessLevel: data.cake?.sweetnessLevel || cakeSweetness,
+        inscriptionColor: data.cake?.inscriptionColor || inscriptionColor,
         topping: data.cake?.topping || cakeTopping,
         cakeCategory: data.cake?.cakeCategory || cakeCategory,
         occasion: data.cake?.occasion || cakeOccasion,
@@ -1173,7 +1243,7 @@ export default function App() {
       setQuoteRequestNote("");
       setCustomCakeImageUrl(data.imageUrl);
       setAiCakesList((prev) => [createdRecord, ...prev]);
-      showToastMsg("AI dizayn yaratildi va mos restoran aniqlandi!");
+      showToastMsg("1 qatli AI dizayn yaratildi va mos restoran aniqlandi!");
     } catch {
       setAiCakeError("Server bilan bog'lanishda xatolik yuz berdi.");
     } finally {
@@ -1893,6 +1963,156 @@ export default function App() {
         </div>
       )}
 
+      {/* Mobile Product Quick Customizer Modal (Ready Cake Inscription + Birthday Extras) */}
+      {selectedMobileProduct && (
+        <div
+          onClick={() => setSelectedMobileProduct(null)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-t-[28px] sm:rounded-[28px] shadow-2xl border border-[#EADBC9] max-h-[88vh] overflow-y-auto no-scrollbar animate-slideUp"
+          >
+            <div className="relative h-48 bg-[#FAF6F0]">
+              <img
+                src={selectedMobileProduct.image}
+                alt={selectedMobileProduct.name}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+              <button
+                type="button"
+                onClick={() => setSelectedMobileProduct(null)}
+                aria-label="Yopish"
+                className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/90 text-[#3B1B0B] flex items-center justify-center shadow-sm cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] flex items-center gap-1">
+                  <span>{selectedMobileProduct.category} · {selectedMobileProduct.seller}</span>
+                  {selectedMobileProduct.sellerVerified && (
+                    <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  )}
+                </p>
+                <h3 className="text-lg font-black text-gray-900 mt-1">{selectedMobileProduct.name}</h3>
+                <p className="text-xs text-gray-600 mt-1 tabular-nums">
+                  {selectedMobileProduct.rating} ★ · {selectedMobileProduct.weight || "1.0 kg"} ·{" "}
+                  {selectedMobileProduct.prepTime || `${storeSettings.readyCakeMinMinutes ?? 45} daqiqa`}
+                </p>
+                {selectedMobileProduct.description && (
+                  <p className="text-xs text-gray-600 leading-relaxed mt-2">
+                    {selectedMobileProduct.description}
+                  </p>
+                )}
+              </div>
+
+              <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-extrabold text-[#5B2E10]">
+                    Tort ustiga ism / tabrik yozuvi (ixtiyoriy)
+                  </label>
+                  <span className="text-[10px] text-gray-500 tabular-nums">
+                    {cakeInscription.length}/40
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={cakeInscription}
+                  onChange={(e) => setCakeInscription(e.target.value)}
+                  placeholder="Masalan: Aziza 25 yosh! yoki Tug'ilgan kuning bilan!"
+                  className="w-full bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-medium"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {BIRTHDAY_INSCRIPTION_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setCakeInscription(preset)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-semibold border transition cursor-pointer ${
+                        cakeInscription === preset
+                          ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                          : "bg-white text-[#5B2E10] border-[#E7D5C3] hover:bg-amber-50"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="pt-1 border-t border-[#EADBC9]">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[10.5px] font-bold text-gray-700">
+                      Bayram qo&apos;shimchalari (sham, otkritka...)
+                    </span>
+                    {birthdayExtrasSummary.totalAmount > 0 && (
+                      <span className="text-[10.5px] font-extrabold text-[#6F3A17] tabular-nums">
+                        +{birthdayExtrasSummary.totalAmount.toLocaleString()} so&apos;m
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {BIRTHDAY_EXTRAS.map((extra) => {
+                      const selected = birthdayExtras.includes(extra.id);
+                      return (
+                        <button
+                          key={extra.id}
+                          type="button"
+                          onClick={() => toggleBirthdayExtra(extra.id)}
+                          className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition cursor-pointer tabular-nums ${
+                            selected
+                              ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                              : "bg-white text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
+                          }`}
+                        >
+                          {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-gray-100 gap-3">
+                <div>
+                  <span className="block text-[10px] font-bold uppercase text-gray-400">Narxi</span>
+                  <span className="text-base font-black text-[#5B2E10] tabular-nums">
+                    {(
+                      selectedMobileProduct.price +
+                      (birthdayExtrasSummary.totalAmount > 0 ? birthdayExtrasSummary.totalAmount : 0)
+                    ).toLocaleString()}{" "}
+                    so&apos;m
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (cakeInscription.trim() || birthdayExtras.length > 0) {
+                      setShowCartBirthdayExtras(true);
+                    }
+                    await addToCart(
+                      selectedMobileProduct.name,
+                      selectedMobileProduct.price,
+                      selectedMobileProduct.image,
+                      selectedMobileProduct.id
+                    );
+                    setSelectedMobileProduct(null);
+                  }}
+                  className="flex-1 py-3 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-xs font-extrabold rounded-2xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <ShoppingBag className="w-4 h-4" />
+                  <span>Savatga qo&apos;shish</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+
       {isDesktop ? (
         <DesktopStorefront
           activeTab={activeTab}
@@ -1967,6 +2187,20 @@ export default function App() {
           setCakeFlavor={setCakeFlavor}
           cakeSize={cakeSize}
           setCakeSize={setCakeSize}
+          cakeSizeMode={cakeSizeMode}
+          setCakeSizeMode={setCakeSizeMode}
+          cakeHeightCm={cakeHeightCm}
+          setCakeHeightCm={setCakeHeightCm}
+          cakeWidthCm={cakeWidthCm}
+          setCakeWidthCm={setCakeWidthCm}
+          cakeShape={cakeShape}
+          setCakeShape={setCakeShape}
+          cakeFilling={cakeFilling}
+          setCakeFilling={setCakeFilling}
+          cakeSweetness={cakeSweetness}
+          setCakeSweetness={setCakeSweetness}
+          inscriptionColor={inscriptionColor}
+          setInscriptionColor={setInscriptionColor}
           cakeTopping={cakeTopping}
           setCakeTopping={setCakeTopping}
           cakeOccasion={cakeOccasion}
@@ -1990,6 +2224,11 @@ export default function App() {
           handleGenerateAiCake={handleGenerateAiCake}
           handleSubmitAiCakeQuote={handleSubmitAiCakeQuote}
           onUploadCakeRefImage={(file) => handleBlobFileUpload(file, "custom_cake")}
+          geminiAdvisorPrompt={geminiAdvisorPrompt}
+          setGeminiAdvisorPrompt={setGeminiAdvisorPrompt}
+          geminiAdvisorReply={geminiAdvisorReply}
+          isAskingGemini={isAskingGemini}
+          handleAskGeminiAdvisor={handleAskGeminiAdvisor}
           isTelegramVerified={isTelegramVerified}
           canAccessAdmin={canAccessAdmin}
           isMasterAdmin={isMasterAdmin}
@@ -2233,6 +2472,40 @@ export default function App() {
                 )}
               </section>
 
+              {/* Concise Collapsible Customer Guide (Ko'rsatma) */}
+              <section className="bg-white rounded-2xl border border-[#EADBC9] px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => setShowHomeGuide((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                >
+                  <span className="text-xs font-extrabold text-[#5B2E10]">
+                    Qanday buyurtma beriladi? (Qisqa ko&apos;rsatma)
+                  </span>
+                  <span className="text-[11px] font-bold text-[#6F3A17]">
+                    {showHomeGuide ? "Yopish" : "O'qish"}
+                  </span>
+                </button>
+                {showHomeGuide && (
+                  <div className="mt-3 pt-3 border-t border-[#F2E8DC] space-y-2 text-[11px] text-gray-700 leading-relaxed">
+                    <p>
+                      <strong className="text-[#5B2E10]">1. Tayyor tortlar ({storeSettings.readyCakeMinMinutes ?? 45}+ daq):</strong>{" "}
+                      Katalogdagi tort ustiga bosing — tort ustiga ism yozdiring va shamlar qo&apos;shing.
+                    </p>
+                    <p>
+                      <strong className="text-[#5B2E10]">2. 1 qatli AI tort (sm o&apos;lcham):</strong>{" "}
+                      Balandlik va kenglikni (masalan, 10 × 45 sm) tanlang — ustalar aniq narx tasdiqlaydi.
+                    </p>
+                    <p>
+                      <strong className="text-[#5B2E10]">3. Yetkazish yoki olib ketish:</strong>{" "}
+                      O&apos;zimiz 3 soatdan 10 kungacha yetkazamiz; o&apos;zingiz olib ketsangiz{" "}
+                      <strong className="tabular-nums">+{(storeSettings.pickupBonusAmount ?? 3400).toLocaleString()} so&apos;m</strong>{" "}
+                      sovg&apos;a olasiz.
+                    </p>
+                  </div>
+                )}
+              </section>
+
               {/* Categories Section - Live from Neon Categories */}
               <section>
                 <div className="flex justify-between items-center mb-3 px-0.5">
@@ -2306,6 +2579,7 @@ export default function App() {
                     {filteredProducts.map((p, idx) => (
                       <article
                         key={p.id}
+                        onClick={() => setSelectedMobileProduct(p)}
                         style={{ animationDelay: `${idx * 420}ms` }}
                         className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[195px] relative overflow-hidden shadow-[0_12px_24px_-6px_rgba(77,36,9,0.4)] border-2 border-amber-200/50 ring-1 ring-white/25 flex flex-col justify-between group cursor-pointer"
                       >
@@ -2352,7 +2626,10 @@ export default function App() {
                           <div className="flex items-center justify-between mt-2">
                             <span className="font-black text-amber-200 text-[13px] tabular-nums drop-shadow-xs">{p.price.toLocaleString()} so'm</span>
                             <button
-                              onClick={() => addToCart(p.name, p.price, p.image, p.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addToCart(p.name, p.price, p.image, p.id);
+                              }}
                               aria-label="Savatga qo'shish"
                               className="w-7 h-7 rounded-full bg-white text-[#5B2E10] flex items-center justify-center hover:bg-amber-50 active:scale-85 transition cursor-pointer shadow-sm"
                             >
@@ -2440,8 +2717,9 @@ export default function App() {
                   {filteredProducts.map((p, idx) => (
                     <div
                       key={p.id}
+                      onClick={() => setSelectedMobileProduct(p)}
                       style={{ animationDelay: `${idx * 380}ms` }}
-                      className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[180px] relative overflow-hidden border-2 border-amber-200/50 shadow-[0_10px_22px_-6px_rgba(77,36,9,0.38)] flex flex-col justify-between group"
+                      className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[180px] relative overflow-hidden border-2 border-amber-200/50 shadow-[0_10px_22px_-6px_rgba(77,36,9,0.38)] flex flex-col justify-between group cursor-pointer"
                     >
                       <img
                         src={p.image}
@@ -2479,8 +2757,14 @@ export default function App() {
                           {p.sellerVerified && <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />}
                         </p>
                         <p className="text-xs font-black text-amber-200 mt-1 tabular-nums">{p.price.toLocaleString()} so'm</p>
-                        <button onClick={() => addToCart(p.name, p.price, p.image, p.id)} className="w-full mt-2 py-1.5 bg-white hover:bg-amber-50 text-[#5B2E10] text-xs font-extrabold rounded-xl transition cursor-pointer shadow-sm">
-                          Savatga qo'shish
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addToCart(p.name, p.price, p.image, p.id);
+                          }}
+                          className="w-full mt-2 py-1.5 bg-white hover:bg-amber-50 text-[#5B2E10] text-xs font-extrabold rounded-xl transition cursor-pointer shadow-sm"
+                        >
+                          Savatga qo&apos;shish
                         </button>
                       </div>
                     </div>
@@ -2525,6 +2809,38 @@ export default function App() {
                     FLUX.1 va GPT Image modellari yordamida orzuingizdagi tort fotoko'rinishini yarating.
                   </p>
                 </div>
+              </div>
+
+              {/* Collapsible 3-Step Studio Guide */}
+              <div className="bg-white rounded-2xl border border-[#EADBC9] px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => setShowStudioGuide((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 cursor-pointer text-left"
+                >
+                  <span className="text-xs font-extrabold text-[#5B2E10]">
+                    Ko&apos;rsatma: 1 qatli tort qanday yaratiladi?
+                  </span>
+                  <span className="text-[11px] font-bold text-[#6F3A17]">
+                    {showStudioGuide ? "Yopish" : "3 qadam"}
+                  </span>
+                </button>
+                {showStudioGuide && (
+                  <ol className="mt-2.5 pt-2.5 border-t border-[#F2E8DC] space-y-1.5 text-[11px] text-gray-700 leading-relaxed">
+                    <li>
+                      <strong className="text-[#5B2E10]">1. O&apos;lcham (sm) va shakl:</strong>{" "}
+                      Balandlik (5–22 sm) va kenglik (16–65 sm, masalan 10 × 45 sm) ni kiriting — tort doim 1 qatli bo&apos;ladi.
+                    </li>
+                    <li>
+                      <strong className="text-[#5B2E10]">2. Ustiga yozuv va maket:</strong>{" "}
+                      Tabrik matnini yozing va jonli maketda darhol ko&apos;ring.
+                    </li>
+                    <li>
+                      <strong className="text-[#5B2E10]">3. AI rasm va restoran narxi:</strong>{" "}
+                      Rasm yaratib, mos restoranga yuboring — usta yakuniy narxni tasdiqlaydi.
+                    </li>
+                  </ol>
+                )}
               </div>
 
               <div className="space-y-3.5 bg-white p-5 rounded-3xl border border-[#EADBC9] shadow-xs">
@@ -2596,6 +2912,166 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Custom Single-Tier Dimensions (Height sm x Width sm) & Shape */}
+                <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-[#5B2E10]">
+                      O&apos;lcham va shakl (Faqat 1 qatli)
+                    </span>
+                    <div className="inline-flex bg-white border border-[#E7D5C3] rounded-xl p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setCakeSizeMode("custom")}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                          cakeSizeMode === "custom" ? "bg-[#5B2E10] text-white" : "text-gray-600"
+                        }`}
+                      >
+                        Aniq sm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCakeSizeMode("preset")}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                          cakeSizeMode === "preset" ? "bg-[#5B2E10] text-white" : "text-gray-600"
+                        }`}
+                      >
+                        Vazn (kg)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {CAKE_SHAPES.map((shp) => (
+                      <button
+                        key={shp}
+                        type="button"
+                        onClick={() => setCakeShape(shp)}
+                        className={`py-1.5 px-2 rounded-xl border text-[10.5px] font-bold cursor-pointer transition ${
+                          cakeShape === shp
+                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                            : "bg-white text-gray-700 border-[#E7D5C3]"
+                        }`}
+                      >
+                        {shp}
+                      </button>
+                    ))}
+                  </div>
+
+                  {cakeSizeMode === "custom" ? (
+                    <>
+                      <div className="flex flex-wrap gap-1.5">
+                        {DIMENSION_PRESETS.map((pr) => (
+                          <button
+                            key={pr.label}
+                            type="button"
+                            onClick={() => {
+                              setCakeHeightCm(pr.heightCm);
+                              setCakeWidthCm(pr.widthCm);
+                              setCakeShape(pr.shape);
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer tabular-nums ${
+                              cakeHeightCm === pr.heightCm && cakeWidthCm === pr.widthCm
+                                ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                                : "bg-white text-[#5B2E10] border-[#E7D5C3]"
+                            }`}
+                          >
+                            {pr.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-bold text-gray-600 mb-1">
+                            Balandlik (5–22 sm)
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={5}
+                              max={22}
+                              value={cakeHeightCm}
+                              onChange={(e) =>
+                                setCakeHeightCm(Math.max(5, Math.min(22, Number(e.target.value) || 5)))
+                              }
+                              className="w-16 bg-white border border-[#E7D5C3] rounded-xl px-2 py-1.5 text-xs font-extrabold tabular-nums text-center"
+                            />
+                            <input
+                              type="range"
+                              min={5}
+                              max={22}
+                              value={cakeHeightCm}
+                              onChange={(e) => setCakeHeightCm(Number(e.target.value))}
+                              className="flex-1 accent-[#5B2E10]"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-gray-600 mb-1">
+                            Kenglik (16–65 sm)
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={16}
+                              max={65}
+                              value={cakeWidthCm}
+                              onChange={(e) =>
+                                setCakeWidthCm(Math.max(16, Math.min(65, Number(e.target.value) || 16)))
+                              }
+                              className="w-16 bg-white border border-[#E7D5C3] rounded-xl px-2 py-1.5 text-xs font-extrabold tabular-nums text-center"
+                            />
+                            <input
+                              type="range"
+                              min={16}
+                              max={65}
+                              value={cakeWidthCm}
+                              onChange={(e) => setCakeWidthCm(Number(e.target.value))}
+                              className="flex-1 accent-[#5B2E10]"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                      {(() => {
+                        const calc = computeCakeVolumeAndWeight({
+                          shape: cakeShape,
+                          heightCm: cakeHeightCm,
+                          widthCm: cakeWidthCm,
+                        });
+                        return (
+                          <p className="text-[10.5px] font-semibold text-[#5B2E10] tabular-nums">
+                            {calc.heightCm} × {calc.widthCm} sm · Taxminan {calc.estimatedKg} kg ({calc.minServings}–{calc.maxServings} kishiga)
+                          </p>
+                        );
+                      })()}
+                    </>
+                  ) : (
+                    <select
+                      value={cakeSize}
+                      onChange={(e) => setCakeSize(e.target.value)}
+                      className="w-full bg-white border border-[#E7D5C3] rounded-xl p-2.5 text-xs font-semibold"
+                    >
+                      {AI_CAKE_SIZES.map((sz) => (
+                        <option key={sz.value} value={sz.value}>
+                          {sz.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                {/* Live 1-Tier & Birthday Inscription Interactive Preview */}
+                <CakeDesignerPreview
+                  flavor={cakeFlavor}
+                  shape={cakeShape}
+                  heightCm={cakeHeightCm}
+                  widthCm={cakeWidthCm}
+                  inscriptionText={cakeInscription}
+                  inscriptionColor={inscriptionColor}
+                  sizeMode={cakeSizeMode}
+                  presetSize={cakeSize}
+                  compact
+                />
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-bold text-gray-700 mb-1">Asosiy Ta&apos;m</label>
@@ -2613,29 +3089,20 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Hajmi (Faqat 1 qatli)</label>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Ichki nachinka</label>
                     <select
-                      value={cakeSize}
-                      onChange={(e) => setCakeSize(e.target.value)}
+                      value={cakeFilling}
+                      onChange={(e) => setCakeFilling(e.target.value)}
                       className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
                     >
-                      {AI_CAKE_SIZES.map((sz) => (
-                        <option key={sz.value} value={sz.value}>
-                          {sz.label}
+                      {CAKE_FILLINGS.map((f) => (
+                        <option key={f} value={f}>
+                          {f}
                         </option>
                       ))}
                     </select>
                   </div>
-                </div>
 
-                <div className="bg-amber-50/80 border border-amber-200/80 rounded-2xl p-2.5 flex items-start gap-2 text-[10.5px] text-[#5B2E10]">
-                  <ShieldCheck className="w-4 h-4 shrink-0 text-[#6F3A17] mt-0.5" />
-                  <span>
-                    Faqat 1 qatli tort, shirinlik va savat shirinliklari yaratiladi (2 qatli taqiqlangan). Yakuniy aniq narxni restoran egasi tasdiqlaydi.
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-bold text-gray-700 mb-1">Bezak (Topping)</label>
                     <select
@@ -2651,18 +3118,33 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Bayram / Tadbir</label>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Shirinlik darajasi</label>
                     <select
-                      value={cakeOccasion}
-                      onChange={(e) => setCakeOccasion(e.target.value)}
+                      value={cakeSweetness}
+                      onChange={(e) => setCakeSweetness(e.target.value)}
                       className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
                     >
-                      <option value="Tug'ilgan kun">Tug&apos;ilgan kun</option>
-                      <option value="To'y va Marosim">To&apos;y va Marosim</option>
-                      <option value="Bayramona tantana">Bayramona tantana</option>
-                      <option value="VIP sovg'a">VIP sovg&apos;a</option>
+                      {CAKE_SWEETNESS_LEVELS.map((sw) => (
+                        <option key={sw} value={sw}>
+                          {sw}
+                        </option>
+                      ))}
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Bayram / Tadbir</label>
+                  <select
+                    value={cakeOccasion}
+                    onChange={(e) => setCakeOccasion(e.target.value)}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                  >
+                    <option value="Tug'ilgan kun">Tug&apos;ilgan kun</option>
+                    <option value="To'y va Marosim">To&apos;y va Marosim</option>
+                    <option value="Bayramona tantana">Bayramona tantana</option>
+                    <option value="VIP sovg'a">VIP sovg&apos;a</option>
+                  </select>
                 </div>
 
                 <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3 space-y-2.5">
@@ -2679,8 +3161,47 @@ export default function App() {
                       className="w-full bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-medium"
                     />
                   </div>
+                  <div className="flex flex-wrap gap-1">
+                    {BIRTHDAY_INSCRIPTION_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCakeInscription(preset)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                          cakeInscription === preset
+                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                            : "bg-white text-[#5B2E10] border-[#E7D5C3]"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[10.5px] font-bold text-gray-700">Yozuv rangi:</span>
+                    <div className="flex items-center gap-1.5">
+                      {INSCRIPTION_COLORS.map((clr) => (
+                        <button
+                          key={clr.id}
+                          type="button"
+                          onClick={() => setInscriptionColor(clr.id)}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer flex items-center gap-1 ${
+                            inscriptionColor === clr.id
+                              ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                              : "bg-white text-gray-700 border-[#E7D5C3]"
+                          }`}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-black/15"
+                            style={{ backgroundColor: clr.hex }}
+                          />
+                          <span>{clr.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   {(cakeOccasion === "Tug'ilgan kun" || birthdayExtras.length > 0 || showCartBirthdayExtras) ? (
-                    <div>
+                    <div className="pt-1 border-t border-[#EADBC9]">
                       <div className="flex items-center justify-between mb-1.5">
                         <span className="text-[10.5px] font-bold text-gray-700">Bayram qo&apos;shimchalari</span>
                         {birthdayExtrasSummary.totalAmount > 0 && (
@@ -2729,6 +3250,35 @@ export default function App() {
                     placeholder="Masalan: oq krem ustida oltin bezaklar, qulupnay va malinali qatlam..."
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-medium resize-none"
                   />
+                </div>
+
+                {/* Gemini AI Shirinlik Maslahatchisi */}
+                <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3 space-y-2">
+                  <label className="block text-[11px] font-extrabold text-[#5B2E10]">
+                    AI Shirinlik Maslahatchisi (Ta&apos;m va porsiya tanlash)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={geminiAdvisorPrompt}
+                      onChange={(e) => setGeminiAdvisorPrompt(e.target.value)}
+                      placeholder="Masalan: 25 kishilik kam shakar tort tavsiya qil..."
+                      className="flex-1 bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={isAskingGemini}
+                      onClick={handleAskGeminiAdvisor}
+                      className="px-3 py-2 bg-[#5B2E10] text-white text-[11px] font-bold rounded-xl cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      {isAskingGemini ? "..." : "So'rash"}
+                    </button>
+                  </div>
+                  {geminiAdvisorReply && (
+                    <p className="text-[11px] text-gray-700 leading-relaxed bg-white border border-[#EADBC9] rounded-xl p-2.5 whitespace-pre-line">
+                      {geminiAdvisorReply}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -3177,6 +3727,38 @@ export default function App() {
                         </div>
                       </div>
                     ))}
+                  </div>
+
+                  {/* Checkout Customer Guide (Ko'rsatma) */}
+                  <div className="bg-white rounded-2xl border border-[#EADBC9] px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowCartGuide((v) => !v)}
+                      className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <span className="text-xs font-extrabold text-[#5B2E10]">
+                        Yetkazish va to&apos;lov ko&apos;rsatmasi
+                      </span>
+                      <span className="text-[11px] font-bold text-[#6F3A17]">
+                        {showCartGuide ? "Yopish" : "Ko'rish"}
+                      </span>
+                    </button>
+                    {showCartGuide && (
+                      <div className="mt-2.5 pt-2.5 border-t border-[#F2E8DC] space-y-1.5 text-[11px] text-gray-700 leading-relaxed">
+                        <p>
+                          <strong>Tayyor tort:</strong> minimal {storeSettings.readyCakeMinMinutes ?? 45} daqiqa.{" "}
+                          <strong>Maxsus AI tort:</strong> 3 soat – 10 kun.
+                        </p>
+                        <p>
+                          <strong>O&apos;zim olib ketaman:</strong> 0 so&apos;m yetkazish + hisobingizga{" "}
+                          <strong>+{(storeSettings.pickupBonusAmount ?? 3400).toLocaleString()} so&apos;m</strong>{" "}
+                          sovg&apos;a qo&apos;shiladi.
+                        </p>
+                        <p>
+                          <strong>To&apos;lov:</strong> xavfsiz onlayn TolovGo.uz orqali (naqd to&apos;lov mavjud emas).
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {/* Delivery Address & Payment Quick Card */}

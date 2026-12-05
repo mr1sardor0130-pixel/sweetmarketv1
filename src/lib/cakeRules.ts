@@ -32,6 +32,87 @@ export const AI_CAKE_SIZES = [
   { value: "3.0 kg", label: "3.0 kg (25–30 kishi · 1 qatli)" },
 ] as const;
 
+export const CAKE_SHAPES = ["Dumaloq", "To'rtburchak", "Yurakcha"] as const;
+export type CakeShape = (typeof CAKE_SHAPES)[number];
+
+export const CAKE_FILLINGS = [
+  "Klassik biskvit va qaymoq",
+  "Qulupnay konfityur",
+  "Karamel va yong'oq",
+  "Shokolad ganash",
+  "Gilos va shokolad",
+] as const;
+
+export const CAKE_SWEETNESS_LEVELS = [
+  "Me'yoriy",
+  "Kam shakar (Light)",
+  "Klassik shirin",
+] as const;
+
+export const INSCRIPTION_COLORS = [
+  { id: "Oq krem", label: "Oq krem", hex: "#FFF9F0", stroke: "#B59C82" },
+  { id: "Shokolad", label: "Shokolad", hex: "#3B1B0B", stroke: "#231006" },
+  { id: "Oltin", label: "Oltin", hex: "#C88A1E", stroke: "#8C5C08" },
+  { id: "Pushti", label: "Pushti", hex: "#C93B6B", stroke: "#922248" },
+] as const;
+
+export const BIRTHDAY_INSCRIPTION_PRESETS = [
+  "Tug'ilgan kuning bilan!",
+  "Onajonimga mehr bilan",
+  "Yubiley muborak!",
+  "Baxtli bo'l, azizim!",
+] as const;
+
+export const DIMENSION_PRESETS = [
+  { label: "Standart (10 × 26 sm)", heightCm: 10, widthCm: 26, shape: "Dumaloq" as CakeShape },
+  { label: "Katta bazm (10 × 45 sm)", heightCm: 10, widthCm: 45, shape: "Dumaloq" as CakeShape },
+  { label: "Keng to'rtburchak (9 × 40 sm)", heightCm: 9, widthCm: 40, shape: "To'rtburchak" as CakeShape },
+  { label: "Romantik yurak (9 × 30 sm)", heightCm: 9, widthCm: 30, shape: "Yurakcha" as CakeShape },
+] as const;
+
+export function clampCakeDimensions(heightRaw: unknown, widthRaw: unknown) {
+  const hNum = Number(heightRaw);
+  const wNum = Number(widthRaw);
+  const heightCm = Number.isFinite(hNum) ? Math.max(5, Math.min(22, Math.round(hNum))) : 10;
+  const widthCm = Number.isFinite(wNum) ? Math.max(16, Math.min(65, Math.round(wNum))) : 28;
+  return { heightCm, widthCm };
+}
+
+export function computeCakeVolumeAndWeight(params: {
+  shape?: string;
+  heightCm?: number;
+  widthCm?: number;
+}) {
+  const shape: CakeShape = (CAKE_SHAPES as readonly string[]).includes(String(params.shape || ""))
+    ? (params.shape as CakeShape)
+    : "Dumaloq";
+  const { heightCm, widthCm } = clampCakeDimensions(params.heightCm ?? 10, params.widthCm ?? 28);
+
+  // Realistic sponge + cream density (~0.00052 kg per cm3 for wide cakes, scaled accurately)
+  const radius = widthCm / 2;
+  let areaCm2 = Math.PI * radius * radius;
+  if (shape === "To'rtburchak") {
+    areaCm2 = widthCm * (widthCm * 0.72);
+  } else if (shape === "Yurakcha") {
+    areaCm2 = Math.PI * radius * radius * 0.84;
+  }
+
+  const rawKg = areaCm2 * heightCm * 0.00048;
+  const estimatedKg = Math.max(0.8, Math.min(12, Math.round(rawKg * 10) / 10));
+  const minServings = Math.max(6, Math.round(estimatedKg * 7));
+  const maxServings = Math.max(minServings + 2, Math.round(estimatedKg * 9));
+
+  return {
+    shape,
+    heightCm,
+    widthCm,
+    estimatedKg,
+    minServings,
+    maxServings,
+    dimensionLabel: `${heightCm}×${widthCm} sm · ${shape} (~${estimatedKg} kg · 1 qatli)`,
+  };
+}
+
 export const ALLOWED_ONLINE_PAYMENTS = [
   "TolovGo (Click · Payme · Uzum)",
   "Payme",
@@ -93,7 +174,21 @@ export function validateConfectioneryPrompt(params: {
   size?: string;
   customPrompt?: string;
   inscriptionText?: string;
-}): { ok: true; cleanPrompt: string; cleanInscription: string; cleanCategory: AiCakeCategory; cleanSize: string } | { ok: false; error: string } {
+  heightCm?: number | null;
+  widthCm?: number | null;
+  cakeShape?: string | null;
+}):
+  | {
+      ok: true;
+      cleanPrompt: string;
+      cleanInscription: string;
+      cleanCategory: AiCakeCategory;
+      cleanSize: string;
+      heightCm: number | null;
+      widthCm: number | null;
+      cakeShape: CakeShape;
+    }
+  | { ok: false; error: string } {
   const rawCategory = String(params.category || "Tortlar").trim();
   const cleanCategory: AiCakeCategory = (AI_CAKE_CATEGORIES as readonly string[]).includes(rawCategory)
     ? (rawCategory as AiCakeCategory)
@@ -106,8 +201,38 @@ export function validateConfectioneryPrompt(params: {
       error: "AI dizaynerda 2 va ko'p qatli tort yaratish taqiqlangan. Faqat 1 qatli tortlar, shirinliklar va savat shirinliklari mumkin.",
     };
   }
+
+  let heightCm: number | null = null;
+  let widthCm: number | null = null;
+  const cakeShape: CakeShape = (CAKE_SHAPES as readonly string[]).includes(String(params.cakeShape || ""))
+    ? (params.cakeShape as CakeShape)
+    : "Dumaloq";
+
+  if (params.heightCm !== undefined && params.heightCm !== null && Number(params.heightCm) > 0) {
+    const h = Number(params.heightCm);
+    const w = Number(params.widthCm || 28);
+    if (!Number.isFinite(h) || h < 5 || h > 22) {
+      return {
+        ok: false,
+        error: "1 qatli tort balandligi 5 sm dan 22 sm gacha bo'lishi mumkin.",
+      };
+    }
+    if (!Number.isFinite(w) || w < 16 || w > 65) {
+      return {
+        ok: false,
+        error: "Tort kengligi (diametri) 16 sm dan 65 sm gacha bo'lishi mumkin.",
+      };
+    }
+    heightCm = Math.round(h);
+    widthCm = Math.round(w);
+  }
+
   const allowedSizeValues = AI_CAKE_SIZES.map((s) => s.value as string);
-  const cleanSize = allowedSizeValues.includes(rawSize) ? rawSize : "1.5 kg";
+  let cleanSize = allowedSizeValues.includes(rawSize) ? rawSize : "1.5 kg";
+  if (heightCm && widthCm) {
+    const calc = computeCakeVolumeAndWeight({ shape: cakeShape, heightCm, widthCm });
+    cleanSize = `${heightCm}×${widthCm} sm · ${cakeShape} (~${calc.estimatedKg} kg)`;
+  }
 
   const cleanPrompt = String(params.customPrompt || "").trim().replace(/\s+/g, " ").slice(0, 280);
   const cleanInscription = String(params.inscriptionText || "").trim().replace(/\s+/g, " ").slice(0, 40);
@@ -128,7 +253,6 @@ export function validateConfectioneryPrompt(params: {
     };
   }
 
-  // Reject pure gibberish / repeated spam characters (e.g. "aaaaaaaaaa" or "asdfghjkl;;;" with no vowels/real structure)
   if (cleanPrompt.length >= 6 && /(.)\1{5,}/.test(cleanPrompt)) {
     return {
       ok: false,
@@ -149,5 +273,8 @@ export function validateConfectioneryPrompt(params: {
     cleanInscription,
     cleanCategory,
     cleanSize,
+    heightCm,
+    widthCm,
+    cakeShape,
   };
 }

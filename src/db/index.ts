@@ -368,7 +368,13 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'generated'`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS cake_category TEXT NOT NULL DEFAULT 'Tortlar'`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS inscription_text TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS inscription_color TEXT`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS birthday_extras_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS height_cm INTEGER DEFAULT 10`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS width_cm INTEGER DEFAULT 28`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS cake_shape TEXT DEFAULT 'Dumaloq'`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS filling TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS sweetness_level TEXT`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS promo_codes (
