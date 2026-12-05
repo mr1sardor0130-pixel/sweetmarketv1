@@ -98,6 +98,7 @@ export interface AiCakeRecord {
   aiModel?: string;
   aiDescription?: string;
   imageUrl?: string | null;
+  referenceImageUrl?: string | null;
   price: number;
   estimatedMinPrice?: number;
   estimatedMaxPrice?: number;
@@ -109,6 +110,18 @@ export interface AiCakeRecord {
   ownerNote?: string | null;
   quoteStatus?: string;
   quotedAt?: string | null;
+  createdAt?: string;
+}
+
+export interface MediaFileRecord {
+  id: number;
+  userId?: number | null;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  blobUrl: string;
+  blobPathname: string;
+  purpose: string;
   createdAt?: string;
 }
 

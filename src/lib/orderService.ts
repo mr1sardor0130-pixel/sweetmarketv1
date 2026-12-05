@@ -5,6 +5,8 @@ import {
   aiCakes,
   auditLogs,
   cartItems,
+  mediaFiles,
+  OrderAttachmentSnapshot,
   orders,
   products,
   promoCodes,
@@ -13,6 +15,7 @@ import {
   storeSettings,
   users,
 } from "../db/schema.ts";
+import { getEnvAdminTelegramIds } from "./auth.ts";
 import {
   computeAuthoritativeOrderCharges,
   DeliverySpeedTier,
@@ -26,7 +29,9 @@ import {
 import {
   escapeTelegramHtml,
   isTelegramConfigured,
+  resolveTelegramPhotoUrl,
   sendTelegramMessage,
+  sendTelegramPhoto,
 } from "./telegramHelpers.ts";
 import { createTolovGoPayment, isTolovGoConfigured } from "./tolovgo.ts";
 
@@ -52,6 +57,8 @@ export interface CreateOrderParams {
   customerNote?: string | null;
   cakeInscription?: string | null;
   birthdayExtras?: string[] | null;
+  attachmentMediaIds?: number[] | null;
+  attachmentUrls?: string[] | null;
   notifyTelegram?: boolean;
   publicOrigin?: string | null;
 }
@@ -135,10 +142,14 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
   }
 
   const itemsInput = Array.isArray(params.items) ? params.items : [];
-  const [allDbProducts, userCartRows, userAiCakeRows] = await Promise.all([
+  const [allDbProducts, userCartRows, userAiCakeRows, userMediaRows] = await Promise.all([
     db.select().from(products).where(eq(products.isActive, true)),
     db.select().from(cartItems).where(eq(cartItems.userId, userId)),
     db.select().from(aiCakes).where(eq(aiCakes.userId, userId)),
+    db
+      .select()
+      .from(mediaFiles)
+      .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.deletedByUser, false))),
   ]);
 
   const productMap = new Map(allDbProducts.map((p) => [p.id, p]));
@@ -533,6 +544,54 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
   }));
   const primaryRestaurantId = sanitizedItems.find((i) => i.restaurantId)?.restaurantId || null;
 
+  // Build verified order attachments (only user-owned media files & ordered AI cake images/references)
+  const attachmentMap = new Map<string, OrderAttachmentSnapshot>();
+  const requestedMediaIds = new Set(
+    (Array.isArray(params.attachmentMediaIds) ? params.attachmentMediaIds : [])
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n > 0)
+  );
+  const requestedUrls = new Set(
+    (Array.isArray(params.attachmentUrls) ? params.attachmentUrls : [])
+      .map((u) => (typeof u === "string" ? u.trim() : ""))
+      .filter(Boolean)
+  );
+  for (const m of userMediaRows) {
+    if (requestedMediaIds.has(m.id) || requestedUrls.has(m.blobUrl)) {
+      attachmentMap.set(m.blobUrl, {
+        mediaId: m.id,
+        url: m.blobUrl,
+        fileName: m.fileName,
+        contentType: m.contentType,
+        kind: m.purpose === "custom_cake" ? "reference" : "file",
+      });
+    }
+  }
+  for (const it of sanitizedItems) {
+    if (it.aiCakeId && aiCakeMap.has(it.aiCakeId)) {
+      const cake = aiCakeMap.get(it.aiCakeId)!;
+      if (cake.imageUrl && !attachmentMap.has(cake.imageUrl)) {
+        attachmentMap.set(cake.imageUrl, {
+          mediaId: null,
+          url: cake.imageUrl,
+          fileName: `ai-tort-${cake.id}.png`,
+          contentType: "image/png",
+          kind: "ai_cake",
+        });
+      }
+      if (cake.referenceImageUrl && !attachmentMap.has(cake.referenceImageUrl)) {
+        attachmentMap.set(cake.referenceImageUrl, {
+          mediaId: null,
+          url: cake.referenceImageUrl,
+          fileName: `namuna-${cake.id}.jpg`,
+          contentType: "image/jpeg",
+          kind: "reference",
+        });
+      }
+    }
+  }
+  const orderAttachments = Array.from(attachmentMap.values()).slice(0, 10);
+
   const created = await db
     .insert(orders)
     .values({
@@ -561,6 +620,7 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
       deliveryAddress,
       phone,
       customerNote,
+      attachmentsJson: orderAttachments,
       telegramNotified,
     })
     .returning();
@@ -606,27 +666,34 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     details: `${orderNumber} (${totalAmount.toLocaleString()} so'm · ${speedLabels[deliverySpeed]} · ${paymentMethod})`,
   });
 
-  // Notify partner restaurant if order belongs to one
-  if (primaryRestaurantId && isTelegramConfigured()) {
-    const restRows = await db
-      .select()
-      .from(restaurants)
-      .where(eq(restaurants.id, primaryRestaurantId))
-      .limit(1);
-    if (restRows[0]?.ownerTelegramId) {
-      const scheduleLine = resolvedScheduledDeliveryAt
-        ? `\n📅 Vaqt: <b>${escapeTelegramHtml(resolvedScheduledDeliveryAt)}</b>`
+  // Notify partner restaurant (if assigned) and Admin with order details + attached files
+  if (isTelegramConfigured()) {
+    const restRows = primaryRestaurantId
+      ? await db.select().from(restaurants).where(eq(restaurants.id, primaryRestaurantId)).limit(1)
+      : [];
+    const partnerChatId = restRows[0]?.ownerTelegramId
+      ? String(restRows[0].ownerTelegramId).trim()
+      : null;
+    const adminChatIds = getEnvAdminTelegramIds();
+    const attachmentLine =
+      orderAttachments.length > 0
+        ? `\n📎 Biriktirilgan fayllar: <b>${orderAttachments.length} ta</b>`
         : "";
-      const inscriptionLine = cleanInscription
-        ? `\n✍️ Yozuv: <b>"${escapeTelegramHtml(cleanInscription)}"</b>`
+    const scheduleLine = resolvedScheduledDeliveryAt
+      ? `\n📅 Vaqt: <b>${escapeTelegramHtml(resolvedScheduledDeliveryAt)}</b>`
+      : "";
+    const inscriptionLine = cleanInscription
+      ? `\n✍️ Yozuv: <b>"${escapeTelegramHtml(cleanInscription)}"</b>`
+      : "";
+    const extrasLine =
+      extrasSummary.labels.length > 0
+        ? `\n🕯 Qo'shimchalar: <b>${escapeTelegramHtml(extrasSummary.labels.join(", "))}</b>`
         : "";
-      const extrasLine =
-        extrasSummary.labels.length > 0
-          ? `\n🕯 Qo'shimchalar: <b>${escapeTelegramHtml(extrasSummary.labels.join(", "))}</b>`
-          : "";
+
+    if (partnerChatId) {
       await sendTelegramMessage(
-        restRows[0].ownerTelegramId,
-        `🔔 <b>Yangi buyurtma ${orderNumber}!</b>\n🏪 ${escapeTelegramHtml(restRows[0].name)}\n👤 Mijoz: ${escapeTelegramHtml(user.firstName)} (${escapeTelegramHtml(phone || "Raqamsiz")})\n🚚 Usul: ${speedLabels[deliverySpeed]}${scheduleLine}${inscriptionLine}${extrasLine}\n💰 Jami: <b>${totalAmount.toLocaleString()} so'm</b> (${escapeTelegramHtml(paymentMethod)})\n📍 ${escapeTelegramHtml(deliveryAddress)}`,
+        partnerChatId,
+        `🔔 <b>Yangi buyurtma ${orderNumber}!</b>\n🏪 ${escapeTelegramHtml(restRows[0].name)}\n👤 Mijoz: ${escapeTelegramHtml(user.firstName)} (${escapeTelegramHtml(phone || "Raqamsiz")})\n🚚 Usul: ${speedLabels[deliverySpeed]}${scheduleLine}${inscriptionLine}${extrasLine}${attachmentLine}\n💰 Jami: <b>${totalAmount.toLocaleString()} so'm</b> (${escapeTelegramHtml(paymentMethod)})\n📍 ${escapeTelegramHtml(deliveryAddress)}`,
         {
           reply_markup: {
             inline_keyboard: [
@@ -644,6 +711,30 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
           },
         }
       );
+    }
+
+    // Forward order-attached customer files & AI visuals exclusively to Admin and assigned Restaurant
+    if (orderAttachments.length > 0) {
+      const targetStaffIds = new Set<string>(
+        [partnerChatId, adminChatIds[0]].filter((v): v is string => Boolean(v))
+      );
+      for (const targetId of targetStaffIds) {
+        for (const att of orderAttachments.slice(0, 5)) {
+          if (att.contentType === "application/pdf") {
+            await sendTelegramMessage(
+              targetId,
+              `📄 <b>${orderNumber} buyurtma fayli:</b> ${escapeTelegramHtml(att.fileName || "Hujjat")}\n🔗 ${escapeTelegramHtml(att.url)}`
+            ).catch(() => {});
+          } else {
+            const photoUrl = resolveTelegramPhotoUrl(att.url, origin || null);
+            await sendTelegramPhoto(
+              targetId,
+              photoUrl,
+              `📎 <b>${orderNumber}</b> (${att.kind === "ai_cake" ? "AI Tort dizayni" : "Mijoz yuklagan rasm"}): ${escapeTelegramHtml(att.fileName || "")}`
+            ).catch(() => {});
+          }
+        }
+      }
     }
   }
 

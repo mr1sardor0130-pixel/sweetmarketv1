@@ -163,6 +163,14 @@ export interface OrderItemSnapshot {
   image?: string;
 }
 
+export interface OrderAttachmentSnapshot {
+  mediaId?: number | null;
+  url: string;
+  fileName?: string | null;
+  contentType?: string | null;
+  kind?: "reference" | "ai_cake" | "file";
+}
+
 export const orders = pgTable("orders", {
   id: serial("id").primaryKey(),
   orderNumber: text("order_number").notNull().unique(),
@@ -196,6 +204,7 @@ export const orders = pgTable("orders", {
   courierName: text("courier_name"),
   customerNote: text("customer_note"),
   adminNote: text("admin_note"),
+  attachmentsJson: jsonb("attachments_json").$type<OrderAttachmentSnapshot[]>().notNull().default([]),
   telegramNotified: boolean("telegram_notified").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
@@ -223,6 +232,7 @@ export const aiCakes = pgTable("ai_cakes", {
   aiModel: text("ai_model").notNull().default("black-forest-labs/FLUX.1-schnell"),
   aiDescription: text("ai_description"),
   imageUrl: text("image_url"),
+  referenceImageUrl: text("reference_image_url"),
   price: integer("price").notNull().default(0),
   estimatedMinPrice: integer("estimated_min_price").notNull().default(180000),
   estimatedMaxPrice: integer("estimated_max_price").notNull().default(250000),
@@ -236,6 +246,7 @@ export const aiCakes = pgTable("ai_cakes", {
   quoteStatus: text("quote_status").notNull().default("generated"), // generated | pending_quote | quoted | rejected | ordered
   quotedAt: timestamp("quoted_at"),
   status: text("status").notNull().default("generated"), // generated | pending_quote | quoted | ordered | featured
+  deletedByUser: boolean("deleted_by_user").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -316,6 +327,7 @@ export const mediaFiles = pgTable("media_files", {
   blobUrl: text("blob_url").notNull(),
   blobPathname: text("blob_pathname").notNull(),
   purpose: text("purpose").notNull().default("general"),
+  deletedByUser: boolean("deleted_by_user").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 

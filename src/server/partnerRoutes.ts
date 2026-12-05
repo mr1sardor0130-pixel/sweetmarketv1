@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   aiCakes,
@@ -214,7 +214,7 @@ export function createPartnerRouter(): Router {
         db
           .select()
           .from(aiCakes)
-          .where(eq(aiCakes.matchedRestaurantId, rest.id))
+          .where(and(eq(aiCakes.matchedRestaurantId, rest.id), ne(aiCakes.quoteStatus, "generated")))
           .orderBy(desc(aiCakes.createdAt)),
         db.select().from(orders).orderBy(desc(orders.createdAt)).limit(100),
         db.select().from(users),
@@ -231,6 +231,7 @@ export function createPartnerRouter(): Router {
       const restOrders = allOrders
         .filter((o) => {
           if (o.restaurantId === rest.id) return true;
+          if (o.restaurantId != null && o.restaurantId !== rest.id) return false;
           const items = Array.isArray(o.itemsJson) ? o.itemsJson : [];
           return items.some((it) => restProductNames.has(it.name));
         })
@@ -782,9 +783,11 @@ export function createPartnerRouter(): Router {
       const rest = rRows[0];
       const ord = oRows[0];
       const productNameSet = new Set(restProducts.map((p) => p.name));
-      const itemsMatch = (Array.isArray(ord.itemsJson) ? ord.itemsJson : []).some(
-        (it) => productNameSet.has(it.name) || it.name.includes(rest.name)
-      );
+      const itemsMatch =
+        ord.restaurantId == null &&
+        (Array.isArray(ord.itemsJson) ? ord.itemsJson : []).some(
+          (it) => productNameSet.has(it.name) || it.name.includes(rest.name)
+        );
 
       if (ord.restaurantId !== rest.id && !itemsMatch) {
         return res.status(403).json({ error: "Bu buyurtmani boshqarishga ruxsat yo'q." });

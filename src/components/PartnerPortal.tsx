@@ -8,6 +8,7 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  FileText,
   Gift,
   ImagePlus,
   KeyRound,
@@ -1790,6 +1791,30 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                               {q.topping} · {q.occasion}
                             </p>
                             {q.prompt && <p className="text-[#3B1B0B]">{q.prompt}</p>}
+                            {q.referenceImageUrl && (
+                              <div className="p-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg flex items-center gap-2.5">
+                                <img
+                                  src={q.referenceImageUrl}
+                                  alt="Mijoz namunasi"
+                                  referrerPolicy="no-referrer"
+                                  className="w-11 h-11 rounded-md object-cover border border-[#E6DFD6] shrink-0"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[11px] font-semibold text-[#23140B]">
+                                    Mijoz yuklagan namuna
+                                  </div>
+                                  <a
+                                    href={q.referenceImageUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B2510] hover:underline"
+                                  >
+                                    <span>To&apos;liq ochish</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                </div>
+                              </div>
+                            )}
                             <div className="text-[11px] text-[#8A6D5B]">
                               Mijoz: {q.creatorName} {q.creatorPhone ? `(${q.creatorPhone})` : ""}
                             </div>
@@ -2453,6 +2478,67 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 </div>
               </div>
             </div>
+
+            {Array.isArray(selectedOrder.attachmentsJson) &&
+              selectedOrder.attachmentsJson.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="font-semibold text-[#3B1B0B]">
+                    Mijoz biriktirgan fayllar ({selectedOrder.attachmentsJson.length}):
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {selectedOrder.attachmentsJson.map((att: any, idx: number) => {
+                      const safeUrl =
+                        typeof att?.url === "string" &&
+                        (att.url.startsWith("https://") || att.url.startsWith("http://"))
+                          ? att.url
+                          : "";
+                      const isPdf =
+                        att?.mimeType === "application/pdf" ||
+                        safeUrl.toLowerCase().endsWith(".pdf");
+                      return (
+                        <div
+                          key={`${att?.url || idx}-${idx}`}
+                          className="p-2.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-xl flex items-center gap-2.5"
+                        >
+                          {isPdf || !safeUrl ? (
+                            <div className="w-11 h-11 rounded-lg bg-[#EFE4D6] text-[#4B2510] flex items-center justify-center shrink-0">
+                              <FileText className="w-5 h-5" />
+                            </div>
+                          ) : (
+                            <img
+                              src={safeUrl}
+                              alt={att?.fileName || "Biriktirilgan rasm"}
+                              referrerPolicy="no-referrer"
+                              className="w-11 h-11 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-[#23140B] truncate">
+                              {att?.fileName || `Fayl #${idx + 1}`}
+                            </div>
+                            <div className="text-[10px] text-[#8A6D5B]">
+                              {att?.source === "ai_cake"
+                                ? "AI tort dizayni"
+                                : "Mijoz fayli"}
+                            </div>
+                            {safeUrl && (
+                              <a
+                                href={safeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B2510] hover:underline mt-0.5"
+                              >
+                                <span>{isPdf ? "PDF ochish" : "To'liq ko'rish"}</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>

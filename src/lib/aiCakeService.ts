@@ -66,6 +66,7 @@ export interface GenerateAiCakeParams {
   birthdayExtras?: string[];
   model?: string;
   userId?: number | null;
+  referenceImageUrl?: string | null;
 }
 
 export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
@@ -311,6 +312,12 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
   const matchedRestaurant =
     allRestaurants.find((r) => r.id === advisory.matchedRestaurantId) || null;
 
+  const cleanReferenceImageUrl =
+    typeof params.referenceImageUrl === "string" &&
+    params.referenceImageUrl.trim().startsWith("https://")
+      ? params.referenceImageUrl.trim().slice(0, 600)
+      : null;
+
   const extrasSummary = computeBirthdayExtrasSummary(cleanExtras);
   const aiTextNote = `${providerUsed} (${modelUsed}): ${cleanCategory} · ${flavor}, ${cleanSize}, ${topping}`;
   let savedCake: any = {
@@ -332,6 +339,7 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     aiModel: modelUsed,
     aiDescription: aiTextNote,
     imageUrl: finalImageUrl,
+    referenceImageUrl: cleanReferenceImageUrl,
     price: 0,
     estimatedMinPrice: advisory.estimatedMinPrice + extrasSummary.totalAmount,
     estimatedMaxPrice: advisory.estimatedMaxPrice + extrasSummary.totalAmount,
@@ -379,6 +387,7 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
         aiModel: modelUsed,
         aiDescription: aiTextNote,
         imageUrl: savedBlobInfo ? savedBlobInfo.url : null,
+        referenceImageUrl: cleanReferenceImageUrl,
         price: 0,
         estimatedMinPrice: advisory.estimatedMinPrice + extrasSummary.totalAmount,
         estimatedMaxPrice: advisory.estimatedMaxPrice + extrasSummary.totalAmount,
@@ -543,11 +552,21 @@ export async function submitAiCakeQuoteApplication(params: {
     };
 
     const resolvedPhoto = resolveTelegramPhotoUrl(cake.imageUrl, params.publicOrigin || null);
+    const resolvedRefPhoto = cake.referenceImageUrl
+      ? resolveTelegramPhotoUrl(cake.referenceImageUrl, params.publicOrigin || null)
+      : null;
     for (const tgTarget of notifyTargets) {
       const sent = await sendTelegramPhoto(tgTarget, resolvedPhoto, caption, {
         reply_markup: markup,
       });
       if (sent) ownerNotified = true;
+      if (resolvedRefPhoto && resolvedRefPhoto !== resolvedPhoto) {
+        await sendTelegramPhoto(
+          tgTarget,
+          resolvedRefPhoto,
+          `📎 <b>Mijoz yuklagan namuna rasm</b> (AI Tort arizasi #${cake.id})`
+        ).catch(() => {});
+      }
     }
   }
 

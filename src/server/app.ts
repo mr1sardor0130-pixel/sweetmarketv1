@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import express from "express";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
@@ -32,7 +32,7 @@ import {
   requireAuth,
   setSessionCookie,
 } from "../lib/auth.ts";
-import { isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
+import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
 import {
   computeAuthoritativeOrderCharges,
   estimateAdvisoryCakePriceAndMatchRestaurant,
@@ -238,6 +238,7 @@ export function createApiApp() {
       let userCart: any[] = [];
       let userOrders: any[] = [];
       let userAiCakes: any[] = [];
+      let recentMedia: any[] = [];
       let isRestaurantPartner = false;
 
       if (req.auth?.userId && req.auth.userId > 0) {
@@ -265,7 +266,7 @@ export function createApiApp() {
             isMasterAdmin: bootFlags.isMasterAdmin,
           });
           setSessionCookie(res, USER_COOKIE_NAME, refreshedUserToken, 60 * 60 * 24 * 14, req);
-          const [favRows, cartRows, orderRows, cakeRows, allRestaurants] = await Promise.all([
+          const [favRows, cartRows, orderRows, cakeRows, mediaRows, allRestaurants] = await Promise.all([
             db.select().from(favorites).where(eq(favorites.userId, currentUser.id)),
             db
               .select()
@@ -281,9 +282,15 @@ export function createApiApp() {
             db
               .select()
               .from(aiCakes)
-              .where(eq(aiCakes.userId, currentUser.id))
+              .where(and(eq(aiCakes.userId, currentUser.id), eq(aiCakes.deletedByUser, false)))
               .orderBy(desc(aiCakes.createdAt))
-              .limit(15),
+              .limit(30),
+            db
+              .select()
+              .from(mediaFiles)
+              .where(and(eq(mediaFiles.userId, currentUser.id), eq(mediaFiles.deletedByUser, false)))
+              .orderBy(desc(mediaFiles.createdAt))
+              .limit(30),
             db.select().from(restaurants),
           ]);
 
@@ -298,19 +305,14 @@ export function createApiApp() {
             favoriteOccasions[String(f.productId)] = f.occasionTag || "Tantana";
           });
           userCart = cartRows;
-          userOrders = orderRows;
+          userOrders = orderRows.map(({ adminNote: _adminNote, attachmentsJson: _atts, ...safeOrd }) => safeOrd);
           userAiCakes = cakeRows.map((c) => ({
             ...c,
             matchedRestaurantName: c.matchedRestaurantId ? restNameMap.get(c.matchedRestaurantId) || null : null,
           }));
+          recentMedia = mediaRows;
         }
       }
-
-      const recentMedia = await db
-        .select()
-        .from(mediaFiles)
-        .orderBy(desc(mediaFiles.createdAt))
-        .limit(12);
 
       const adminFlags = getAdminAccessFlags(currentUser);
 
@@ -650,12 +652,18 @@ export function createApiApp() {
     }
   });
 
-  // Vercel Blob Upload endpoint (Avatar, Custom AI Cake reference, Product/Banner photos)
-  app.post("/api/blob/upload", optionalAuth, async (req: AuthenticatedRequest, res) => {
+  // Vercel Blob Upload endpoint (Avatar, Custom AI Cake reference, Order/Product/Banner files)
+  app.post("/api/blob/upload", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const { dataBase64, contentType, originalName, purpose } = req.body || {};
       if (typeof dataBase64 !== "string" || typeof contentType !== "string") {
-        return res.status(400).json({ error: "Rasm fayli va formati yuborilishi shart." });
+        return res.status(400).json({ error: "Fayl va formati yuborilishi shart." });
+      }
+
+      const isAdminActor = req.auth?.role === "admin" || req.auth?.role === "manager";
+      const ownerUserId = req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null;
+      if (!ownerUserId && !isAdminActor) {
+        return res.status(401).json({ error: "Fayl yuklash uchun avtorizatsiya talab qilinadi." });
       }
 
       const uploaded = await uploadImageToBlob({
@@ -673,7 +681,7 @@ export function createApiApp() {
           const inserted = await db
             .insert(mediaFiles)
             .values({
-              userId: req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null,
+              userId: ownerUserId,
               fileName: uploaded.safeOriginalName,
               contentType: uploaded.contentType,
               sizeBytes: uploaded.sizeBytes,
@@ -684,11 +692,11 @@ export function createApiApp() {
             .returning();
           savedMedia = inserted[0];
 
-          if (uploaded.purpose === "avatar" && req.auth?.userId && req.auth.userId > 0) {
+          if (uploaded.purpose === "avatar" && ownerUserId && uploaded.contentType.startsWith("image/")) {
             await db
               .update(users)
               .set({ photoUrl: uploaded.url, updatedAt: new Date() })
-              .where(eq(users.id, req.auth.userId));
+              .where(eq(users.id, ownerUserId));
           }
         }
       }
@@ -706,23 +714,109 @@ export function createApiApp() {
     }
   });
 
-  // List recent uploaded media from Neon
-  app.get("/api/blob/list", async (_req, res) => {
+  // List strictly the authenticated user's own uploaded media files
+  app.get("/api/blob/list", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      if (!dbReady) {
+      if (!dbReady || !req.auth?.userId || req.auth.userId <= 0) {
         return res.json({ files: [] });
       }
       const db = getDb();
       const files = await db
         .select()
         .from(mediaFiles)
+        .where(and(eq(mediaFiles.userId, req.auth.userId), eq(mediaFiles.deletedByUser, false)))
         .orderBy(desc(mediaFiles.createdAt))
-        .limit(20);
+        .limit(30);
       res.json({ files });
     } catch (error) {
       console.error("Blob list error:", error);
       res.status(500).json({ error: "Fayllar ro'yxatini olib bo'lmadi." });
+    }
+  });
+
+  // Delete an uploaded file owned by the authenticated user
+  app.delete("/api/blob/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const mediaId = Number(req.params.id);
+      const userId = req.auth!.userId;
+      if (!Number.isInteger(mediaId) || mediaId <= 0 || !userId || userId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz fayl ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const rows = await db
+        .select()
+        .from(mediaFiles)
+        .where(
+          and(
+            eq(mediaFiles.id, mediaId),
+            eq(mediaFiles.userId, userId),
+            eq(mediaFiles.deletedByUser, false)
+          )
+        )
+        .limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "Fayl topilmadi yoki sizga tegishli emas." });
+      }
+      const row = rows[0];
+
+      // Preserve attachment for Admin & Partner Restaurant if referenced inside an existing order or submitted quote
+      const [userOrders, userCakes] = await Promise.all([
+        db
+          .select({ id: orders.id, itemsJson: orders.itemsJson, attachmentsJson: orders.attachmentsJson })
+          .from(orders)
+          .where(eq(orders.userId, userId)),
+        db
+          .select({
+            id: aiCakes.id,
+            quoteStatus: aiCakes.quoteStatus,
+            imageUrl: aiCakes.imageUrl,
+            referenceImageUrl: aiCakes.referenceImageUrl,
+          })
+          .from(aiCakes)
+          .where(eq(aiCakes.userId, userId)),
+      ]);
+
+      const usedInOrder = userOrders.some((o) => {
+        const items = Array.isArray(o.itemsJson) ? o.itemsJson : [];
+        const atts = Array.isArray(o.attachmentsJson) ? o.attachmentsJson : [];
+        return (
+          items.some((it) => it.image === row.blobUrl) ||
+          atts.some((a) => a.url === row.blobUrl || a.mediaId === row.id)
+        );
+      });
+      const usedInSubmittedQuote = userCakes.some(
+        (c) =>
+          ["pending_quote", "quoted", "ordered"].includes(c.quoteStatus) &&
+          (c.imageUrl === row.blobUrl || c.referenceImageUrl === row.blobUrl)
+      );
+
+      if (usedInOrder || usedInSubmittedQuote) {
+        await db
+          .update(mediaFiles)
+          .set({ deletedByUser: true })
+          .where(eq(mediaFiles.id, row.id));
+      } else {
+        await deleteBlobByUrl(row.blobUrl);
+        await db.delete(mediaFiles).where(eq(mediaFiles.id, row.id));
+        await db
+          .update(aiCakes)
+          .set({ referenceImageUrl: null })
+          .where(and(eq(aiCakes.userId, userId), eq(aiCakes.referenceImageUrl, row.blobUrl)));
+      }
+
+      // Clear profile avatar if user deleted their avatar photo
+      await db
+        .update(users)
+        .set({ photoUrl: null, updatedAt: new Date() })
+        .where(and(eq(users.id, userId), eq(users.photoUrl, row.blobUrl)));
+
+      res.json({ deleted: true, preservedForOrder: usedInOrder || usedInSubmittedQuote });
+    } catch (error) {
+      console.error("User blob delete error:", error);
+      res.status(500).json({ error: "Faylni o'chirib bo'lmadi." });
     }
   });
 
@@ -999,12 +1093,19 @@ export function createApiApp() {
         cakeInscription:
           typeof req.body?.cakeInscription === "string" ? req.body.cakeInscription : null,
         birthdayExtras: Array.isArray(req.body?.birthdayExtras) ? req.body.birthdayExtras : [],
+        attachmentMediaIds: Array.isArray(req.body?.attachmentMediaIds)
+          ? req.body.attachmentMediaIds
+          : [],
+        attachmentUrls: Array.isArray(req.body?.attachmentUrls) ? req.body.attachmentUrls : [],
         notifyTelegram: true,
         publicOrigin: getOriginFromReq(req),
       });
 
+      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrderForCustomer } =
+        result.order as any;
+
       res.json({
-        order: result.order,
+        order: safeOrderForCustomer,
         bonusCoins: result.bonusCoins,
         pickupBonusAwarded: result.pickupBonusAwarded,
         earnedCashback: result.earnedCashback,
@@ -1307,9 +1408,19 @@ export function createApiApp() {
     }
   });
 
-  // Real Non-Gemini AI Cake Image Generation + Vercel Blob + Neon
-  app.post("/api/ai-cakes/generate", optionalAuth, async (req: AuthenticatedRequest, res) => {
+  // Real Non-Gemini AI Cake Image Generation + Vercel Blob + Neon (strictly owned by authenticated user)
+  app.post("/api/ai-cakes/generate", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      const ownerUserId = req.auth!.userId;
+      if (!ownerUserId || ownerUserId <= 0) {
+        return res.status(401).json({ error: "AI tort yaratish uchun tizimga kiring." });
+      }
+      const rawRefUrl =
+        typeof req.body?.referenceImageUrl === "string" &&
+        req.body.referenceImageUrl.trim().startsWith("https://")
+          ? req.body.referenceImageUrl.trim().slice(0, 600)
+          : null;
+
       const result = await generateAiCakeAndSave({
         flavor: String(req.body?.flavor || "Shokoladli"),
         size: String(req.body?.size || "1.5 kg"),
@@ -1328,7 +1439,8 @@ export function createApiApp() {
           typeof req.body?.inscriptionColor === "string" ? req.body.inscriptionColor : null,
         birthdayExtras: Array.isArray(req.body?.birthdayExtras) ? req.body.birthdayExtras : [],
         model: typeof req.body?.model === "string" ? req.body.model : undefined,
-        userId: req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null,
+        userId: ownerUserId,
+        referenceImageUrl: rawRefUrl,
       });
 
       res.json({
@@ -1356,6 +1468,87 @@ export function createApiApp() {
       res.status(500).json({
         error: error?.message || "AI tort rasmini yaratishda xatolik yuz berdi.",
       });
+    }
+  });
+
+  // Delete an AI cake created by the authenticated user
+  app.delete("/api/ai-cakes/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const cakeId = Number(req.params.id);
+      const userId = req.auth!.userId;
+      if (!Number.isInteger(cakeId) || cakeId <= 0 || !userId || userId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz AI tort ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const rows = await db
+        .select()
+        .from(aiCakes)
+        .where(
+          and(
+            eq(aiCakes.id, cakeId),
+            eq(aiCakes.userId, userId),
+            eq(aiCakes.deletedByUser, false)
+          )
+        )
+        .limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "AI tort topilmadi yoki sizga tegishli emas." });
+      }
+      const cake = rows[0];
+
+      await db
+        .delete(cartItems)
+        .where(and(eq(cartItems.userId, userId), eq(cartItems.aiCakeId, cakeId)));
+
+      const userOrders = await db
+        .select({ id: orders.id, itemsJson: orders.itemsJson, attachmentsJson: orders.attachmentsJson })
+        .from(orders)
+        .where(eq(orders.userId, userId));
+      const usedInOrder =
+        cake.quoteStatus === "ordered" ||
+        (cake.imageUrl
+          ? userOrders.some((o) => {
+              const items = Array.isArray(o.itemsJson) ? o.itemsJson : [];
+              const atts = Array.isArray(o.attachmentsJson) ? o.attachmentsJson : [];
+              return (
+                items.some((it) => it.image === cake.imageUrl) ||
+                atts.some((a) => a.url === cake.imageUrl)
+              );
+            })
+          : false);
+
+      if (usedInOrder) {
+        await db
+          .update(aiCakes)
+          .set({ deletedByUser: true })
+          .where(eq(aiCakes.id, cakeId));
+        if (cake.imageUrl) {
+          await db
+            .update(mediaFiles)
+            .set({ deletedByUser: true })
+            .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.blobUrl, cake.imageUrl)));
+        }
+      } else {
+        await db.delete(aiCakes).where(eq(aiCakes.id, cakeId));
+        if (cake.imageUrl && cake.imageUrl.startsWith("https://")) {
+          const mediaRows = await db
+            .select()
+            .from(mediaFiles)
+            .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.blobUrl, cake.imageUrl)))
+            .limit(1);
+          if (mediaRows.length > 0) {
+            await db.delete(mediaFiles).where(eq(mediaFiles.id, mediaRows[0].id));
+          }
+          await deleteBlobByUrl(cake.imageUrl);
+        }
+      }
+
+      res.json({ deleted: true, preservedForOrder: usedInOrder });
+    } catch (error) {
+      console.error("Delete AI cake error:", error);
+      res.status(500).json({ error: "AI tortni o'chirib bo'lmadi." });
     }
   });
 
@@ -1406,7 +1599,11 @@ export function createApiApp() {
       }
 
       const ownedIds = new Set(owned.map((r) => r.id));
-      const allCakes = await db.select().from(aiCakes).orderBy(desc(aiCakes.createdAt));
+      const allCakes = await db
+        .select()
+        .from(aiCakes)
+        .where(ne(aiCakes.quoteStatus, "generated"))
+        .orderBy(desc(aiCakes.createdAt));
       const relevantCakes =
         user.role === "admin" || user.role === "manager"
           ? allCakes

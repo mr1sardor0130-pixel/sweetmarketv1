@@ -16,6 +16,7 @@ import {
   CreditCard,
   Crown,
   ExternalLink,
+  FileText,
   Gift,
   Headphones,
   Home,
@@ -27,6 +28,7 @@ import {
   Minus,
   Package,
   PackageOpen,
+  Paperclip,
   Pencil,
   Phone,
   Plus,
@@ -78,6 +80,7 @@ import type {
   BannerItem,
   CartEntry,
   CategoryItem,
+  MediaFileRecord,
   OrderEntry,
   PartnerRestaurant,
   Product,
@@ -311,6 +314,12 @@ export default function App() {
   const [refImageBase64, setRefImageBase64] = useState<string | null>(null);
   const [refImageMime, setRefImageMime] = useState<string>("image/jpeg");
   const [customCakeImageUrl, setCustomCakeImageUrl] = useState<string | null>(null);
+  const [customCakeMediaId, setCustomCakeMediaId] = useState<number | null>(null);
+  const [uploadedMediaFiles, setUploadedMediaFiles] = useState<MediaFileRecord[]>([]);
+  const [orderAttachmentIds, setOrderAttachmentIds] = useState<number[]>([]);
+  const [deletingAiCakeId, setDeletingAiCakeId] = useState<number | null>(null);
+  const [deletingMediaId, setDeletingMediaId] = useState<number | null>(null);
+  const [isUploadingOrderFile, setIsUploadingOrderFile] = useState<boolean>(false);
   const [generatedCakeResult, setGeneratedCakeResult] = useState<AiCakeRecord | null>(null);
   const [aiCakesList, setAiCakesList] = useState<AiCakeRecord[]>([]);
   const [isGeneratingAiCake, setIsGeneratingAiCake] = useState<boolean>(false);
@@ -338,6 +347,7 @@ export default function App() {
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const cakePhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const orderAttachmentInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     authTokenRef.current = authToken;
@@ -678,6 +688,14 @@ export default function App() {
       if (Array.isArray(data.aiCakes)) {
         setAiCakesList(data.aiCakes);
       }
+
+      if (Array.isArray(data.mediaFiles)) {
+        setUploadedMediaFiles(data.mediaFiles);
+        const validIds = new Set(data.mediaFiles.map((m: MediaFileRecord) => Number(m.id)));
+        setOrderAttachmentIds((prev) => prev.filter((id) => validIds.has(id)));
+      } else {
+        setUploadedMediaFiles([]);
+      }
     } catch {
       setDbConnected(false);
     } finally {
@@ -780,18 +798,26 @@ export default function App() {
 
   const handleBlobFileUpload = async (
     file: File,
-    purpose: "avatar" | "custom_cake"
+    purpose: "avatar" | "custom_cake" | "general"
   ) => {
-    if (!file.type.startsWith("image/")) {
-      showToastMsg("Faqat rasm fayli tanlang");
+    const isImage = file.type.startsWith("image/");
+    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+
+    if (purpose === "avatar" && !isImage) {
+      showToastMsg("Profil uchun faqat rasm fayli tanlang");
+      return;
+    }
+    if (purpose !== "avatar" && !isImage && !isPdf) {
+      showToastMsg("Faqat rasm (JPG, PNG, WEBP) yoki PDF fayl yuklang");
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
-      showToastMsg("Rasm hajmi 5 MB dan oshmasligi kerak");
+      showToastMsg("Fayl hajmi 5 MB dan oshmasligi kerak");
       return;
     }
 
     if (purpose === "avatar") setIsUploadingAvatar(true);
+    if (purpose === "general") setIsUploadingOrderFile(true);
 
     try {
       const dataBase64 = await new Promise<string>((resolve, reject) => {
@@ -801,19 +827,26 @@ export default function App() {
         reader.readAsDataURL(file);
       });
 
-      if (purpose === "custom_cake") {
+      const resolvedContentType = file.type || (isPdf ? "application/pdf" : "image/jpeg");
+
+      if (purpose === "custom_cake" && isImage) {
         setRefImageBase64(dataBase64);
-        setRefImageMime(file.type || "image/jpeg");
+        setRefImageMime(resolvedContentType);
       }
 
       const activeToken = await ensureSessionToken();
+      if (!activeToken) {
+        showToastMsg("Fayl yuklash uchun avval sessiyaga ulaning");
+        return;
+      }
+
       const res = await fetch("/api/blob/upload", {
         method: "POST",
         headers: buildAuthHeaders(activeToken),
         credentials: "include",
         body: JSON.stringify({
           dataBase64,
-          contentType: file.type,
+          contentType: resolvedContentType,
           originalName: file.name,
           purpose,
         }),
@@ -821,23 +854,160 @@ export default function App() {
       const data = await res.json();
 
       if (!res.ok) {
-        if (purpose === "avatar") {
-          showToastMsg(data.error || "Blob yuklashda xatolik");
-        }
+        showToastMsg(data.error || "Fayl yuklashda xatolik yuz berdi");
         return;
+      }
+
+      const createdMedia: MediaFileRecord | undefined = data.media
+        ? {
+            id: Number(data.media.id),
+            userId: data.media.userId ?? null,
+            fileName: data.media.fileName || file.name,
+            contentType: data.media.contentType || resolvedContentType,
+            sizeBytes: Number(data.media.sizeBytes || file.size),
+            blobUrl: data.media.blobUrl || data.url,
+            blobPathname: data.media.blobPathname || data.pathname || "",
+            purpose: data.media.purpose || purpose,
+            createdAt: data.media.createdAt,
+          }
+        : undefined;
+
+      if (createdMedia) {
+        setUploadedMediaFiles((prev) => [
+          createdMedia,
+          ...prev.filter((m) => m.id !== createdMedia.id),
+        ]);
       }
 
       if (purpose === "avatar") {
         setUserAvatar(data.url);
-        showToastMsg("Profil rasmi Vercel Blob bazasiga saqlandi!");
-      } else {
-        setCustomCakeImageUrl(data.url);
-        showToastMsg("Namuna rasm Vercel Blob'ga yuklandi!");
+        showToastMsg("Profil rasmi shaxsiy kabinetingizga saqlandi!");
+      } else if (purpose === "custom_cake") {
+        if (isImage) {
+          setCustomCakeImageUrl(data.url);
+          setCustomCakeMediaId(createdMedia?.id ?? null);
+          showToastMsg("Namuna rasm yuklandi (faqat sizga ko'rinadi)!");
+        } else if (createdMedia) {
+          setOrderAttachmentIds((prev) =>
+            prev.includes(createdMedia.id) ? prev : [...prev.slice(-9), createdMedia.id]
+          );
+          showToastMsg("PDF fayl shaxsiy ro'yxatingizga saqlandi!");
+        }
+      } else if (createdMedia) {
+        setOrderAttachmentIds((prev) =>
+          prev.includes(createdMedia.id) ? prev : [...prev.slice(-9), createdMedia.id]
+        );
+        showToastMsg("Fayl buyurtmaga biriktirildi (faqat Admin va Restoranga ko'rinadi)!");
       }
     } catch {
-      showToastMsg("Rasm yuklashda xatolik yuz berdi");
+      showToastMsg("Fayl yuklashda xatolik yuz berdi");
     } finally {
       if (purpose === "avatar") setIsUploadingAvatar(false);
+      if (purpose === "general") setIsUploadingOrderFile(false);
+    }
+  };
+
+  const toggleOrderAttachment = (mediaId: number) => {
+    setOrderAttachmentIds((prev) => {
+      if (prev.includes(mediaId)) {
+        return prev.filter((id) => id !== mediaId);
+      }
+      if (prev.length >= 10) {
+        showToastMsg("Bitta buyurtmaga eng ko'pi 10 ta fayl biriktirish mumkin");
+        return prev;
+      }
+      return [...prev, mediaId];
+    });
+  };
+
+  const handleDeleteMediaFile = async (mediaId: number) => {
+    setDeletingMediaId(mediaId);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("O'chirish uchun sessiya topilmadi");
+        return;
+      }
+      const target = uploadedMediaFiles.find((m) => m.id === mediaId);
+      const res = await fetch(`/api/blob/${mediaId}`, {
+        method: "DELETE",
+        headers: buildAuthHeaders(token, false),
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToastMsg(data.error || "Faylni o'chirib bo'lmadi");
+        return;
+      }
+
+      setUploadedMediaFiles((prev) => prev.filter((m) => m.id !== mediaId));
+      setOrderAttachmentIds((prev) => prev.filter((id) => id !== mediaId));
+      if (customCakeMediaId === mediaId || (target && customCakeImageUrl === target.blobUrl)) {
+        setCustomCakeMediaId(null);
+        setCustomCakeImageUrl(null);
+        setRefImageBase64(null);
+      }
+      if (target && userAvatar === target.blobUrl) {
+        setUserAvatar(DEFAULT_FOOD_IMAGE);
+      }
+      showToastMsg(
+        data.softHidden
+          ? "Fayl ro'yxatingizdan o'chirildi (buyurtma uchun Admin va Restoranda saqlandi)"
+          : "Fayl butunlay o'chirildi!"
+      );
+    } catch {
+      showToastMsg("Faylni o'chirishda tarmoq xatosi");
+    } finally {
+      setDeletingMediaId(null);
+    }
+  };
+
+  const handleClearRefPreview = async () => {
+    if (customCakeMediaId) {
+      await handleDeleteMediaFile(customCakeMediaId);
+      return;
+    }
+    setRefImageBase64(null);
+    setCustomCakeImageUrl(null);
+  };
+
+  const handleDeleteAiCake = async (cakeId: number) => {
+    setDeletingAiCakeId(cakeId);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("O'chirish uchun sessiya topilmadi");
+        return;
+      }
+      const targetCake = aiCakesList.find((c) => c.id === cakeId) || generatedCakeResult;
+      const res = await fetch(`/api/ai-cakes/${cakeId}`, {
+        method: "DELETE",
+        headers: buildAuthHeaders(token, false),
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToastMsg(data.error || "AI tort dizaynini o'chirib bo'lmadi");
+        return;
+      }
+
+      setAiCakesList((prev) => prev.filter((c) => c.id !== cakeId));
+      setGeneratedCakeResult((prev) => (prev?.id === cakeId ? null : prev));
+      setCartItemsList((prev) => prev.filter((item) => item.aiCakeId !== cakeId));
+      if (targetCake?.imageUrl) {
+        setUploadedMediaFiles((prev) =>
+          prev.filter((m) => m.blobUrl !== targetCake.imageUrl)
+        );
+      }
+      showToastMsg(
+        data.softHidden
+          ? "AI tort ro'yxatingizdan o'chirildi (buyurtma tarkibida saqlandi)"
+          : "AI tort dizayni va rasmi o'chirildi!"
+      );
+    } catch {
+      showToastMsg("AI tortni o'chirishda tarmoq xatosi");
+    } finally {
+      setDeletingAiCakeId(null);
     }
   };
 
@@ -1173,6 +1343,14 @@ export default function App() {
     setAiCakeError(null);
     try {
       const token = await ensureSessionToken();
+      if (!token) {
+        setAiCakeError("AI tort yaratish uchun sessiya ochib bo'lmadi.");
+        return;
+      }
+      const safeRefUrl =
+        customCakeImageUrl && customCakeImageUrl.startsWith("https://")
+          ? customCakeImageUrl
+          : undefined;
       const res = await fetch("/api/ai-cakes/generate", {
         method: "POST",
         headers: buildAuthHeaders(token),
@@ -1195,6 +1373,7 @@ export default function App() {
           model: selectedAiModel,
           referenceImageBase64: refImageBase64,
           referenceMimeType: refImageMime,
+          referenceImageUrl: safeRefUrl,
         }),
       });
       const data = await res.json();
@@ -1225,6 +1404,7 @@ export default function App() {
         aiModel: data.modelUsed || selectedAiModel,
         aiDescription: data.cake?.aiDescription || "",
         imageUrl: data.imageUrl,
+        referenceImageUrl: data.cake?.referenceImageUrl || safeRefUrl || null,
         price: Number(data.cake?.price || 0),
         estimatedMinPrice: Number(data.cake?.estimatedMinPrice || 0),
         estimatedMaxPrice: Number(data.cake?.estimatedMaxPrice || 0),
@@ -1241,9 +1421,19 @@ export default function App() {
       setGeneratedCakeResult(createdRecord);
       setSelectedQuoteRestaurantId(createdRecord.matchedRestaurantId ?? restaurantsList[0]?.id ?? null);
       setQuoteRequestNote("");
-      setCustomCakeImageUrl(data.imageUrl);
       setAiCakesList((prev) => [createdRecord, ...prev]);
-      showToastMsg("1 qatli AI dizayn yaratildi va mos restoran aniqlandi!");
+      showToastMsg("1 qatli AI dizayn yaratildi va faqat sizning galereyangizga saqlandi!");
+      fetch("/api/blob/list", {
+        headers: buildAuthHeaders(token, false),
+        credentials: "include",
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((listData) => {
+          if (listData && Array.isArray(listData.files)) {
+            setUploadedMediaFiles(listData.files);
+          }
+        })
+        .catch(() => {});
     } catch {
       setAiCakeError("Server bilan bog'lanishda xatolik yuz berdi.");
     } finally {
@@ -1442,6 +1632,7 @@ export default function App() {
           customerNote: customerNote.trim() || undefined,
           cakeInscription: cakeInscription.trim() || undefined,
           birthdayExtras,
+          attachmentMediaIds: orderAttachmentIds,
           items: snapshotItems,
         }),
       });
@@ -1496,6 +1687,7 @@ export default function App() {
           : "Buyurtma muvaffaqiyatli yaratildi!"
       );
       setCartItemsList([]);
+      setOrderAttachmentIds([]);
       setUseBonusInCart(false);
       setActiveCheckoutPromo(null);
       setCustomerNote("");
@@ -1547,6 +1739,13 @@ export default function App() {
     setCartItemsList([]);
     setOrdersList([]);
     setFavorites({});
+    setAiCakesList([]);
+    setGeneratedCakeResult(null);
+    setUploadedMediaFiles([]);
+    setOrderAttachmentIds([]);
+    setCustomCakeMediaId(null);
+    setCustomCakeImageUrl(null);
+    setRefImageBase64(null);
     showToastMsg("Hisobdan chiqildi");
   };
 
@@ -1694,6 +1893,24 @@ export default function App() {
                           {Number(q.estimatedMaxPrice || 0).toLocaleString()} so&apos;m
                         </p>
                         {q.prompt && <p className="text-[10px] text-gray-500 mt-1">{q.prompt}</p>}
+                        {q.referenceImageUrl && (
+                          <div className="mt-1.5 flex items-center gap-2">
+                            <img
+                              src={q.referenceImageUrl}
+                              alt="Mijoz namunasi"
+                              referrerPolicy="no-referrer"
+                              className="w-9 h-9 rounded-lg object-cover border border-amber-200"
+                            />
+                            <a
+                              href={q.referenceImageUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-bold text-[#6F3A17] hover:underline"
+                            >
+                              Mijoz namunasi (Ochish)
+                            </a>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -2224,6 +2441,16 @@ export default function App() {
           handleGenerateAiCake={handleGenerateAiCake}
           handleSubmitAiCakeQuote={handleSubmitAiCakeQuote}
           onUploadCakeRefImage={(file) => handleBlobFileUpload(file, "custom_cake")}
+          onClearRefPreview={handleClearRefPreview}
+          uploadedMediaFiles={uploadedMediaFiles}
+          orderAttachmentIds={orderAttachmentIds}
+          onToggleOrderAttachment={toggleOrderAttachment}
+          onUploadOrderFile={(file) => handleBlobFileUpload(file, "general")}
+          isUploadingOrderFile={isUploadingOrderFile}
+          onDeleteAiCake={handleDeleteAiCake}
+          deletingAiCakeId={deletingAiCakeId}
+          onDeleteMediaFile={handleDeleteMediaFile}
+          deletingMediaId={deletingMediaId}
           geminiAdvisorPrompt={geminiAdvisorPrompt}
           setGeminiAdvisorPrompt={setGeminiAdvisorPrompt}
           geminiAdvisorReply={geminiAdvisorReply}
@@ -2267,6 +2494,17 @@ export default function App() {
         <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
           {/* Dedicated Mobile App & Telegram Mini App Shell */}
           <main className="w-full h-full max-w-[440px] sm:h-[min(915px,calc(var(--app-vh)-2rem))] bg-[#FAF8F5] sm:rounded-[36px] shadow-[0_30px_70px_-15px_rgba(40,20,10,0.4)] relative overflow-hidden flex flex-col border-0 sm:border sm:border-amber-200/80">
+        <input
+          ref={orderAttachmentInputRef}
+          type="file"
+          accept="image/*,.pdf"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) handleBlobFileUpload(f, "general");
+            e.target.value = "";
+          }}
+        />
 
         {/* Pinned Top Header Section (Always Fixed) */}
         <header
@@ -3282,7 +3520,9 @@ export default function App() {
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Namuna rasm yuklash (ixtiyoriy)</label>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                    Namuna rasm yuklash (ixtiyoriy · faqat sizga ko&apos;rinadi)
+                  </label>
                   <input
                     ref={cakePhotoInputRef}
                     type="file"
@@ -3314,6 +3554,16 @@ export default function App() {
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
+                      <button
+                        type="button"
+                        disabled={customCakeMediaId !== null && deletingMediaId === customCakeMediaId}
+                        onClick={handleClearRefPreview}
+                        aria-label="Namuna rasmni o'chirish"
+                        className="absolute top-1.5 right-1.5 px-2 py-1 rounded-lg bg-rose-600/90 hover:bg-rose-700 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>O&apos;chirish</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -3347,18 +3597,33 @@ export default function App() {
 
               {generatedCakeResult && generatedCakeResult.imageUrl && (
                 <div className="bg-white rounded-[26px] p-4 border-2 border-amber-200 shadow-md space-y-3 animate-fadeIn">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-extrabold text-emerald-700 inline-flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4" />
                       <span>AI Tort Dizayni Tayyor!</span>
                     </span>
-                    <span className="text-[10px] font-bold bg-amber-100 text-[#6F3A17] px-2.5 py-0.5 rounded-full">
-                      {generatedCakeResult.aiModel === "black-forest-labs/FLUX.1-dev"
-                        ? "FLUX.1 Dev"
-                        : generatedCakeResult.aiModel === "gpt-image-2.5-flare"
-                        ? "GPT Image 2.5"
-                        : "FLUX.1 Schnell"}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-bold bg-amber-100 text-[#6F3A17] px-2.5 py-0.5 rounded-full">
+                        {generatedCakeResult.aiModel === "black-forest-labs/FLUX.1-dev"
+                          ? "FLUX.1 Dev"
+                          : generatedCakeResult.aiModel === "gpt-image-2.5-flare"
+                          ? "GPT Image 2.5"
+                          : "FLUX.1 Schnell"}
+                      </span>
+                      {generatedCakeResult.id && (
+                        <button
+                          type="button"
+                          disabled={deletingAiCakeId === generatedCakeResult.id}
+                          onClick={() =>
+                            generatedCakeResult.id && handleDeleteAiCake(generatedCakeResult.id)
+                          }
+                          aria-label="AI tortni o'chirish"
+                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="rounded-2xl overflow-hidden border border-[#EADBC9] aspect-square bg-[#FAF8F5]">
@@ -3572,6 +3837,20 @@ export default function App() {
                                   ? "Buyurtma"
                                   : "Ariza yo'q"}
                               </span>
+                              {cake.id && (
+                                <button
+                                  type="button"
+                                  disabled={deletingAiCakeId === cake.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (cake.id) handleDeleteAiCake(cake.id);
+                                  }}
+                                  aria-label="Dizaynni o'chirish"
+                                  className="absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-white/90 hover:bg-rose-600 text-rose-600 hover:text-white flex items-center justify-center shadow-xs transition cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
                             <div>
                               <p className="text-xs font-extrabold text-gray-900 truncate">{cake.flavor}</p>
@@ -3628,6 +3907,99 @@ export default function App() {
                   </div>
                 </section>
               )}
+
+              {/* Private User Uploaded Files Gallery */}
+              <section className="bg-white rounded-[24px] p-4 border border-[#EADBC9] shadow-2xs space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-black text-gray-900 uppercase tracking-wide">
+                      Mening yuklagan fayllarim
+                    </h3>
+                    <p className="text-[10.5px] text-gray-500 mt-0.5 leading-snug">
+                      Faqat sizga ko&apos;rinadi. Buyurtmaga biriktirsangiz, faqat Admin va Restoran ko&apos;radi.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isUploadingOrderFile}
+                    onClick={() => orderAttachmentInputRef.current?.click()}
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10.5px] font-extrabold text-[#5B2E10] inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Paperclip className="w-3 h-3" />
+                    <span>{isUploadingOrderFile ? "..." : "+ Fayl"}</span>
+                  </button>
+                </div>
+
+                {uploadedMediaFiles.length === 0 ? (
+                  <p className="text-[11px] text-gray-400 text-center py-3 bg-[#FAF8F5] rounded-xl border border-[#F2E8DC]">
+                    Hozircha yuklangan shaxsiy fayllar yo&apos;q.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {uploadedMediaFiles.map((file) => {
+                      const isPdf =
+                        file.contentType === "application/pdf" ||
+                        file.blobUrl.toLowerCase().endsWith(".pdf");
+                      const isAttached = orderAttachmentIds.includes(file.id);
+                      const purposeLabel =
+                        file.purpose === "ai_cake"
+                          ? "AI tort"
+                          : file.purpose === "custom_cake"
+                          ? "Namuna"
+                          : file.purpose === "avatar"
+                          ? "Profil"
+                          : "Buyurtma fayli";
+                      return (
+                        <div
+                          key={file.id}
+                          className="p-2 rounded-xl bg-[#FAF8F5] border border-[#EADBC9] flex items-center gap-2.5"
+                        >
+                          {isPdf ? (
+                            <div className="w-10 h-10 rounded-lg bg-amber-100 text-[#5B2E10] flex items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4" />
+                            </div>
+                          ) : (
+                            <img
+                              src={file.blobUrl}
+                              alt={file.fileName}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-10 rounded-lg object-cover border border-[#EADBC9] shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[11px] font-bold text-gray-900 truncate">
+                              {file.fileName}
+                            </p>
+                            <p className="text-[9.5px] text-gray-500 tabular-nums">
+                              {purposeLabel} · {Math.max(1, Math.round(file.sizeBytes / 1024))} KB
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleOrderAttachment(file.id)}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer shrink-0 ${
+                              isAttached
+                                ? "bg-emerald-600 text-white border-emerald-600"
+                                : "bg-white text-[#5B2E10] border-[#E7D5C3]"
+                            }`}
+                          >
+                            {isAttached ? "Savatda" : "Biriktir"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingMediaId === file.id}
+                            onClick={() => handleDeleteMediaFile(file.id)}
+                            aria-label="Faylni o'chirish"
+                            className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             </div>
           )}
 
@@ -4071,6 +4443,67 @@ export default function App() {
                               );
                             })}
                           </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="border-t border-gray-100 pt-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">
+                            Buyurtmaga fayl / namuna biriktirish
+                          </p>
+                          <p className="text-[10px] text-gray-500">
+                            Faqat Admin va Restoranga ko&apos;rinadi ({orderAttachmentIds.length} ta tanlandi)
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isUploadingOrderFile}
+                          onClick={() => orderAttachmentInputRef.current?.click()}
+                          className="px-2.5 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10.5px] font-extrabold text-[#5B2E10] inline-flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          <Paperclip className="w-3 h-3" />
+                          <span>{isUploadingOrderFile ? "Yuklanmoqda..." : "+ Fayl yuklash"}</span>
+                        </button>
+                      </div>
+                      {uploadedMediaFiles.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {uploadedMediaFiles.slice(0, 8).map((file) => {
+                            const selected = orderAttachmentIds.includes(file.id);
+                            return (
+                              <div
+                                key={file.id}
+                                className={`inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-xl border text-[10.5px] font-semibold ${
+                                  selected
+                                    ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                                    : "bg-[#FAF8F5] text-gray-700 border-[#E7D5C3]"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => toggleOrderAttachment(file.id)}
+                                  className="max-w-[140px] truncate cursor-pointer text-left"
+                                >
+                                  {selected ? "✓ " : "+ "}
+                                  {file.fileName}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingMediaId === file.id}
+                                  onClick={() => handleDeleteMediaFile(file.id)}
+                                  aria-label="Faylni o'chirish"
+                                  className={`p-1 rounded-lg cursor-pointer ${
+                                    selected
+                                      ? "hover:bg-white/20 text-amber-200"
+                                      : "hover:bg-rose-100 text-rose-600"
+                                  }`}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>

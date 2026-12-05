@@ -928,7 +928,7 @@ export async function showAiCakeHub(params: {
   const myCakes = await db
     .select()
     .from(aiCakes)
-    .where(eq(aiCakes.userId, userId))
+    .where(and(eq(aiCakes.userId, userId), eq(aiCakes.deletedByUser, false)))
     .orderBy(desc(aiCakes.createdAt));
 
   const quotedCount = myCakes.filter((c) => c.quoteStatus === "quoted").length;
@@ -1065,7 +1065,11 @@ async function showAiCakeGallery(params: {
   const { chatId, messageId, hasPhotoInOriginal, userId, publicOrigin } = params;
   const db = getDb();
   const [cakes, allRests] = await Promise.all([
-    db.select().from(aiCakes).where(eq(aiCakes.userId, userId)).orderBy(desc(aiCakes.createdAt)),
+    db
+      .select()
+      .from(aiCakes)
+      .where(and(eq(aiCakes.userId, userId), eq(aiCakes.deletedByUser, false)))
+      .orderBy(desc(aiCakes.createdAt)),
     db.select().from(restaurants),
   ]);
 

@@ -14,6 +14,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  FileText,
   FolderOpen,
   HardDrive,
   ImagePlus,
@@ -2765,6 +2766,30 @@ export default function AdminPanel({
                                   <span className="font-semibold">Izoh:</span> {cake.prompt}
                                 </p>
                               )}
+                              {cake.referenceImageUrl && (
+                                <div className="p-2 bg-amber-50/70 border border-amber-200 rounded-lg flex items-center gap-2.5">
+                                  <img
+                                    src={cake.referenceImageUrl}
+                                    alt="Mijoz namunasi"
+                                    referrerPolicy="no-referrer"
+                                    className="w-11 h-11 rounded-md object-cover border border-amber-200 shrink-0"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-[11px] font-semibold text-amber-950">
+                                      Mijoz yuklagan namuna
+                                    </div>
+                                    <a
+                                      href={cake.referenceImageUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B2E10] hover:underline"
+                                    >
+                                      <span>To&apos;liq ochish</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  </div>
+                                </div>
+                              )}
                               <div className="text-[11px] text-slate-500">
                                 Mijoz: {cake.creatorName} {cake.creatorPhone ? `(${cake.creatorPhone})` : ""}
                               </div>
@@ -4175,6 +4200,69 @@ export default function AdminPanel({
                   <span>Nusxalash</span>
                 </button>
               </div>
+              {Array.isArray(selectedOrder.attachmentsJson) &&
+                selectedOrder.attachmentsJson.length > 0 && (
+                  <div className="pt-2 space-y-2">
+                    <p className="font-semibold text-slate-700">
+                      Buyurtmaga biriktirilgan fayllar va dizaynlar (
+                      {selectedOrder.attachmentsJson.length}):
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {selectedOrder.attachmentsJson.map((att: any, idx: number) => {
+                        const safeUrl =
+                          typeof att?.url === "string" &&
+                          (att.url.startsWith("https://") || att.url.startsWith("http://"))
+                            ? att.url
+                            : "";
+                        const isPdf =
+                          att?.mimeType === "application/pdf" ||
+                          safeUrl.toLowerCase().endsWith(".pdf");
+                        return (
+                          <div
+                            key={`${att?.url || idx}-${idx}`}
+                            className="p-2 bg-slate-50 border border-slate-200 rounded-lg flex items-center gap-2.5"
+                          >
+                            {isPdf || !safeUrl ? (
+                              <div className="w-11 h-11 rounded-md bg-amber-100 text-[#5B2E10] flex items-center justify-center shrink-0">
+                                <FileText className="w-5 h-5" />
+                              </div>
+                            ) : (
+                              <img
+                                src={safeUrl}
+                                alt={att?.fileName || "Biriktirilgan rasm"}
+                                referrerPolicy="no-referrer"
+                                className="w-11 h-11 rounded-md object-cover border border-slate-200 shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-slate-800 truncate">
+                                {att?.fileName || `Fayl #${idx + 1}`}
+                              </div>
+                              {att?.source && (
+                                <div className="text-[10px] text-slate-500">
+                                  {att.source === "ai_cake"
+                                    ? "AI tort dizayni"
+                                    : "Mijoz yuklagan fayl"}
+                                </div>
+                              )}
+                              {safeUrl && (
+                                <a
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B2E10] hover:underline mt-0.5"
+                                >
+                                  <span>{isPdf ? "PDF ochish" : "To'liq ko'rish"}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">
@@ -4638,6 +4726,29 @@ export default function AdminPanel({
                 referrerPolicy="no-referrer"
                 className="w-full h-44 object-cover rounded-xl border border-slate-200"
               />
+            )}
+
+            {quoteTargetCake.referenceImageUrl && (
+              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-3">
+                <img
+                  src={quoteTargetCake.referenceImageUrl}
+                  alt="Mijoz namunasi"
+                  referrerPolicy="no-referrer"
+                  className="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-slate-800">Mijoz yuklagan namuna rasm</div>
+                  <a
+                    href={quoteTargetCake.referenceImageUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B2E10] hover:underline mt-0.5"
+                  >
+                    <span>To&apos;liq ko&apos;rish</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
             )}
 
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-1">

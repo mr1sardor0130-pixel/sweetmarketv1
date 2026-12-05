@@ -324,6 +324,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS cake_inscription TEXT`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS birthday_extras_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS birthday_extras_total INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS attachments_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
 
     await sql`
@@ -375,6 +376,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS cake_shape TEXT DEFAULT 'Dumaloq'`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS filling TEXT`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS sweetness_level TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS reference_image_url TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS deleted_by_user BOOLEAN NOT NULL DEFAULT FALSE`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS promo_codes (
@@ -465,9 +468,11 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         blob_url TEXT NOT NULL,
         blob_pathname TEXT NOT NULL,
         purpose TEXT NOT NULL DEFAULT 'general',
+        deleted_by_user BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE media_files ADD COLUMN IF NOT EXISTS deleted_by_user BOOLEAN NOT NULL DEFAULT FALSE`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS audit_logs (

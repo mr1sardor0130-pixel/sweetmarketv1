@@ -7,6 +7,7 @@ const ALLOWED_MIME_TO_EXT: Record<string, string> = {
   "image/png": "png",
   "image/webp": "webp",
   "image/gif": "gif",
+  "application/pdf": "pdf",
 };
 
 const ALLOWED_PURPOSES = new Set([
@@ -53,7 +54,7 @@ export async function uploadImageToBlob(input: BlobUploadInput) {
   const normalizedType = input.contentType.toLowerCase().trim();
   const ext = ALLOWED_MIME_TO_EXT[normalizedType];
   if (!ext) {
-    throw new Error("Faqat JPG, PNG, WEBP yoki GIF rasm yuklash mumkin.");
+    throw new Error("Faqat JPG, PNG, WEBP, GIF rasm yoki PDF fayl yuklash mumkin.");
   }
 
   const rawBase64 = input.dataBase64.includes(",")
