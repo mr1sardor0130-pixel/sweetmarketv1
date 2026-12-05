@@ -159,6 +159,7 @@ export default function AdminPanel({
   const [banners, setBanners] = useState<any[]>([]);
   const [mediaFiles, setMediaFiles] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>(null);
+  const [slotsInputText, setSlotsInputText] = useState<string | null>(null);
 
   // AI Cake Quote & Partner Restaurant forms
   const [aiCakeStatusFilter, setAiCakeStatusFilter] = useState<string>("all");
@@ -1502,6 +1503,19 @@ export default function AdminPanel({
                                     ? ord.itemsJson.map((i: any) => `${i.name} ×${i.quantity}`).join(", ")
                                     : "-"}
                                 </div>
+                                {ord.deliverySpeed === "pickup" && (
+                                  <div className="text-[10.5px] font-semibold text-emerald-700 mt-0.5">
+                                    O&apos;zim olib ketaman
+                                    {Number(ord.pickupBonusAwarded || 0) > 0
+                                      ? ` (+${Number(ord.pickupBonusAwarded).toLocaleString()} sovg'a)`
+                                      : ""}
+                                  </div>
+                                )}
+                                {ord.scheduledDeliveryAt && (
+                                  <div className="text-[10.5px] font-semibold text-amber-800 mt-0.5 tabular-nums">
+                                    Vaqt: {ord.scheduledDeliveryAt}
+                                  </div>
+                                )}
                               </td>
                               <td className="px-4 py-3">
                                 <span className="text-slate-700 font-medium">{ord.paymentMethod}</span>
@@ -2159,7 +2173,7 @@ export default function AdminPanel({
                       required
                       value={restForm.specialtiesText}
                       onChange={(e) => setRestForm((p) => ({ ...p, specialtiesText: e.target.value }))}
-                      placeholder="shokoladli, 3 qavatli, to'y, medovik, pista"
+                      placeholder="shokoladli, 1 qatli, to'y, medovik, pista, savat shirinliklari"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                     />
                   </div>
@@ -3463,11 +3477,24 @@ export default function AdminPanel({
                     onSubmit={async (e) => {
                       e.preventDefault();
                       try {
+                        const rawSlots =
+                          slotsInputText ??
+                          (Array.isArray(settings.selfDeliveryTimeSlots)
+                            ? settings.selfDeliveryTimeSlots.join(", ")
+                            : "09:00 – 12:00, 12:00 – 15:00, 15:00 – 18:00, 18:00 – 21:00, 21:00 – 23:00");
+                        const parsedSlots = rawSlots
+                          .split(",")
+                          .map((s: string) => s.trim())
+                          .filter(Boolean);
                         const res = await apiFetch("/api/admin/settings", {
                           method: "PATCH",
-                          body: JSON.stringify(settings),
+                          body: JSON.stringify({
+                            ...settings,
+                            selfDeliveryTimeSlots: parsedSlots.length ? parsedSlots : undefined,
+                          }),
                         });
                         setSettings(res.settings);
+                        setSlotsInputText(null);
                         showToast("Sozlamalar saqlandi!");
                       } catch (err: any) {
                         showToast(err.message);
@@ -3636,6 +3663,145 @@ export default function AdminPanel({
                             setSettings({ ...settings, cashbackPercent: Number(e.target.value) })
                           }
                           className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    {/* O'zim olib ketaman bonusi & O'zimiz yetkazamiz standarti */}
+                    <div className="pt-3 border-t border-slate-200 space-y-3">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        O&apos;zim olib ketaman bonusi va O&apos;zimiz yetkazamiz standarti
+                      </p>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-semibold text-emerald-800 mb-1">
+                            O&apos;zim olib ketaman bonusi (so&apos;m — mijozga sovg&apos;a)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={settings.pickupBonusAmount ?? 3400}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                pickupBonusAmount: Math.max(0, Number(e.target.value)),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-emerald-50/50 border border-emerald-200 rounded-lg tabular-nums font-semibold text-emerald-950"
+                          />
+                          <p className="text-[10.5px] text-slate-500 mt-1">
+                            Mijoz o&apos;zi olib ketsa yetkazish 0 so&apos;m va hisobiga ushbu bonus qo&apos;shiladi.
+                          </p>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            O&apos;zimiz yetkazish (Vaqtli) tarifi (so&apos;m)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={settings.scheduledDeliveryFee ?? 12000}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                scheduledDeliveryFee: Math.max(0, Number(e.target.value)),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Tayyor tort min (daq)
+                          </label>
+                          <input
+                            type="number"
+                            min={15}
+                            max={180}
+                            value={settings.readyCakeMinMinutes ?? 45}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                readyCakeMinMinutes: Number(e.target.value),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-emerald-50/40 border border-emerald-200 rounded-lg tabular-nums font-semibold text-emerald-950"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Maxsus tort min (soat)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={72}
+                            value={settings.selfDeliveryMinHours ?? 3}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                selfDeliveryMinHours: Number(e.target.value),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Standart oyna (soat)
+                          </label>
+                          <input
+                            type="number"
+                            min={3}
+                            max={72}
+                            value={settings.selfDeliveryStandardHoursMax ?? 24}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                selfDeliveryStandardHoursMax: Number(e.target.value),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Max oldindan (kun)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={30}
+                            value={settings.selfDeliveryMaxDays ?? 10}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                selfDeliveryMaxDays: Number(e.target.value),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          Mijoz tanlaydigan vaqt oraliqlari (vergul bilan ajrating)
+                        </label>
+                        <input
+                          type="text"
+                          value={
+                            slotsInputText ??
+                            (Array.isArray(settings.selfDeliveryTimeSlots)
+                              ? settings.selfDeliveryTimeSlots.join(", ")
+                              : "09:00 – 12:00, 12:00 – 15:00, 15:00 – 18:00, 18:00 – 21:00, 21:00 – 23:00")
+                          }
+                          onChange={(e) => setSlotsInputText(e.target.value)}
+                          placeholder="09:00 – 12:00, 12:00 – 15:00, 15:00 – 18:00, 18:00 – 21:00"
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                         />
                       </div>
                     </div>
@@ -3953,9 +4119,62 @@ export default function AdminPanel({
                   </span>
                 </div>
               </div>
-              <p className="text-slate-600">
-                <span className="font-semibold">Manzil:</span> {selectedOrder.deliveryAddress}
-              </p>
+              <div className="flex items-start justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <div className="space-y-1 text-slate-700">
+                  <p>
+                    <span className="font-semibold">Manzil:</span> {selectedOrder.deliveryAddress}
+                  </p>
+                  <p>
+                    <span className="font-semibold">To&apos;lov holati:</span>{" "}
+                    <span className={selectedOrder.paymentStatus === "paid" ? "text-emerald-700 font-bold" : "text-amber-700 font-semibold"}>
+                      {selectedOrder.paymentStatus === "paid" ? "To'langan (TolovGo)" : "To'lov kutilmoqda"}
+                    </span>
+                  </p>
+                  {selectedOrder.cakeInscription && (
+                    <p className="text-amber-900 font-semibold">
+                      Tortga yozuv: &quot;{selectedOrder.cakeInscription}&quot;
+                    </p>
+                  )}
+                  {Array.isArray(selectedOrder.birthdayExtrasJson) && selectedOrder.birthdayExtrasJson.length > 0 && (
+                    <p className="text-slate-700 font-semibold">
+                      Bayram qo&apos;shimchalari: {selectedOrder.birthdayExtrasJson.join(", ")} (+
+                      {Number(selectedOrder.birthdayExtrasTotal || 0).toLocaleString()} so&apos;m)
+                    </p>
+                  )}
+                  {selectedOrder.scheduledDeliveryAt && (
+                    <p className="text-amber-800 font-semibold tabular-nums">
+                      Belgilangan vaqt: {selectedOrder.scheduledDeliveryAt}
+                    </p>
+                  )}
+                  {Number(selectedOrder.pickupBonusAwarded || 0) > 0 && (
+                    <p className="text-emerald-700 font-semibold tabular-nums">
+                      O&apos;zim olib ketaman bonusi: +{Number(selectedOrder.pickupBonusAwarded).toLocaleString()} so&apos;m
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const summaryText = [
+                      `Buyurtma: ${selectedOrder.orderNumber}`,
+                      `Mijoz: ${selectedOrder.customerName} (${selectedOrder.phone || "Raqamsiz"})`,
+                      `Manzil: ${selectedOrder.deliveryAddress}`,
+                      selectedOrder.scheduledDeliveryAt
+                        ? `Vaqt: ${selectedOrder.scheduledDeliveryAt}`
+                        : null,
+                      `Summa: ${Number(selectedOrder.totalAmount).toLocaleString()} so'm (${selectedOrder.paymentMethod})`,
+                    ]
+                      .filter(Boolean)
+                      .join("\n");
+                    navigator.clipboard?.writeText(summaryText);
+                    showToast("Kuryer uchun ma'lumot nusxalandi!");
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Nusxalash</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">

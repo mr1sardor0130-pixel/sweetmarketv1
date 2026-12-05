@@ -48,6 +48,13 @@ export interface StoreSettingsData {
   serviceFeePercent: number;
   serviceFeeMax: number;
   cashbackPercent: number;
+  pickupBonusAmount: number;
+  scheduledDeliveryFee: number;
+  readyCakeMinMinutes: number;
+  selfDeliveryMinHours: number;
+  selfDeliveryStandardHoursMax: number;
+  selfDeliveryMaxDays: number;
+  selfDeliveryTimeSlots: string[];
   aiImageModel: string;
 }
 
@@ -59,10 +66,14 @@ export interface PartnerRestaurant {
   address: string;
   phone?: string | null;
   logoUrl?: string | null;
+  bannerImageUrl?: string | null;
   isVerified?: boolean;
   workingHours?: string;
   isAcceptingOrders?: boolean;
   minOrderAmount?: number;
+  pickupAddressNote?: string | null;
+  selfDeliveryEnabled?: boolean;
+  customDeliveryHoursMin?: number;
   specialties: string[];
   rating: string;
   isActive: boolean;
@@ -73,8 +84,11 @@ export interface AiCakeRecord {
   flavor: string;
   size: string;
   topping: string;
+  cakeCategory?: string;
   occasion?: string;
   prompt?: string | null;
+  inscriptionText?: string | null;
+  birthdayExtras?: string[];
   aiModel?: string;
   aiDescription?: string;
   imageUrl?: string | null;
@@ -120,6 +134,15 @@ export interface OrderEntry {
   dateLabel: string;
   image: string;
   deliveryAddress: string;
+  deliverySpeed?: string;
+  scheduledDeliveryAt?: string | null;
+  pickupBonusAwarded?: number;
   paymentMethod: string;
+  paymentStatus?: string;
+  tolovgoOrderId?: string | null;
+  tolovgoPayUrl?: string | null;
+  cakeInscription?: string | null;
+  birthdayExtras?: string[];
+  birthdayExtrasTotal?: number;
   items: { name: string; quantity: number; unitPrice: number; image?: string }[];
 }

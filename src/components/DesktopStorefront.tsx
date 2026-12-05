@@ -4,7 +4,6 @@ import {
   ArrowRight,
   ArrowUpDown,
   BadgeCheck,
-  Banknote,
   Bell,
   Bookmark,
   BrainCircuit,
@@ -47,6 +46,12 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import {
+  AI_CAKE_CATEGORIES,
+  AI_CAKE_SIZES,
+  ALLOWED_ONLINE_PAYMENTS,
+  BIRTHDAY_EXTRAS,
+} from "../lib/cakeRules";
 import type {
   ActiveCheckoutPromo,
   AiCakeRecord,
@@ -90,19 +95,34 @@ export interface DesktopStorefrontProps {
   cartItemsList: CartEntry[];
   cartCount: number;
   cartSubtotal: number;
+  hasCustomAiCakeInCart: boolean;
   deliveryFee: number;
   serviceFee: number;
   appliedBonus: number;
   promoDiscountAmount: number;
   cartTotal: number;
-  deliverySpeed: "fast" | "medium" | "slow";
-  setDeliverySpeed: (speed: "fast" | "medium" | "slow") => void;
+  deliverySpeed: "fast" | "medium" | "slow" | "scheduled" | "pickup";
+  setDeliverySpeed: (speed: "fast" | "medium" | "slow" | "scheduled" | "pickup") => void;
+  scheduledDate: string;
+  setScheduledDate: (d: string) => void;
+  scheduledTimeSlot: string;
+  setScheduledTimeSlot: (slot: string) => void;
   paymentMethod: string;
   setPaymentMethod: (method: string) => void;
+  tolovgoConfigured: boolean;
+  checkingPaymentOrder: string | null;
+  handleCheckTolovGoStatus: (orderNumber: string) => Promise<void>;
   useBonusInCart: boolean;
   setUseBonusInCart: (fn: (prev: boolean) => boolean) => void;
   customerNote: string;
   setCustomerNote: (note: string) => void;
+  cakeInscription: string;
+  setCakeInscription: (v: string) => void;
+  birthdayExtras: string[];
+  toggleBirthdayExtra: (extraId: string) => void;
+  birthdayExtrasTotal: number;
+  showCartBirthdayExtras: boolean;
+  setShowCartBirthdayExtras: React.Dispatch<React.SetStateAction<boolean>>;
   activeCheckoutPromo: ActiveCheckoutPromo | null;
   isPlacingOrder: boolean;
   addToCart: (
@@ -119,6 +139,8 @@ export interface DesktopStorefrontProps {
   orderFilter: "all" | "active" | "done";
   setOrderFilter: (f: "all" | "active" | "done") => void;
   handleReorder: (ord: OrderEntry) => Promise<void>;
+  cakeCategory: string;
+  setCakeCategory: (v: string) => void;
   cakeFlavor: string;
   setCakeFlavor: (v: string) => void;
   cakeSize: string;
@@ -217,6 +239,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     cartItemsList,
     cartCount,
     cartSubtotal,
+    hasCustomAiCakeInCart,
     deliveryFee,
     serviceFee,
     appliedBonus,
@@ -224,12 +247,26 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     cartTotal,
     deliverySpeed,
     setDeliverySpeed,
+    scheduledDate,
+    setScheduledDate,
+    scheduledTimeSlot,
+    setScheduledTimeSlot,
     paymentMethod,
     setPaymentMethod,
+    tolovgoConfigured,
+    checkingPaymentOrder,
+    handleCheckTolovGoStatus,
     useBonusInCart,
     setUseBonusInCart,
     customerNote,
     setCustomerNote,
+    cakeInscription,
+    setCakeInscription,
+    birthdayExtras,
+    toggleBirthdayExtra,
+    birthdayExtrasTotal,
+    showCartBirthdayExtras,
+    setShowCartBirthdayExtras,
     activeCheckoutPromo,
     isPlacingOrder,
     addToCart,
@@ -240,6 +277,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     orderFilter,
     setOrderFilter,
     handleReorder,
+    cakeCategory,
+    setCakeCategory,
     cakeFlavor,
     setCakeFlavor,
     cakeSize,
@@ -509,10 +548,10 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               </button>
             </div>
 
-            {/* Delivery Speed Tier */}
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
-                Yetkazib berish tezligi
+            {/* Delivery Speed & Pickup Tier */}
+            <div className="space-y-2.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                Yetkazib berish va olib ketish usuli
               </p>
               <div className="grid grid-cols-3 gap-2">
                 {[
@@ -575,15 +614,157 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   );
                 })}
               </div>
+
+              <div className="grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeliverySpeed("scheduled")}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-3 ${
+                    deliverySpeed === "scheduled"
+                      ? "bg-[#4B2510] text-white border-[#4B2510]"
+                      : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[12.5px] font-bold">
+                      <Calendar className="w-3.5 h-3.5 shrink-0" />
+                      <span>O&apos;zimiz yetkazamiz (Vaqt belgilash)</span>
+                    </div>
+                    <p className={`text-[11px] mt-0.5 ${deliverySpeed === "scheduled" ? "text-amber-100" : "text-[#6E5647]"}`}>
+                      {!hasCustomAiCakeInCart
+                        ? `Tayyor tort: ${storeSettings.readyCakeMinMinutes ?? 45} daqiqadan – ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`
+                        : `${storeSettings.selfDeliveryMinHours ?? 3} soatdan ${storeSettings.selfDeliveryStandardHoursMax ?? 24} soatgacha yoki ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`}
+                    </p>
+                  </div>
+                  <span className={`text-[12px] font-bold tabular-nums shrink-0 ${deliverySpeed === "scheduled" ? "text-amber-300" : "text-[#4B2510]"}`}>
+                    {cartSubtotal >= storeSettings.freeDeliveryThreshold
+                      ? "Bepul"
+                      : formatPrice(storeSettings.scheduledDeliveryFee ?? 12000)}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDeliverySpeed("pickup")}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-3 ${
+                    deliverySpeed === "pickup"
+                      ? "bg-emerald-700 text-white border-emerald-700"
+                      : "bg-emerald-50/70 text-emerald-950 border-emerald-200 hover:bg-emerald-50"
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[12.5px] font-bold">
+                      <Store className="w-3.5 h-3.5 shrink-0" />
+                      <span>O&apos;zim olib ketaman · 0 so&apos;m</span>
+                    </div>
+                    <p className={`text-[11px] mt-0.5 font-medium ${deliverySpeed === "pickup" ? "text-emerald-100" : "text-emerald-700"}`}>
+                      {(storeSettings.pickupBonusAmount ?? 3400) > 0
+                        ? `Sizga +${formatPrice(storeSettings.pickupBonusAmount ?? 3400)} bonus sovg'a beramiz!`
+                        : "Do'kon punktidan o'zingiz bepul olib ketasiz"}
+                    </p>
+                  </div>
+                  {(storeSettings.pickupBonusAmount ?? 3400) > 0 && (
+                    <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 tabular-nums ${
+                      deliverySpeed === "pickup" ? "bg-white text-emerald-800" : "bg-emerald-600 text-white"
+                    }`}>
+                      +{formatPrice(storeSettings.pickupBonusAmount ?? 3400)} sovg&apos;a
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {deliverySpeed === "scheduled" && (
+                <div className="bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-bold text-[#3B1B0B]">
+                      Yetkazib berish sanasi va soati
+                    </span>
+                    <span className="text-[11px] text-[#6E5647]">
+                      {!hasCustomAiCakeInCart
+                        ? `Min ${storeSettings.readyCakeMinMinutes ?? 45} daq`
+                        : `Min ${storeSettings.selfDeliveryMinHours ?? 3} soat`} · Max {storeSettings.selfDeliveryMaxDays ?? 10} kun
+                    </span>
+                  </div>
+                  <input
+                    type="date"
+                    value={scheduledDate}
+                    min={new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10)}
+                    max={(() => {
+                      const d = new Date(Date.now() + 5 * 3600 * 1000);
+                      d.setUTCDate(d.getUTCDate() + Number(storeSettings.selfDeliveryMaxDays ?? 10));
+                      return d.toISOString().slice(0, 10);
+                    })()}
+                    onChange={(e) => setScheduledDate(e.target.value)}
+                    className="w-full bg-white border border-[#E0D2C1] rounded-lg px-3 py-2 text-[12.5px] font-semibold text-[#23140B]"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {!hasCustomAiCakeInCart && (() => {
+                      const quickSlot = `Tezkor (${storeSettings.readyCakeMinMinutes ?? 45} daq)`;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const todayStr = new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10);
+                            setScheduledDate(todayStr);
+                            setScheduledTimeSlot(quickSlot);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold border transition cursor-pointer tabular-nums ${
+                            scheduledTimeSlot === quickSlot
+                              ? "bg-emerald-700 text-white border-emerald-700"
+                              : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                          }`}
+                        >
+                          {quickSlot}
+                        </button>
+                      );
+                    })()}
+                    {(storeSettings.selfDeliveryTimeSlots?.length
+                      ? storeSettings.selfDeliveryTimeSlots
+                      : ["09:00 – 12:00", "12:00 – 15:00", "15:00 – 18:00", "18:00 – 21:00"]
+                    ).map((slot) => (
+                      <button
+                        key={slot}
+                        type="button"
+                        onClick={() => setScheduledTimeSlot(slot)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold border transition cursor-pointer tabular-nums ${
+                          scheduledTimeSlot === slot
+                            ? "bg-[#4B2510] text-white border-[#4B2510]"
+                            : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
+                        }`}
+                      >
+                        {slot}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {deliverySpeed === "pickup" && (storeSettings.pickupBonusAmount ?? 3400) > 0 && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-start gap-2.5 text-emerald-900">
+                  <Gift className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <p className="text-[12px] leading-snug font-medium">
+                    Buyurtma tasdiqlanganda hisobingizga{" "}
+                    <strong className="tabular-nums">
+                      +{formatPrice(storeSettings.pickupBonusAmount ?? 3400)}
+                    </strong>{" "}
+                    bonus sovg&apos;a qo&apos;shiladi (bu sizdan olinmaydi, biz sizga beramiz!).
+                  </p>
+                </div>
+              )}
             </div>
 
-            {/* Payment Method */}
+            {/* Payment Method (Online only via TolovGo.uz) */}
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
-                To&apos;lov usuli
-              </p>
+              <div className="flex items-center justify-between mb-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                  Onlayn to&apos;lov (TolovGo.uz)
+                </p>
+                <span className="text-[11px] font-semibold text-emerald-700">
+                  {tolovgoConfigured ? "TolovGo.uz faol" : "Xavfsiz onlayn to'lov"}
+                </span>
+              </div>
               <div className="grid grid-cols-2 gap-2">
-                {["Payme", "Click", "Uzcard / Humo", "Naqd pul"].map((method) => (
+                {ALLOWED_ONLINE_PAYMENTS.map((method) => (
                   <button
                     key={method}
                     type="button"
@@ -591,21 +772,72 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       setPaymentMethod(method);
                       patchProfileFields({ preferredPayment: method });
                     }}
-                    className={`px-3 py-2.5 rounded-xl text-[12.5px] font-semibold flex items-center gap-2 border transition cursor-pointer ${
+                    className={`px-3 py-2.5 rounded-xl text-[12px] font-semibold flex items-center gap-2 border transition cursor-pointer ${
                       paymentMethod === method
                         ? "bg-[#4B2510] text-white border-[#4B2510]"
                         : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
                     }`}
                   >
-                    {method === "Naqd pul" ? (
-                      <Banknote className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <CreditCard className="w-4 h-4 shrink-0" />
-                    )}
+                    <CreditCard className="w-4 h-4 shrink-0" />
                     <span className="truncate">{method}</span>
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Birthday Inscription & Extras (Clean Single-Line Toggle) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setShowCartBirthdayExtras((prev) => !prev)}
+                  className="text-[12.5px] font-bold text-[#4B2510] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Gift className="w-4 h-4" />
+                  <span>
+                    Tortga yozuv va bayram qo&apos;shimchalari
+                    {birthdayExtrasTotal > 0 ? ` (+${formatPrice(birthdayExtrasTotal)})` : ""}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCartBirthdayExtras((prev) => !prev)}
+                  className="text-[11.5px] font-semibold text-[#6E5647] hover:underline cursor-pointer"
+                >
+                  {showCartBirthdayExtras ? "Yopish" : "Tanlash"}
+                </button>
+              </div>
+              {(showCartBirthdayExtras || cakeInscription.trim().length > 0 || birthdayExtras.length > 0) && (
+                <div className="bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl p-3 space-y-2.5">
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={cakeInscription}
+                    onChange={(e) => setCakeInscription(e.target.value)}
+                    placeholder="Tort ustiga ism / tabrik yozuvi (max 40 belgi)..."
+                    className="w-full bg-white border border-[#E0D2C1] rounded-lg px-3 py-2 text-[12.5px] text-[#23140B] placeholder-[#9D8576] focus:outline-none focus:border-[#4B2510]"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {BIRTHDAY_EXTRAS.map((extra) => {
+                      const selected = birthdayExtras.includes(extra.id);
+                      return (
+                        <button
+                          key={extra.id}
+                          type="button"
+                          onClick={() => toggleBirthdayExtra(extra.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border transition cursor-pointer tabular-nums ${
+                            selected
+                              ? "bg-[#4B2510] text-white border-[#4B2510]"
+                              : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
+                          }`}
+                        >
+                          {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Customer Note & Promo & Bonus */}
@@ -614,7 +846,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                 type="text"
                 value={customerNote}
                 onChange={(e) => setCustomerNote(e.target.value)}
-                placeholder="Kuryer uchun izoh (domofon, tabrik yozuvi...)"
+                placeholder="Kuryer uchun izoh (domofon, eshik oldida...)"
                 className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13px] text-[#23140B] placeholder-[#9D8576] focus:outline-none focus:border-[#4B2510]"
               />
 
@@ -667,18 +899,41 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               <div className="flex justify-between text-[#6E5647]">
                 <span>Mahsulotlar ({cartCount} dona)</span>
                 <span className="font-semibold text-[#23140B] tabular-nums">
-                  {formatPrice(cartSubtotal)}
+                  {formatPrice(Math.max(0, cartSubtotal - birthdayExtrasTotal))}
                 </span>
               </div>
+              {birthdayExtrasTotal > 0 && (
+                <div className="flex justify-between text-[#6E5647]">
+                  <span>Bayram qo&apos;shimchalari ({birthdayExtras.length} ta)</span>
+                  <span className="font-semibold text-[#4B2510] tabular-nums">
+                    +{formatPrice(birthdayExtrasTotal)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between text-[#6E5647]">
                 <span>
-                  Yetkazib berish (
-                  {deliverySpeed === "fast" ? "Tez" : deliverySpeed === "slow" ? "Loob" : "O'rtacha"})
+                  {deliverySpeed === "pickup"
+                    ? "O'zim olib ketaman"
+                    : `Yetkazib berish (${
+                        deliverySpeed === "fast"
+                          ? "Tez"
+                          : deliverySpeed === "scheduled"
+                          ? "Vaqtli"
+                          : deliverySpeed === "slow"
+                          ? "Loob"
+                          : "O'rtacha"
+                      })`}
                 </span>
                 <span className={`font-semibold tabular-nums ${deliveryFee === 0 ? "text-emerald-700" : "text-[#23140B]"}`}>
-                  {deliveryFee === 0 ? "Bepul" : formatPrice(deliveryFee)}
+                  {deliveryFee === 0 ? "0 so'm (Bepul)" : formatPrice(deliveryFee)}
                 </span>
               </div>
+              {deliverySpeed === "pickup" && (storeSettings.pickupBonusAmount ?? 3400) > 0 && (
+                <div className="flex justify-between text-emerald-700 font-semibold">
+                  <span>O&apos;zim olib ketaman bonusi (sovg&apos;a)</span>
+                  <span className="tabular-nums">+{formatPrice(storeSettings.pickupBonusAmount ?? 3400)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-[#6E5647]">
                 <span>Xizmat haqi ({storeSettings.serviceFeePercent}%)</span>
                 <span className="font-semibold text-[#23140B] tabular-nums">
@@ -1383,6 +1638,28 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-[12px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
+                    Qandolat Turi
+                  </label>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {AI_CAKE_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCakeCategory(cat)}
+                        className={`py-2.5 px-3 rounded-xl border text-[13px] font-semibold transition cursor-pointer truncate ${
+                          cakeCategory === cat
+                            ? "bg-[#4B2510] text-white border-[#4B2510]"
+                            : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
@@ -1403,17 +1680,18 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
 
                   <div>
                     <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                      Hajmi va Porsiya
+                      Hajmi (Faqat 1 qatli)
                     </label>
                     <select
                       value={cakeSize}
                       onChange={(e) => setCakeSize(e.target.value)}
                       className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
                     >
-                      <option value="1 kg">1 kg (6–8 kishi)</option>
-                      <option value="1.5 kg">1.5 kg (10–12 kishi)</option>
-                      <option value="2.5 kg">2.5 kg (18–22 kishi)</option>
-                      <option value="3 Qavatli VIP">3 Qavatli VIP (35+ kishi)</option>
+                      {AI_CAKE_SIZES.map((sz) => (
+                        <option key={sz.value} value={sz.value}>
+                          {sz.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -1448,6 +1726,63 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       <option value="VIP sovg'a">VIP sovg&apos;a</option>
                     </select>
                   </div>
+                </div>
+
+                <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl p-4 space-y-3">
+                  <div>
+                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
+                      Tort ustiga ism / tabrik yozuvi (ixtiyoriy)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={cakeInscription}
+                      onChange={(e) => setCakeInscription(e.target.value)}
+                      placeholder="Masalan: Aziza 25 yosh! yoki Tug'ilgan kuning bilan!"
+                      className="w-full bg-white border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13px] focus:outline-none focus:border-[#4B2510]"
+                    />
+                  </div>
+                  {(cakeOccasion === "Tug'ilgan kun" || birthdayExtras.length > 0 || showCartBirthdayExtras) ? (
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-[12px] font-bold text-[#3B1B0B]">
+                          Bayram qo&apos;shimchalari
+                        </span>
+                        {birthdayExtrasTotal > 0 && (
+                          <span className="text-[12px] font-bold text-[#4B2510] tabular-nums">
+                            +{formatPrice(birthdayExtrasTotal)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {BIRTHDAY_EXTRAS.map((extra) => {
+                          const selected = birthdayExtras.includes(extra.id);
+                          return (
+                            <button
+                              key={extra.id}
+                              type="button"
+                              onClick={() => toggleBirthdayExtra(extra.id)}
+                              className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border transition cursor-pointer tabular-nums ${
+                                selected
+                                  ? "bg-[#4B2510] text-white border-[#4B2510]"
+                                  : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
+                              }`}
+                            >
+                              {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowCartBirthdayExtras(true)}
+                      className="text-[12.5px] font-bold text-[#4B2510] hover:underline cursor-pointer"
+                    >
+                      + Sham, otkritka yoki sovg&apos;a lenta qo&apos;shish
+                    </button>
+                  )}
                 </div>
 
                 <div>
@@ -1505,7 +1840,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                 <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl p-3.5 flex items-start gap-2.5 text-[12.5px] text-[#5D473A]">
                   <ShieldCheck className="w-4 h-4 text-[#4B2510] shrink-0 mt-0.5" />
                   <span>
-                    Sun&apos;iy intellekt faqat taxminiy narx oralig&apos;ini hisoblaydi va eng mos hamkor restoranni tanlaydi. Yakuniy aniq narxni restoran egasi arizangizga javoban tasdiqlaydi.
+                    Faqat 1 qatli tort, shirinlik va savat shirinliklari yaratiladi (2 qatli tort taqiqlangan). Yakuniy aniq narxni restoran egasi tasdiqlaydi.
                   </span>
                 </div>
 
@@ -2077,6 +2412,21 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                               <p className="text-[12.5px] text-[#6E5647] mt-1 truncate">
                                 {ord.deliveryAddress}
                               </p>
+                              {ord.scheduledDeliveryAt && (
+                                <p className="text-[12px] text-amber-800 font-semibold mt-1">
+                                  Belgilangan vaqt: {ord.scheduledDeliveryAt}
+                                </p>
+                              )}
+                              {Number(ord.pickupBonusAwarded || 0) > 0 && (
+                                <p className="text-[12px] text-emerald-700 font-semibold mt-0.5 tabular-nums">
+                                  O&apos;zim olib ketaman bonusi: +{formatPrice(Number(ord.pickupBonusAwarded))}
+                                </p>
+                              )}
+                              {ord.cakeInscription && (
+                                <p className="text-[12px] text-[#4B2510] font-semibold mt-0.5 truncate">
+                                  Yozuv: &ldquo;{ord.cakeInscription}&rdquo;
+                                </p>
+                              )}
                             </div>
                           </div>
 
@@ -2108,21 +2458,51 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                           )}
                         </div>
 
-                        <div className="pt-4 border-t border-[#F1E8DC] flex items-center justify-between">
-                          <div>
-                            <p className="text-[11.5px] text-[#8A6D5B]">To&apos;lov: {ord.paymentMethod}</p>
-                            <p className="text-[17px] font-bold text-[#3B1B0B] tabular-nums">
-                              {formatPrice(ord.totalAmount)}
-                            </p>
+                        <div className="pt-4 border-t border-[#F1E8DC] space-y-3">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <p className="text-[11.5px] text-[#8A6D5B]">
+                                {ord.paymentMethod} ·{" "}
+                                <strong className={ord.paymentStatus === "paid" ? "text-emerald-700" : "text-amber-700"}>
+                                  {ord.paymentStatus === "paid" ? "To'langan" : "To'lov kutilmoqda"}
+                                </strong>
+                              </p>
+                              <p className="text-[17px] font-bold text-[#3B1B0B] tabular-nums">
+                                {formatPrice(ord.totalAmount)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleReorder(ord)}
+                              className="px-4 py-2 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Qayta buyurtma</span>
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleReorder(ord)}
-                            className="px-4 py-2 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Qayta buyurtma</span>
-                          </button>
+
+                          {ord.tolovgoPayUrl && ord.paymentStatus !== "paid" && (
+                            <div className="flex items-center gap-2">
+                              <a
+                                href={ord.tolovgoPayUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition"
+                              >
+                                <CreditCard className="w-4 h-4" />
+                                <span>TolovGo orqali to&apos;lash</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                              <button
+                                type="button"
+                                disabled={checkingPaymentOrder === ord.orderNumber}
+                                onClick={() => handleCheckTolovGoStatus(ord.orderNumber)}
+                                className="px-4 py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#EFE5D8] text-[#3B1B0B] border border-[#E0D2C1] text-[13px] font-semibold cursor-pointer disabled:opacity-60"
+                              >
+                                {checkingPaymentOrder === ord.orderNumber ? "Tekshirilmoqda..." : "Tekshirish"}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -2598,8 +2978,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     <Wallet className="w-5 h-5 text-[#4B2510]" />
                     <span>Asosiy to&apos;lov usuli va Bildirishnomalar</span>
                   </h3>
-                  <div className="grid grid-cols-4 gap-2.5">
-                    {["Payme", "Click", "Uzcard / Humo", "Naqd pul"].map((method) => (
+                  <div className="flex flex-wrap gap-2">
+                    {ALLOWED_ONLINE_PAYMENTS.map((method) => (
                       <button
                         key={method}
                         type="button"
@@ -2608,13 +2988,14 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                           patchProfileFields({ preferredPayment: method });
                           showToastMsg(`Asosiy to'lov usuli: ${method}`);
                         }}
-                        className={`px-3 py-2.5 rounded-xl text-[12.5px] font-semibold border transition cursor-pointer ${
+                        className={`px-3.5 py-2.5 rounded-xl text-[12.5px] font-semibold border transition cursor-pointer inline-flex items-center gap-1.5 ${
                           paymentMethod === method
                             ? "bg-[#4B2510] text-white border-[#4B2510]"
                             : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1]"
                         }`}
                       >
-                        {method}
+                        <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                        <span>{method}</span>
                       </button>
                     ))}
                   </div>

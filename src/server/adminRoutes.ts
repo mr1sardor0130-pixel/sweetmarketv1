@@ -1986,6 +1986,40 @@ export function createAdminRouter() {
       if (req.body?.cashbackPercent != null) {
         patch.cashbackPercent = Math.max(0, Math.min(30, Math.round(Number(req.body.cashbackPercent))));
       }
+      if (req.body?.pickupBonusAmount != null && Number.isFinite(Number(req.body.pickupBonusAmount))) {
+        patch.pickupBonusAmount = Math.max(0, Math.min(500000, Math.round(Number(req.body.pickupBonusAmount))));
+      }
+      if (req.body?.scheduledDeliveryFee != null && Number.isFinite(Number(req.body.scheduledDeliveryFee))) {
+        patch.scheduledDeliveryFee = Math.max(0, Math.min(500000, Math.round(Number(req.body.scheduledDeliveryFee))));
+      }
+      if (req.body?.readyCakeMinMinutes != null && Number.isFinite(Number(req.body.readyCakeMinMinutes))) {
+        patch.readyCakeMinMinutes = Math.max(15, Math.min(180, Math.round(Number(req.body.readyCakeMinMinutes))));
+      }
+      if (req.body?.selfDeliveryMinHours != null && Number.isFinite(Number(req.body.selfDeliveryMinHours))) {
+        patch.selfDeliveryMinHours = Math.max(1, Math.min(72, Math.round(Number(req.body.selfDeliveryMinHours))));
+      }
+      if (
+        req.body?.selfDeliveryStandardHoursMax != null &&
+        Number.isFinite(Number(req.body.selfDeliveryStandardHoursMax))
+      ) {
+        const minH = Number(patch.selfDeliveryMinHours ?? rows[0]?.selfDeliveryMinHours ?? 3);
+        patch.selfDeliveryStandardHoursMax = Math.max(
+          minH,
+          Math.min(72, Math.round(Number(req.body.selfDeliveryStandardHoursMax)))
+        );
+      }
+      if (req.body?.selfDeliveryMaxDays != null && Number.isFinite(Number(req.body.selfDeliveryMaxDays))) {
+        patch.selfDeliveryMaxDays = Math.max(1, Math.min(30, Math.round(Number(req.body.selfDeliveryMaxDays))));
+      }
+      if (Array.isArray(req.body?.selfDeliveryTimeSlots)) {
+        const cleanedSlots = req.body.selfDeliveryTimeSlots
+          .map((s: unknown) => String(s || "").trim().slice(0, 40))
+          .filter(Boolean)
+          .slice(0, 10);
+        if (cleanedSlots.length > 0) {
+          patch.selfDeliveryTimeSlots = cleanedSlots;
+        }
+      }
       if (
         typeof req.body?.aiImageModel === "string" &&
         [

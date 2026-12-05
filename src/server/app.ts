@@ -42,10 +42,16 @@ import {
   detectImageProvider,
   generateAiCakeAndSave,
   ImageProviderMissingError,
+  InvalidCakePromptError,
   notifyCustomerAiCakeQuoted,
   submitAiCakeQuoteApplication,
 } from "../lib/aiCakeService.ts";
+import {
+  normalizeOnlinePaymentMethod,
+  validateConfectioneryPrompt,
+} from "../lib/cakeRules.ts";
 import { createAuthoritativeOrderForUser } from "../lib/orderService.ts";
+import { checkTolovGoPaymentStatus, isTolovGoConfigured } from "../lib/tolovgo.ts";
 import {
   ensureTelegramWebhook,
   generateSpecialNumericCode,
@@ -324,6 +330,7 @@ export function createApiApp() {
         dbConnected: true,
         blobConfigured: isBlobConfigured(),
         telegramConfigured: isTelegramConfigured(),
+        tolovgoConfigured: isTolovGoConfigured(),
         imageAiConfigured: Boolean(imageProvider),
         imageProvider,
         botUsername: getTelegramBotUsername() || null,
@@ -975,6 +982,11 @@ export function createApiApp() {
         userId: req.auth!.userId,
         items: Array.isArray(req.body?.items) ? req.body.items : [],
         deliverySpeed: req.body?.deliverySpeed,
+        scheduledDeliveryAt:
+          typeof req.body?.scheduledDeliveryAt === "string" ? req.body.scheduledDeliveryAt : null,
+        scheduledDate: typeof req.body?.scheduledDate === "string" ? req.body.scheduledDate : null,
+        scheduledTimeSlot:
+          typeof req.body?.scheduledTimeSlot === "string" ? req.body.scheduledTimeSlot : null,
         useBonus: Boolean(req.body?.useBonus),
         promoCode: typeof req.body?.promoCode === "string" ? req.body.promoCode : null,
         deliveryAddress:
@@ -984,17 +996,169 @@ export function createApiApp() {
           typeof req.body?.paymentMethod === "string" ? req.body.paymentMethod : null,
         customerNote:
           typeof req.body?.customerNote === "string" ? req.body.customerNote : null,
+        cakeInscription:
+          typeof req.body?.cakeInscription === "string" ? req.body.cakeInscription : null,
+        birthdayExtras: Array.isArray(req.body?.birthdayExtras) ? req.body.birthdayExtras : [],
         notifyTelegram: true,
         publicOrigin: getOriginFromReq(req),
       });
 
-      res.json({ order: result.order, bonusCoins: result.bonusCoins });
+      res.json({
+        order: result.order,
+        bonusCoins: result.bonusCoins,
+        pickupBonusAwarded: result.pickupBonusAwarded,
+        earnedCashback: result.earnedCashback,
+        payUrl: result.payUrl,
+        tolovgoConfigured: result.tolovgoConfigured,
+        paymentError: result.paymentError,
+      });
     } catch (error: any) {
       console.error("Create order error:", error);
       const status = Number(error?.statusCode || 500);
       res
         .status(status)
         .json({ error: error?.message || "Buyurtma yaratishda xatolik yuz berdi." });
+    }
+  });
+
+  // TolovGo Server-Verified Callback (GET or POST from pay.tolovgo.uz)
+  const handleTolovGoCallback = async (req: express.Request, res: express.Response) => {
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.status(503).json({ ok: false, error: "Database unavailable" });
+      }
+      const db = getDb();
+      const rawOrderNum =
+        typeof req.query?.order === "string"
+          ? req.query.order.trim()
+          : typeof req.body?.order === "string"
+          ? req.body.order.trim()
+          : "";
+      const rawTolovgoId =
+        typeof req.query?.order_id === "string"
+          ? req.query.order_id.trim()
+          : req.body?.order_id != null
+          ? String(req.body.order_id).trim()
+          : req.body?.id != null
+          ? String(req.body.id).trim()
+          : "";
+
+      let orderRow: any = null;
+      if (rawTolovgoId) {
+        const rows = await db
+          .select()
+          .from(orders)
+          .where(eq(orders.tolovgoOrderId, rawTolovgoId))
+          .limit(1);
+        orderRow = rows[0] || null;
+      }
+      if (!orderRow && rawOrderNum) {
+        const normalizedNum = rawOrderNum.startsWith("#") ? rawOrderNum : `#${rawOrderNum}`;
+        const rows = await db
+          .select()
+          .from(orders)
+          .where(eq(orders.orderNumber, normalizedNum))
+          .limit(1);
+        orderRow = rows[0] || null;
+      }
+
+      if (!orderRow) {
+        return res.status(404).json({ ok: false, error: "Buyurtma topilmadi." });
+      }
+
+      if (orderRow.paymentStatus === "paid") {
+        return res.json({ ok: true, paid: true, orderNumber: orderRow.orderNumber });
+      }
+
+      const verifyId = orderRow.tolovgoOrderId || rawTolovgoId;
+      if (!verifyId) {
+        return res.status(400).json({ ok: false, paid: false, error: "TolovGo invoice ID topilmadi." });
+      }
+
+      // Always verify payment state directly with TolovGo server API
+      const verified = await checkTolovGoPaymentStatus(verifyId);
+      if (verified.ok && verified.paid) {
+        await db
+          .update(orders)
+          .set({ paymentStatus: "paid", updatedAt: new Date() })
+          .where(eq(orders.id, orderRow.id));
+
+        await db.insert(auditLogs).values({
+          actor: "TolovGo",
+          action: "payment_verified",
+          entityType: "orders",
+          entityId: String(orderRow.id),
+          details: `${orderRow.orderNumber} to'lovi TolovGo orqali tasdiqlandi (${Number(
+            orderRow.totalAmount
+          ).toLocaleString()} so'm)`,
+        });
+
+        const custRows = await db.select().from(users).where(eq(users.id, orderRow.userId)).limit(1);
+        if (custRows[0]?.telegramId && isTelegramConfigured()) {
+          await sendTelegramMessage(
+            custRows[0].telegramId,
+            `✅ <b>To'lov tasdiqlandi!</b>\nBuyurtma: <b>${orderRow.orderNumber}</b>\nSumma: <b>${Number(
+              orderRow.totalAmount
+            ).toLocaleString()} so'm</b> (TolovGo onlayn)\n\nBuyurtmangiz tez orada tayyorlanadi!`
+          );
+        }
+
+        return res.json({ ok: true, paid: true, orderNumber: orderRow.orderNumber });
+      }
+
+      return res.json({
+        ok: true,
+        paid: false,
+        status: verified.status || orderRow.paymentStatus,
+        orderNumber: orderRow.orderNumber,
+      });
+    } catch (error) {
+      console.error("TolovGo callback error:", error);
+      return res.status(500).json({ ok: false, error: "Callback tekshiruv xatosi." });
+    }
+  };
+  app.get("/api/payments/tolovgo/callback", handleTolovGoCallback);
+  app.post("/api/payments/tolovgo/callback", handleTolovGoCallback);
+
+  // Authenticated client-facing check for TolovGo payment status
+  app.get("/api/payments/tolovgo/status/:orderNumber", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rawParam = decodeURIComponent(String(req.params.orderNumber || "")).trim();
+      const normalized = rawParam.startsWith("#") ? rawParam : `#${rawParam}`;
+      const rows = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.orderNumber, normalized), eq(orders.userId, req.auth!.userId)))
+        .limit(1);
+
+      if (!rows.length) {
+        return res.status(404).json({ error: "Buyurtma topilmadi." });
+      }
+      let ord = rows[0];
+      if (ord.paymentStatus !== "paid" && ord.tolovgoOrderId && isTolovGoConfigured()) {
+        const verified = await checkTolovGoPaymentStatus(ord.tolovgoOrderId);
+        if (verified.ok && verified.paid) {
+          const updated = await db
+            .update(orders)
+            .set({ paymentStatus: "paid", updatedAt: new Date() })
+            .where(eq(orders.id, ord.id))
+            .returning();
+          if (updated[0]) ord = updated[0];
+        }
+      }
+
+      res.json({
+        orderNumber: ord.orderNumber,
+        paymentStatus: ord.paymentStatus,
+        payUrl: ord.tolovgoPayUrl,
+        tolovgoConfigured: isTolovGoConfigured(),
+      });
+    } catch (error) {
+      console.error("TolovGo status check error:", error);
+      res.status(500).json({ error: "To'lov holatini tekshirib bo'lmadi." });
     }
   });
 
@@ -1022,7 +1186,7 @@ export function createApiApp() {
         patchData.favoriteFlavor = req.body.favoriteFlavor.trim().slice(0, 100) || null;
       }
       if (typeof req.body?.preferredPayment === "string" && req.body.preferredPayment.trim()) {
-        patchData.preferredPayment = req.body.preferredPayment.trim().slice(0, 40);
+        patchData.preferredPayment = normalizeOnlinePaymentMethod(req.body.preferredPayment);
       }
       if (typeof req.body?.notifyOrders === "boolean") {
         patchData.notifyOrders = req.body.notifyOrders;
@@ -1151,7 +1315,11 @@ export function createApiApp() {
         size: String(req.body?.size || "1.5 kg"),
         topping: String(req.body?.topping || "Mevali va Oltin"),
         occasion: String(req.body?.occasion || "Bayramona tantana"),
+        cakeCategory: typeof req.body?.cakeCategory === "string" ? req.body.cakeCategory : "Tortlar",
         customPrompt: String(req.body?.prompt || ""),
+        inscriptionText:
+          typeof req.body?.inscriptionText === "string" ? req.body.inscriptionText : "",
+        birthdayExtras: Array.isArray(req.body?.birthdayExtras) ? req.body.birthdayExtras : [],
         model: typeof req.body?.model === "string" ? req.body.model : undefined,
         userId: req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null,
       });
@@ -1166,6 +1334,12 @@ export function createApiApp() {
       });
     } catch (error: any) {
       if (error instanceof ImageProviderMissingError) {
+        return res.status(400).json({
+          errorCode: error.code,
+          error: error.message,
+        });
+      }
+      if (error instanceof InvalidCakePromptError) {
         return res.status(400).json({
           errorCode: error.code,
           error: error.message,
@@ -1353,8 +1527,17 @@ export function createApiApp() {
   app.post("/api/ai-cakes", optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const flavor = String(req.body?.flavor || "Shokoladli").slice(0, 80);
-      const size = String(req.body?.size || "1.5 kg").slice(0, 40);
       const topping = String(req.body?.topping || "Mevali va Oltin").slice(0, 120);
+      const validation = validateConfectioneryPrompt({
+        category: typeof req.body?.cakeCategory === "string" ? req.body.cakeCategory : "Tortlar",
+        size: String(req.body?.size || "1.5 kg"),
+        customPrompt: typeof req.body?.prompt === "string" ? req.body.prompt : "",
+        inscriptionText: typeof req.body?.inscriptionText === "string" ? req.body.inscriptionText : "",
+      });
+      if (!validation.ok) {
+        return res.status(400).json({ error: validation.error });
+      }
+      const size = validation.cleanSize;
       const imageUrl =
         typeof req.body?.imageUrl === "string" && req.body.imageUrl.startsWith("https://")
           ? req.body.imageUrl.slice(0, 500)
@@ -1404,12 +1587,20 @@ export function createApiApp() {
   app.post("/api/gemini/recommend", async (req, res) => {
     try {
       const { prompt, occasion, budget } = req.body;
+      const validation = validateConfectioneryPrompt({
+        customPrompt: typeof prompt === "string" ? prompt : "",
+      });
+      if (!validation.ok) {
+        return res.status(400).json({ error: validation.error });
+      }
       const ai = getAiClient();
 
-      const systemInstruction = `Siz SweetMarket onlayn bozorining sun'iy intellekt shirinliklar va sovg'alar bo'yicha maslahatchisisiz. 
+      const systemInstruction = `Siz SweetMarket onlayn bozorining sun'iy intellekt shirinliklar va qandolat maslahatchisisiz.
 Siz faqat o'zbek tilida (lotin yozuvida) samimiy, professional va xushmuomala tarzda javob berasiz.
-Foydalanuvchining bayrami yoki xohishiga qarab SweetMarket katalogidagi eng mos shirinliklar, tortlar, shokoladlar yoki sovg'alarni tavsiya qilasiz.
-Javobingiz aniq, ishtaha ochar va foydali maslahatlarga boy bo'lsin.`;
+MUHIM QOIDALAR:
+1. Faqat tortlar (faqat 1 qatli), shirinliklar, savat shirinliklari va qandolat mahsulotlari haqida tavsiya bering.
+2. Hech qachon 2 qatli yoki ko'p qatli tortlarni tavsiya qilmang.
+3. Qandolat mavzusidan tashqari yoki bemani savollarga muloyim rad javobini bering.`;
 
       const userPrompt = `Bayram yoki vaziyat: ${occasion || "Umumiy shirinlik tanlash"}. Byudjet: ${budget || "Farqi yo'q"}. Qo'shimcha tilak/xohish: ${prompt || "Mazali tort yoki shirinlik tavsiya qiling"}.`;
 

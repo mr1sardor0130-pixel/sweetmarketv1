@@ -10,6 +10,7 @@ import {
   orders,
   products,
   restaurants,
+  storeSettings,
   users,
 } from "../db/schema.ts";
 import {
@@ -91,6 +92,10 @@ export function createPartnerRouter(): Router {
           description: r.description,
           address: r.address,
           logoUrl: r.logoUrl,
+          bannerImageUrl: r.bannerImageUrl || null,
+          pickupAddressNote: r.pickupAddressNote || null,
+          selfDeliveryEnabled: r.selfDeliveryEnabled ?? true,
+          customDeliveryHoursMin: r.customDeliveryHoursMin ?? 3,
           isVerified: r.isVerified,
           workingHours: r.workingHours,
           isAcceptingOrders: r.isAcceptingOrders,
@@ -203,7 +208,7 @@ export function createPartnerRouter(): Router {
       }
       const rest = rRows[0];
 
-      const [allProducts, allCategories, allQuotes, allOrders, allUsers] = await Promise.all([
+      const [allProducts, allCategories, allQuotes, allOrders, allUsers, settingsRows] = await Promise.all([
         db.select().from(products).orderBy(desc(products.id)),
         db.select().from(categories).where(eq(categories.isActive, true)).orderBy(categories.sortOrder, categories.id),
         db
@@ -213,6 +218,7 @@ export function createPartnerRouter(): Router {
           .orderBy(desc(aiCakes.createdAt)),
         db.select().from(orders).orderBy(desc(orders.createdAt)).limit(100),
         db.select().from(users),
+        db.select().from(storeSettings).limit(1),
       ]);
 
       const restProducts = allProducts.filter(
@@ -250,12 +256,25 @@ export function createPartnerRouter(): Router {
         .filter((o) => o.status !== "cancelled")
         .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
 
+      const st = settingsRows[0];
+
       res.json({
         restaurant: sanitizeRestaurant(rest),
         products: restProducts,
         categories: allCategories,
         quotes: enrichedQuotes,
         orders: restOrders,
+        adminDeliveryStandard: {
+          pickupBonusAmount: Number(st?.pickupBonusAmount ?? 3400),
+          scheduledDeliveryFee: Number(st?.scheduledDeliveryFee ?? 12000),
+          readyCakeMinMinutes: Number(st?.readyCakeMinMinutes ?? 45),
+          selfDeliveryMinHours: Number(st?.selfDeliveryMinHours ?? 3),
+          selfDeliveryStandardHoursMax: Number(st?.selfDeliveryStandardHoursMax ?? 24),
+          selfDeliveryMaxDays: Number(st?.selfDeliveryMaxDays ?? 10),
+          selfDeliveryTimeSlots: Array.isArray(st?.selfDeliveryTimeSlots)
+            ? st.selfDeliveryTimeSlots
+            : ["09:00 – 12:00", "12:00 – 15:00", "15:00 – 18:00", "18:00 – 21:00", "21:00 – 23:00"],
+        },
         stats: {
           totalProducts: restProducts.length,
           activeProducts: restProducts.filter((p) => p.isActive).length,
@@ -271,7 +290,7 @@ export function createPartnerRouter(): Router {
     }
   });
 
-  // Upload image (logo or product) under partner session
+  // Upload image (logo, banner, or product) under partner session
   router.post("/upload-image", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const { dataBase64, contentType, originalName, purpose } = req.body || {};
@@ -283,7 +302,8 @@ export function createPartnerRouter(): Router {
         return res.status(400).json({ error: "Faqat JPG, PNG, WEBP yoki GIF rasm yuklash mumkin." });
       }
 
-      const safePurpose = purpose === "logo" ? "logo" : "product";
+      const safePurpose =
+        purpose === "logo" ? "logo" : purpose === "banner" ? "banner" : "product";
 
       if (isBlobConfigured()) {
         const uploaded = await uploadImageToBlob({
@@ -340,6 +360,10 @@ export function createPartnerRouter(): Router {
         typeof req.body?.address === "string" && req.body.address.trim()
           ? req.body.address.trim().slice(0, 200)
           : null;
+      const bannerImageUrl =
+        typeof req.body?.bannerImageUrl === "string" && isSafeImageRef(req.body.bannerImageUrl)
+          ? req.body.bannerImageUrl.trim()
+          : null;
 
       if (brandName.length < 2) {
         return res.status(400).json({ error: "Brend nomi kamida 2 ta belgidan iborat bo'lishi kerak." });
@@ -372,6 +396,7 @@ export function createPartnerRouter(): Router {
       };
       if (phone !== null) patch.phone = phone;
       if (address !== null) patch.address = address;
+      if (bannerImageUrl !== null) patch.bannerImageUrl = bannerImageUrl;
 
       const updated = await db
         .update(restaurants)
@@ -835,6 +860,25 @@ export function createPartnerRouter(): Router {
           .map((s: unknown) => String(s).trim())
           .filter(Boolean)
           .slice(0, 15);
+      }
+      if (typeof req.body?.pickupAddressNote === "string") {
+        patch.pickupAddressNote = req.body.pickupAddressNote.trim().slice(0, 200) || null;
+      }
+      if (typeof req.body?.selfDeliveryEnabled === "boolean") {
+        patch.selfDeliveryEnabled = req.body.selfDeliveryEnabled;
+      }
+      if (typeof req.body?.bannerImageUrl === "string" && isSafeImageRef(req.body.bannerImageUrl)) {
+        patch.bannerImageUrl = req.body.bannerImageUrl.trim();
+      }
+      if (req.body?.customDeliveryHoursMin != null && Number.isFinite(Number(req.body.customDeliveryHoursMin))) {
+        const settingsRows = await db.select().from(storeSettings).limit(1);
+        const minStd = Number(settingsRows[0]?.selfDeliveryMinHours ?? 3);
+        const maxDays = Number(settingsRows[0]?.selfDeliveryMaxDays ?? 10);
+        const maxAllowedHours = Math.max(24, maxDays * 24);
+        patch.customDeliveryHoursMin = Math.max(
+          minStd,
+          Math.min(maxAllowedHours, Math.round(Number(req.body.customDeliveryHoursMin)))
+        );
       }
 
       const updated = await db

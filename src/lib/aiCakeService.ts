@@ -4,7 +4,17 @@ import { aiCakes, auditLogs, mediaFiles, restaurants, users } from "../db/schema
 import { estimateAdvisoryCakePriceAndMatchRestaurant } from "./aiCakeMatcher.ts";
 import { getEnvAdminTelegramIds } from "./auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
-import { escapeTelegramHtml, isTelegramConfigured, resolveTelegramPhotoUrl, sendTelegramPhoto } from "./telegramHelpers.ts";
+import {
+  computeBirthdayExtrasSummary,
+  sanitizeBirthdayExtraIds,
+  validateConfectioneryPrompt,
+} from "./cakeRules.ts";
+import {
+  escapeTelegramHtml,
+  isTelegramConfigured,
+  resolveTelegramPhotoUrl,
+  sendTelegramPhoto,
+} from "./telegramHelpers.ts";
 
 export class ImageProviderMissingError extends Error {
   code = "IMAGE_PROVIDER_KEY_REQUIRED";
@@ -12,6 +22,14 @@ export class ImageProviderMissingError extends Error {
     super(
       "Rasm yaratish modeli ulanmagan. STABILITY_API_KEY, HF_TOKEN, FAL_KEY yoki OPENAI_API_KEY ni .env da sozlang."
     );
+  }
+}
+
+export class InvalidCakePromptError extends Error {
+  statusCode = 400;
+  code = "INVALID_CONFECTIONERY_PROMPT";
+  constructor(message: string) {
+    super(message);
   }
 }
 
@@ -36,17 +54,31 @@ export interface GenerateAiCakeParams {
   size: string;
   topping: string;
   occasion: string;
+  cakeCategory?: string;
   customPrompt?: string;
+  inscriptionText?: string;
+  birthdayExtras?: string[];
   model?: string;
   userId?: number | null;
 }
 
 export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
   const flavor = String(params.flavor || "Shokoladli").trim().slice(0, 80) || "Shokoladli";
-  const size = String(params.size || "1.5 kg").trim().slice(0, 40) || "1.5 kg";
   const topping = String(params.topping || "Mevali va Oltin").trim().slice(0, 120) || "Mevali va Oltin";
   const occasion = String(params.occasion || "Bayramona tantana").trim().slice(0, 100) || "Bayramona tantana";
-  const customPrompt = String(params.customPrompt || "").trim().slice(0, 300);
+
+  const validation = validateConfectioneryPrompt({
+    category: params.cakeCategory,
+    size: params.size,
+    customPrompt: params.customPrompt,
+    inscriptionText: params.inscriptionText,
+  });
+  if (!validation.ok) {
+    throw new InvalidCakePromptError(validation.error);
+  }
+
+  const { cleanCategory, cleanSize, cleanPrompt, cleanInscription } = validation;
+  const cleanExtras = sanitizeBirthdayExtraIds(params.birthdayExtras);
 
   const allowedModels = [
     "black-forest-labs/FLUX.1-schnell",
@@ -66,14 +98,27 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     throw new ImageProviderMissingError();
   }
 
+  const subjectLine =
+    cleanCategory === "Savat shirinliklari"
+      ? "Luxury commercial patisserie food photography of a beautifully arranged gourmet sweet gift basket filled ONLY with artisan chocolates, macarons, pralines, pastries, and confectionery sweets."
+      : cleanCategory === "Shirinliklar"
+      ? "Luxury commercial patisserie food photography of an elegant bakery assortment box of artisan pastries, macarons, eclairs, tartlets, and fine confectionery sweets."
+      : "Luxury commercial patisserie food photography of a bespoke custom celebration cake — STRICTLY SINGLE-TIER (one layer height only, flat top, NEVER two-tier, NEVER multi-tiered, NEVER stacked layers).";
+
+  const inscriptionPromptLine = cleanInscription
+    ? `Neatly piped buttercream or chocolate celebration greeting inscription reading "${cleanInscription}" on top of the frosting.`
+    : "No text, no letters, and no watermarks.";
+
   const promptText = [
-    `Luxury commercial patisserie food photography of a bespoke custom celebration cake.`,
+    subjectLine,
+    `Category strictly limited to confectionery / patisserie / sweets (${cleanCategory}).`,
     `Flavor profile: ${flavor}.`,
-    `Size / structure: ${size}.`,
+    `Portion / size: ${cleanSize} (single-tier confectionery presentation only).`,
     `Decoration & topping style: ${topping}.`,
     `Occasion theme: ${occasion}.`,
-    customPrompt ? `Special visual details: ${customPrompt}.` : "",
-    `Served on a refined ceramic cake stand over warm dark walnut or cream marble table, soft directional bakery studio lighting, sharp edible textures, glossy chocolate drip or delicate buttercream swirls, photorealistic, ultra detailed, no text or watermarks.`,
+    cleanPrompt ? `Edible pastry design details: ${cleanPrompt}.` : "",
+    inscriptionPromptLine,
+    `Served on a refined ceramic stand or luxury bakery presentation over warm walnut or cream marble surface, soft studio lighting, sharp edible textures, photorealistic, ultra detailed, no watermarks or logos.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -204,25 +249,30 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     : [];
 
   const advisory = await estimateAdvisoryCakePriceAndMatchRestaurant(
-    { flavor, size, topping, occasion, customPrompt },
+    { flavor, size: cleanSize, topping, occasion, customPrompt: cleanPrompt },
     allRestaurants
   );
   const matchedRestaurant =
     allRestaurants.find((r) => r.id === advisory.matchedRestaurantId) || null;
 
-  const aiTextNote = `${providerUsed} (${modelUsed}): ${flavor}, ${size}, ${topping}`;
+  const extrasSummary = computeBirthdayExtrasSummary(cleanExtras);
+  const aiTextNote = `${providerUsed} (${modelUsed}): ${cleanCategory} · ${flavor}, ${cleanSize}, ${topping}`;
   let savedCake: any = {
     flavor,
-    size,
+    size: cleanSize,
     topping,
-    prompt: customPrompt || promptText,
+    cakeCategory: cleanCategory,
+    prompt: cleanPrompt || promptText,
     occasion,
+    inscriptionText: cleanInscription || null,
+    birthdayExtras: cleanExtras,
+    birthdayExtrasJson: cleanExtras,
     aiModel: modelUsed,
     aiDescription: aiTextNote,
     imageUrl: finalImageUrl,
     price: 0,
-    estimatedMinPrice: advisory.estimatedMinPrice,
-    estimatedMaxPrice: advisory.estimatedMaxPrice,
+    estimatedMinPrice: advisory.estimatedMinPrice + extrasSummary.totalAmount,
+    estimatedMaxPrice: advisory.estimatedMaxPrice + extrasSummary.totalAmount,
     matchedRestaurantId: matchedRestaurant?.id ?? null,
     matchedRestaurantName: matchedRestaurant?.name ?? null,
     aiMatchReason: advisory.aiMatchReason,
@@ -251,16 +301,19 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
       .values({
         userId: cleanUserId,
         flavor,
-        size,
+        size: cleanSize,
         topping,
-        prompt: customPrompt || null,
+        cakeCategory: cleanCategory,
+        prompt: cleanPrompt || null,
         occasion,
+        inscriptionText: cleanInscription || null,
+        birthdayExtrasJson: cleanExtras,
         aiModel: modelUsed,
         aiDescription: aiTextNote,
         imageUrl: savedBlobInfo ? savedBlobInfo.url : null,
         price: 0,
-        estimatedMinPrice: advisory.estimatedMinPrice,
-        estimatedMaxPrice: advisory.estimatedMaxPrice,
+        estimatedMinPrice: advisory.estimatedMinPrice + extrasSummary.totalAmount,
+        estimatedMaxPrice: advisory.estimatedMaxPrice + extrasSummary.totalAmount,
         matchedRestaurantId: matchedRestaurant?.id ?? null,
         aiMatchReason: advisory.aiMatchReason,
         quoteStatus: "generated",
@@ -270,6 +323,7 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
 
     savedCake = {
       ...inserted[0],
+      birthdayExtras: inserted[0].birthdayExtrasJson || cleanExtras,
       matchedRestaurantName: matchedRestaurant?.name ?? null,
       imageUrl: finalImageUrl,
     };
@@ -279,7 +333,7 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
       action: "ai_cake_generated",
       entityType: "ai_cakes",
       entityId: String(inserted[0].id),
-      details: `${modelUsed}: ${flavor}, ${size} -> Restoran: ${matchedRestaurant?.name || "Tanlanmadi"}`,
+      details: `${modelUsed}: ${cleanCategory} (${flavor}, ${cleanSize}) -> Restoran: ${matchedRestaurant?.name || "Tanlanmadi"}`,
     });
   }
 
@@ -371,6 +425,8 @@ export async function submitAiCakeQuoteApplication(params: {
   const masterIds = getEnvAdminTelegramIds();
   if (masterIds[0]) notifyTargets.add(masterIds[0]);
 
+  const extrasSummary = computeBirthdayExtrasSummary(cake.birthdayExtrasJson || []);
+
   let ownerNotified = false;
   if (isTelegramConfigured() && notifyTargets.size > 0) {
     const midPrice =
@@ -378,12 +434,18 @@ export async function submitAiCakeQuoteApplication(params: {
       5000;
 
     const caption = [
-      `📩 <b>YANGI AI TORT ARIZASI (#${cake.id})</b>`,
+      `📩 <b>YANGI AI ${escapeTelegramHtml((cake.cakeCategory || "TORT").toUpperCase())} ARIZASI (#${cake.id})</b>`,
       chosenRest ? `🏪 <b>Restoran:</b> ${escapeTelegramHtml(chosenRest.name)}` : "",
       `👤 <b>Mijoz:</b> ${escapeTelegramHtml(customer?.firstName || "Mijoz")} ${customer?.phone ? "(" + escapeTelegramHtml(customer.phone) + ")" : ""}`,
-      `🎂 <b>Ta'm &amp; Vazn:</b> ${escapeTelegramHtml(cake.flavor)} · ${escapeTelegramHtml(cake.size)}`,
+      `🎂 <b>Ta'm &amp; Vazn:</b> ${escapeTelegramHtml(cake.flavor)} · ${escapeTelegramHtml(cake.size)} (1 qatli)`,
       `✨ <b>Bezak:</b> ${escapeTelegramHtml(cake.topping)}`,
       cake.occasion ? `🎉 <b>Tadbir:</b> ${escapeTelegramHtml(cake.occasion)}` : "",
+      cake.inscriptionText
+        ? `✍️ <b>Tortga yozuv:</b> "${escapeTelegramHtml(cake.inscriptionText)}"`
+        : "",
+      extrasSummary.labels.length > 0
+        ? `🕯 <b>Qo'shimchalar:</b> ${escapeTelegramHtml(extrasSummary.labels.join(", "))}`
+        : "",
       nextPrompt ? `📝 <b>Izoh:</b> ${escapeTelegramHtml(nextPrompt)}` : "",
       `💡 <b>AI Taxminiy baho:</b> ~${Number(cake.estimatedMinPrice).toLocaleString()} – ${Number(cake.estimatedMaxPrice).toLocaleString()} so'm`,
       ``,
@@ -482,4 +544,3 @@ export async function notifyCustomerAiCakeQuoted(params: {
   });
   return Boolean(sent);
 }
-

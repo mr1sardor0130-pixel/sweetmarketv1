@@ -225,6 +225,10 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         working_hours TEXT NOT NULL DEFAULT '09:00 – 22:00',
         is_accepting_orders BOOLEAN NOT NULL DEFAULT TRUE,
         min_order_amount INTEGER NOT NULL DEFAULT 50000,
+        banner_image_url TEXT,
+        pickup_address_note TEXT,
+        self_delivery_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        custom_delivery_hours_min INTEGER NOT NULL DEFAULT 3,
         rating TEXT NOT NULL DEFAULT '4.9',
         prep_capacity INTEGER NOT NULL DEFAULT 10,
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -248,6 +252,10 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS working_hours TEXT NOT NULL DEFAULT '09:00 – 22:00'`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS is_accepting_orders BOOLEAN NOT NULL DEFAULT TRUE`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS min_order_amount INTEGER NOT NULL DEFAULT 50000`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS banner_image_url TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS pickup_address_note TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS self_delivery_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_delivery_hours_min INTEGER NOT NULL DEFAULT 3`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurants_login_username ON restaurants (login_username) WHERE login_username IS NOT NULL`;
 
     await sql`
@@ -276,6 +284,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         subtotal_amount INTEGER NOT NULL DEFAULT 0,
         delivery_speed TEXT NOT NULL DEFAULT 'medium',
         delivery_fee INTEGER NOT NULL DEFAULT 0,
+        scheduled_delivery_at TEXT,
+        pickup_bonus_awarded INTEGER NOT NULL DEFAULT 0,
         service_fee INTEGER NOT NULL DEFAULT 0,
         bonus_used INTEGER NOT NULL DEFAULT 0,
         promo_code TEXT,
@@ -298,6 +308,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS subtotal_amount INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_speed TEXT NOT NULL DEFAULT 'medium'`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_fee INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS scheduled_delivery_at TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup_bonus_awarded INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS service_fee INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS bonus_used INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_code TEXT`;
@@ -307,6 +319,11 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS courier_name TEXT`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_note TEXT`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_note TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS tolovgo_order_id TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS tolovgo_pay_url TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS cake_inscription TEXT`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS birthday_extras_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS birthday_extras_total INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
 
     await sql`
@@ -349,6 +366,9 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS quote_status TEXT NOT NULL DEFAULT 'generated'`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS quoted_at TIMESTAMP`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'generated'`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS cake_category TEXT NOT NULL DEFAULT 'Tortlar'`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS inscription_text TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS birthday_extras_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS promo_codes (
@@ -406,6 +426,12 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         service_fee_percent INTEGER NOT NULL DEFAULT 5,
         service_fee_max INTEGER NOT NULL DEFAULT 35000,
         cashback_percent INTEGER NOT NULL DEFAULT 5,
+        pickup_bonus_amount INTEGER NOT NULL DEFAULT 3400,
+        scheduled_delivery_fee INTEGER NOT NULL DEFAULT 12000,
+        self_delivery_min_hours INTEGER NOT NULL DEFAULT 3,
+        self_delivery_standard_hours_max INTEGER NOT NULL DEFAULT 24,
+        self_delivery_max_days INTEGER NOT NULL DEFAULT 10,
+        self_delivery_time_slots JSONB NOT NULL DEFAULT '["09:00 – 12:00","12:00 – 15:00","15:00 – 18:00","18:00 – 21:00","21:00 – 23:00"]'::jsonb,
         ai_image_model TEXT NOT NULL DEFAULT 'black-forest-labs/FLUX.1-schnell',
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
@@ -415,6 +441,13 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS slow_delivery_fee INTEGER NOT NULL DEFAULT 8000`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS service_fee_percent INTEGER NOT NULL DEFAULT 5`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS service_fee_max INTEGER NOT NULL DEFAULT 35000`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS pickup_bonus_amount INTEGER NOT NULL DEFAULT 3400`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS scheduled_delivery_fee INTEGER NOT NULL DEFAULT 12000`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS ready_cake_min_minutes INTEGER NOT NULL DEFAULT 45`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS self_delivery_min_hours INTEGER NOT NULL DEFAULT 3`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS self_delivery_standard_hours_max INTEGER NOT NULL DEFAULT 24`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS self_delivery_max_days INTEGER NOT NULL DEFAULT 10`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS self_delivery_time_slots JSONB NOT NULL DEFAULT '["09:00 – 12:00","12:00 – 15:00","15:00 – 18:00","18:00 – 21:00","21:00 – 23:00"]'::jsonb`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS media_files (
@@ -554,7 +587,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
           ('zira-pastry', 'Zira Pastry', 'Tug''ilgan kun, mevali va klassik qaymoqli bayram tortlari ustaxonasi.', 'Toshkent sh., Yunusobod 4-mavze', '+998 71 201 11 22', '["Tug''ilgan kun","Mevali","Vanilli","Rezavorlar","To''y va Marosim"]'::jsonb, '4.9', 15, TRUE),
           ('belgian-choco', 'Belgian Choco', 'Haqiqiy Belgiya shokoladi, praline va premium oltin bezakli VIP tortlar.', 'Toshkent sh., Mirzo Ulug''bek 18', '+998 71 202 33 44', '["Shokoladli","Belgiya shokoladi","VIP sovg''a","Shokoladli Glazur","Oltin bezak"]'::jsonb, '4.9', 12, TRUE),
           ('samarqand-qandolat', 'Samarqand Qandolat', 'Tabiiy tog'' asali, medovik, xandon pista va milliy shirinliklar uyi.', 'Toshkent sh., Chilonzor 9-kvartal', '+998 71 203 55 66', '["Asalli Medovik","Pistali","Milliy","Bayramona tantana","Yong''oqli"]'::jsonb, '5.0', 20, TRUE),
-          ('sweetmarket-lab', 'SweetMarket Lab', 'Ko''p qavatli VIP, makaronli va eksklyuziv AI dizayn tortlar studiyasi.', 'Toshkent sh., Amir Temur shoh ko''chasi 15', '+998 71 200 45 45', '["3 Qavatli VIP","2.5 kg","Makaron va Gullar","Velvet Krem","Eksklyuziv AI dizayn"]'::jsonb, '4.9', 10, TRUE)
+          ('sweetmarket-lab', 'SweetMarket Lab', '1 qatli VIP, makaronli va eksklyuziv AI dizayn tortlar hamda savat shirinliklari studiyasi.', 'Toshkent sh., Amir Temur shoh ko''chasi 15', '+998 71 200 45 45', '["1 qatli VIP","3.0 kg","Makaron va Gullar","Velvet Krem","Savat shirinliklari"]'::jsonb, '4.9', 10, TRUE)
         ON CONFLICT (slug) DO NOTHING
       `;
     }

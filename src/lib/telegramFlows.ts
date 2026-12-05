@@ -15,9 +15,16 @@ import {
   supportThreads,
   users,
 } from "../db/schema.ts";
-import { generateAiCakeAndSave, ImageProviderMissingError, notifyCustomerAiCakeQuoted, submitAiCakeQuoteApplication } from "./aiCakeService.ts";
+import {
+  generateAiCakeAndSave,
+  ImageProviderMissingError,
+  InvalidCakePromptError,
+  notifyCustomerAiCakeQuoted,
+  submitAiCakeQuoteApplication,
+} from "./aiCakeService.ts";
 import { getEnvAdminTelegramIds, isEnvAdminTelegramId } from "./auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
+import { normalizeOnlinePaymentMethod } from "./cakeRules.ts";
 import { createAuthoritativeOrderForUser, validatePromoPreview } from "./orderService.ts";
 import {
   answerCallbackQuerySafe,
@@ -39,7 +46,7 @@ const FLAVORS = [
   "Red Velvet",
   "Asalli Medovik",
 ];
-const SIZES = ["1 kg", "1.5 kg", "2.5 kg", "3 Qavatli VIP"];
+const SIZES = ["1 kg", "1.5 kg", "2.5 kg", "3.0 kg"];
 const TOPPINGS = [
   "Mevali va Oltin",
   "Shokoladli Glazur",
@@ -52,7 +59,7 @@ const OCCASIONS = [
   "Yubiley / VIP",
   "Bayramona tantana",
 ];
-const PAYMENT_METHODS = ["Payme", "Click", "Uzcard / Humo", "Naqd pul"];
+const PAYMENT_METHODS = ["TolovGo (Click · Payme · Uzum)", "Payme", "Click", "Uzcard / Humo"];
 
 const ORDER_STATUS_UZ: Record<string, string> = {
   pending: "⏳ Qabul qilindi",
@@ -581,7 +588,7 @@ export async function showCheckoutAddressStep(chatId: string | number, user: any
     deliverySpeed: "medium",
     useBonus: false,
     promoCode: null,
-    paymentMethod: user.preferredPayment || "Payme",
+    paymentMethod: normalizeOnlinePaymentMethod(user.preferredPayment),
   });
 
   await sendTelegramMessage(
@@ -608,6 +615,12 @@ export async function showCheckoutAddressStep(chatId: string | number, user: any
   });
 }
 
+function getTashkentDateStrOffset(daysAhead: number): string {
+  const tzNow = new Date(Date.now() + 5 * 3600 * 1000);
+  tzNow.setUTCDate(tzNow.getUTCDate() + daysAhead);
+  return tzNow.toISOString().slice(0, 10);
+}
+
 async function showCheckoutSpeedStep(chatId: string | number, user: any, tgId: string, draft: Record<string, any>) {
   const db = getDb();
   const [cartRows, settingsRows] = await Promise.all([
@@ -620,12 +633,23 @@ async function showCheckoutSpeedStep(chatId: string | number, user: any, tgId: s
   const expressFee = s?.expressDeliveryFee ?? 35000;
   const stdFee = s?.standardDeliveryFee ?? s?.deliveryFee ?? 15000;
   const slowFee = s?.slowDeliveryFee ?? 8000;
+  const scheduledFee = s?.scheduledDeliveryFee ?? 12000;
+  const pickupBonus = Number(s?.pickupBonusAmount ?? 3400);
+  const readyMinMinutes = Number(s?.readyCakeMinMinutes ?? 45);
+  const minHours = Number(s?.selfDeliveryMinHours ?? 3);
+  const stdHoursMax = Number(s?.selfDeliveryStandardHoursMax ?? 24);
+  const maxDays = Number(s?.selfDeliveryMaxDays ?? 10);
+  const hasCustomAiCake = cartRows.some((r) => Boolean(r.aiCakeId));
+  const minLabel = hasCustomAiCake ? `${minHours} soat` : `${readyMinMinutes} daqiqa`;
 
   await setBotState(tgId, "checkout_speed", draft);
 
   await sendTelegramMessage(
     chatId,
-    `🚚 <b>2-qadam: Yetkazib berish tezligini tanlang</b>\n\n📍 Manzil: <i>${escapeTelegramHtml(draft.address || user.address)}</i>\n💰 Mahsulotlar: ${subtotal.toLocaleString()} so'm`,
+    `🚚 <b>2-qadam: Yetkazib berish usulini tanlang</b>\n\n📍 Manzil: <i>${escapeTelegramHtml(draft.address || user.address)}</i>\n💰 Mahsulotlar: ${subtotal.toLocaleString()} so'm\n\n📅 <i>${hasCustomAiCake ? "Maxsus AI tort" : "Tayyor tortlar"} minimal vaqti: <b>${minLabel}dan</b> (${stdHoursMax} soat – ${maxDays} kungacha)</i>` +
+      (pickupBonus > 0
+        ? `\n🎁 <i>O'zim olib ketaman: 0 so'm + sizga <b>+${pickupBonus.toLocaleString()} so'm</b> bonus sovg'a!</i>`
+        : ""),
     {
       reply_markup: {
         inline_keyboard: [
@@ -651,6 +675,75 @@ async function showCheckoutSpeedStep(chatId: string | number, user: any, tgId: s
               callback_data: "co:set_speed:slow",
             },
           ],
+          [
+            {
+              text: `📅 O'zimiz yetkazamiz (${minLabel} – ${maxDays} kun) — ${
+                subtotal >= freeThreshold ? "Bepul" : `${scheduledFee.toLocaleString()} so'm`
+              }`,
+              callback_data: "co:set_speed:scheduled",
+            },
+          ],
+          [
+            {
+              text:
+                pickupBonus > 0
+                  ? `🎁 O'zim olib ketaman — 0 so'm (+${pickupBonus.toLocaleString()} so'm bonus!)`
+                  : `🏪 O'zim olib ketaman — 0 so'm`,
+              callback_data: "co:set_speed:pickup",
+            },
+          ],
+          [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
+        ],
+      },
+    }
+  );
+}
+
+async function showCheckoutScheduleStep(
+  chatId: string | number,
+  user: any,
+  tgId: string,
+  draft: Record<string, any>
+) {
+  const db = getDb();
+  const [cartRows, settingsRows] = await Promise.all([
+    db.select().from(cartItems).where(eq(cartItems.userId, user.id)),
+    db.select().from(storeSettings).limit(1),
+  ]);
+  const s = settingsRows[0];
+  const readyMinMinutes = Number(s?.readyCakeMinMinutes ?? 45);
+  const minHours = Number(s?.selfDeliveryMinHours ?? 3);
+  const stdHoursMax = Number(s?.selfDeliveryStandardHoursMax ?? 24);
+  const maxDays = Number(s?.selfDeliveryMaxDays ?? 10);
+  const hasCustomAiCake = cartRows.some((r) => Boolean(r.aiCakeId));
+  const slots = Array.isArray(s?.selfDeliveryTimeSlots) && s.selfDeliveryTimeSlots.length
+    ? s.selfDeliveryTimeSlots
+    : ["09:00 – 12:00", "12:00 – 15:00", "15:00 – 18:00", "18:00 – 21:00"];
+
+  const dayPresets = [
+    ...(hasCustomAiCake
+      ? [{ label: `⚡ Bugun (+${minHours} soatdan so'ng)`, offset: 0, slot: slots[Math.min(2, slots.length - 1)] }]
+      : [{ label: `⚡ Bugun · ${readyMinMinutes} daqiqadan so'ng (Tayyor tort)`, offset: 0, slot: `Tezkor (+${readyMinMinutes} daq)` }]),
+    { label: `📅 Ertaga (${stdHoursMax} soat ichida)`, offset: 1, slot: slots[0] },
+    ...(maxDays >= 3 ? [{ label: `🗓 3 kundan keyin (${getTashkentDateStrOffset(3)})`, offset: 3, slot: slots[1] || slots[0] }] : []),
+    ...(maxDays >= 5 ? [{ label: `🗓 5 kundan keyin (${getTashkentDateStrOffset(5)})`, offset: 5, slot: slots[1] || slots[0] }] : []),
+    ...(maxDays >= 7 ? [{ label: `🗓 ${maxDays} kundan keyin (${getTashkentDateStrOffset(maxDays)})`, offset: maxDays, slot: slots[0] }] : []),
+  ];
+
+  await setBotState(tgId, "checkout_schedule", draft);
+  await sendTelegramMessage(
+    chatId,
+    `📅 <b>Yetkazib berish vaqtini belgilang</b>\n\nStandart: ${hasCustomAiCake ? `Maxsus tort — kamida <b>${minHours} soat</b>` : `Tayyor tort — minimal <b>${readyMinMinutes} daqiqa</b>`}, maksimal <b>${maxDays} kun</b>gacha.\nQuyidagi qulay vaqtlardan birini tanlang yoki aniq sana va soatni yozib yuboring:`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          ...dayPresets.map((p) => [
+            {
+              text: p.label,
+              callback_data: `co:set_schedule:${p.offset}:${p.slot.slice(0, 20)}`,
+            },
+          ]),
+          [{ text: "⬅️ Orqaga", callback_data: "co:addr_keep" }],
           [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
         ],
       },
@@ -686,21 +779,28 @@ async function showCheckoutPerksStep(chatId: string | number, user: any, tgId: s
 
 async function showCheckoutPaymentStep(chatId: string | number, tgId: string, draft: Record<string, any>) {
   await setBotState(tgId, "checkout_payment", draft);
-  await sendTelegramMessage(chatId, `💳 <b>4-qadam: To'lov turini tanlang</b>`, {
-    reply_markup: {
-      inline_keyboard: [
-        [
-          { text: "💳 Payme", callback_data: "co:set_pay:Payme" },
-          { text: "💳 Click", callback_data: "co:set_pay:Click" },
+  await sendTelegramMessage(
+    chatId,
+    `💳 <b>4-qadam: Yagona onlayn to'lov (TolovGo.uz)</b>\n\n<i>Xavfsizlik uchun buyurtmalar faqat TolovGo orqali onlayn qabul qilinadi (Click, Payme, Uzum, Paynet, Xazna).</i>`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "💳 TolovGo (Click · Payme · Uzum)",
+              callback_data: "co:set_pay:TolovGo (Click · Payme · Uzum)",
+            },
+          ],
+          [
+            { text: "💳 Payme (TolovGo)", callback_data: "co:set_pay:Payme" },
+            { text: "💳 Click (TolovGo)", callback_data: "co:set_pay:Click" },
+          ],
+          [{ text: "💳 Uzcard / Humo (TolovGo)", callback_data: "co:set_pay:Uzcard / Humo" }],
+          [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
         ],
-        [
-          { text: "💳 Uzcard / Humo", callback_data: "co:set_pay:Uzcard / Humo" },
-          { text: "💵 Naqd pul", callback_data: "co:set_pay:Naqd pul" },
-        ],
-        [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
-      ],
-    },
-  });
+      },
+    }
+  );
 }
 
 async function showCheckoutReviewStep(chatId: string | number, user: any, tgId: string, draft: Record<string, any>) {
@@ -717,11 +817,18 @@ async function showCheckoutReviewStep(chatId: string | number, user: any, tgId: 
 
   const s = settingsRows[0];
   const subtotal = cartRows.reduce((sum, r) => sum + Number(r.unitPrice) * Number(r.quantity), 0);
-  const speed = (draft.deliverySpeed || "medium") as "fast" | "medium" | "slow";
+  const speed = (draft.deliverySpeed || "medium") as "fast" | "medium" | "slow" | "scheduled" | "pickup";
   const freeThreshold = s?.freeDeliveryThreshold ?? 200000;
+  const pickupBonusAwarded = speed === "pickup" ? Number(s?.pickupBonusAmount ?? 3400) : 0;
   const deliveryFee =
-    speed === "fast"
+    speed === "pickup"
+      ? 0
+      : speed === "fast"
       ? s?.expressDeliveryFee ?? 35000
+      : speed === "scheduled"
+      ? subtotal >= freeThreshold
+        ? 0
+        : s?.scheduledDeliveryFee ?? 12000
       : speed === "slow"
       ? subtotal >= freeThreshold
         ? 0
@@ -751,7 +858,15 @@ async function showCheckoutReviewStep(chatId: string | number, user: any, tgId: 
 
   const total = Math.max(0, subtotal - bonusUsed - promoDiscount) + deliveryFee + serviceFee;
   const speedText =
-    speed === "fast" ? "Tez (Ekspress)" : speed === "slow" ? "Loob (Rejali)" : "O'rtacha (Standart)";
+    speed === "pickup"
+      ? "O'zim olib ketaman"
+      : speed === "scheduled"
+      ? "O'zimiz yetkazamiz (Vaqt belgilangan)"
+      : speed === "fast"
+      ? "Tez (Ekspress)"
+      : speed === "slow"
+      ? "Loob (Rejali)"
+      : "O'rtacha (Standart)";
 
   await setBotState(tgId, "checkout_review", draft);
 
@@ -764,13 +879,21 @@ async function showCheckoutReviewStep(chatId: string | number, user: any, tgId: 
     ``,
     ...itemLines,
     ``,
-    `📍 <b>Manzil:</b> ${escapeTelegramHtml(draft.address || user.address)}`,
+    speed === "pickup"
+      ? `🏪 <b>Olib ketish:</b> Do'kon punktidan o'zingiz olib ketasiz`
+      : `📍 <b>Manzil:</b> ${escapeTelegramHtml(draft.address || user.address)}`,
+    draft.scheduledDeliveryAt
+      ? `📅 <b>Belgilangan vaqt:</b> ${escapeTelegramHtml(draft.scheduledDeliveryAt)}`
+      : "",
     `📱 <b>Telefon:</b> ${escapeTelegramHtml(draft.phone || user.phone || "Kiritilmagan")}`,
-    `🚚 <b>Yetkazish (${speedText}):</b> ${deliveryFee === 0 ? "Bepul" : deliveryFee.toLocaleString() + " so'm"}`,
+    `🚚 <b>Yetkazish (${speedText}):</b> ${deliveryFee === 0 ? "0 so'm (Bepul)" : deliveryFee.toLocaleString() + " so'm"}`,
     `🛡 <b>Xizmat haqi:</b> ${serviceFee.toLocaleString()} so'm`,
     bonusUsed > 0 ? `🪙 <b>Bonus chegirma:</b> -${bonusUsed.toLocaleString()} so'm` : "",
     promoDiscount > 0 ? `🎟 <b>Promokod (${escapeTelegramHtml(promoLabel)}):</b> -${promoDiscount.toLocaleString()} so'm` : "",
     `💳 <b>To'lov:</b> ${escapeTelegramHtml(draft.paymentMethod || "Payme")}`,
+    pickupBonusAwarded > 0
+      ? `🎁 <b>O'zim olib ketaman bonusi (sizga sovg'a):</b> +${pickupBonusAwarded.toLocaleString()} so'm`
+      : "",
     ``,
     `💰 <b>JAMI TO'LOV:</b> <b>${total.toLocaleString()} so'm</b>`,
   ]
@@ -907,6 +1030,17 @@ async function generateBotAiCake(params: {
       },
     });
   } catch (err: any) {
+    if (err instanceof InvalidCakePromptError) {
+      await sendTelegramMessage(chatId, `⚠️ ${escapeTelegramHtml(err.message)}\n\nQaytadan yozib yuboring:`, {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "⏭ Tavsifsiz Yaratish", callback_data: "ai:generate_now" }],
+            [{ text: "❌ Bekor qilish", callback_data: "hub:home" }],
+          ],
+        },
+      });
+      return;
+    }
     await clearBotState(tgId);
     const msg =
       err instanceof ImageProviderMissingError
@@ -1990,9 +2124,38 @@ export async function handleBotCallbackQuery(params: {
     await answerCallbackQuerySafe(cq.id);
     const speed = data.split(":")[2] || "medium";
     const state = await getBotState(tgUser.id);
-    const draft = { ...state.draftJson, deliverySpeed: speed };
+    if (speed === "scheduled") {
+      const draft = { ...state.draftJson, deliverySpeed: "scheduled" };
+      await showCheckoutScheduleStep(chatId, user, tgUser.id, draft);
+      return { handled: true, action: "co_speed_scheduled_prompt" };
+    }
+    const draft = {
+      ...state.draftJson,
+      deliverySpeed: speed,
+      scheduledDate: null,
+      scheduledTimeSlot: null,
+      scheduledDeliveryAt: null,
+    };
     await showCheckoutPerksStep(chatId, user, tgUser.id, draft);
     return { handled: true, action: "co_speed" };
+  }
+
+  if (data.startsWith("co:set_schedule:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const parts = data.split(":");
+    const offsetDays = Math.max(0, Number(parts[2] || 0));
+    const slotText = parts.slice(3).join(":") || "15:00 – 18:00";
+    const dateStr = getTashkentDateStrOffset(offsetDays);
+    const state = await getBotState(tgUser.id);
+    const draft = {
+      ...state.draftJson,
+      deliverySpeed: "scheduled",
+      scheduledDate: dateStr,
+      scheduledTimeSlot: slotText,
+      scheduledDeliveryAt: `${dateStr} · ${slotText}`,
+    };
+    await showCheckoutPerksStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_schedule_picked" };
   }
 
   if (data === "co:toggle_bonus") {
@@ -2050,6 +2213,9 @@ export async function handleBotCallbackQuery(params: {
         userId: user.id,
         items,
         deliverySpeed: draft.deliverySpeed || "medium",
+        scheduledDeliveryAt: draft.scheduledDeliveryAt || null,
+        scheduledDate: draft.scheduledDate || null,
+        scheduledTimeSlot: draft.scheduledTimeSlot || null,
         useBonus: Boolean(draft.useBonus),
         promoCode: draft.promoCode || null,
         deliveryAddress: draft.address || user.address,
@@ -2059,19 +2225,28 @@ export async function handleBotCallbackQuery(params: {
         publicOrigin,
       });
       await clearBotState(tgUser.id);
+      const pickupGiftNote =
+        result.pickupBonusAwarded > 0
+          ? `\n🎁 O'zim olib ketaman bonusi: <b>+${result.pickupBonusAwarded.toLocaleString()} so'm</b> hisobingizga qo'shildi!`
+          : "";
+      const inlineRows: Array<Array<Record<string, unknown>>> = [];
+      if (result.payUrl) {
+        inlineRows.push([{ text: "💳 TolovGo orqali to'lash", url: result.payUrl }]);
+      }
+      inlineRows.push([
+        { text: "📦 Buyurtmalarim", callback_data: "nav:orders" },
+        { text: "🏠 Bosh menyu", callback_data: "hub:home" },
+      ]);
       await sendTelegramMessage(
         chatId,
         `✅ <b>Buyurtmangiz (${escapeTelegramHtml(
           result.order.orderNumber
-        )}) muvaffaqiyatli yaratildi!</b>\n🪙 Yangi bonus balans: ${result.bonusCoins.toLocaleString()} so'm`,
+        )}) muvaffaqiyatli yaratildi!</b>${pickupGiftNote}\n🪙 Yangi bonus balans: ${result.bonusCoins.toLocaleString()} so'm${
+          result.payUrl ? "\n\n💳 <i>Onlayn to'lovni yakunlash uchun quyidagi TolovGo tugmasini bosing:</i>" : ""
+        }`,
         {
           reply_markup: {
-            inline_keyboard: [
-              [
-                { text: "📦 Buyurtmalarim", callback_data: "nav:orders" },
-                { text: "🏠 Bosh menyu", callback_data: "hub:home" },
-              ],
-            ],
+            inline_keyboard: inlineRows,
           },
         }
       );
@@ -2171,7 +2346,11 @@ export async function handleBotCallbackQuery(params: {
     await setBotState(tgUser.id, "ai_cake_prompt", { ...state.draftJson, occasion });
     await sendTelegramMessage(
       chatId,
-      `🎉 Tadbir: <b>${escapeTelegramHtml(occasion)}</b>\n\n📝 <b>5/5 — Maxsus tilak yoki bezak tafsilotini yozing</b> (masalan: <i>"Oltin toj va Azizbek 25 yosh yozuvi"</i>) yoki tayyor tugmani bosing:`,
+      `🎉 Tadbir: <b>${escapeTelegramHtml(occasion)}</b>\n\n📝 <b>5/5 — Faqat 1 qatli tort, shirinlik yoki savat shirinliklari tavsifini yozing</b>${
+        occasion === "Tug'ilgan kun"
+          ? ` (masalan: <i>"Tortga Sevara 25 yosh deb yozilsin, qulupnayli oq krem"</i>)`
+          : ` (masalan: <i>"Oq krem ustida makaron va rezavorlar"</i>)`
+      }\n⚠️ <i>2 qatli tortlar va mavzudan tashqari tavsiflarga ruxsat berilmaydi.</i>`,
       {
         reply_markup: {
           inline_keyboard: [
@@ -2737,6 +2916,20 @@ export async function handleConversationalStateOrCommand(params: {
     });
     await showCheckoutSpeedStep(chatId, user, tgUser.id, draft);
     return { handled: true, action: "co_address_text" };
+  }
+
+  if (state.mode === "checkout_schedule" && text) {
+    const raw = text.trim().slice(0, 80);
+    const dateMatch = /(\d{4}-\d{2}-\d{2})/.exec(raw);
+    const draft = {
+      ...state.draftJson,
+      deliverySpeed: "scheduled",
+      scheduledDate: dateMatch ? dateMatch[1] : null,
+      scheduledTimeSlot: dateMatch ? raw.replace(dateMatch[1], "").trim() || null : null,
+      scheduledDeliveryAt: raw,
+    };
+    await showCheckoutPerksStep(chatId, user, tgUser.id, draft);
+    return { handled: true, action: "co_schedule_text" };
   }
 
   if (state.mode === "checkout_promo" && text) {

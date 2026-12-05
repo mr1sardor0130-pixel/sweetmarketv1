@@ -32,7 +32,7 @@ const BASE_ESTIMATE_BY_SIZE: Record<string, [number, number]> = {
   "1 kg": [155000, 215000],
   "1.5 kg": [210000, 290000],
   "2.5 kg": [320000, 440000],
-  "3 Qavatli VIP": [550000, 780000],
+  "3.0 kg": [390000, 520000],
 };
 
 function roundToFiveThousand(n: number): number {
@@ -50,7 +50,7 @@ function deterministicFallbackEstimate(
   if (/oltin|gold|premium|vip|eksklyuziv|belgiya|pista|pistali/i.test(combinedText)) {
     extraFactor += 0.14;
   }
-  if (/qavat|to'y|toy|marosim|3d|haykal|rasmli|foto|shokolad|makaron|gullar/i.test(combinedText)) {
+  if (/to'y|toy|marosim|3d|haykal|rasmli|foto|shokolad|makaron|gullar|savat/i.test(combinedText)) {
     extraFactor += 0.12;
   }
   if ((input.customPrompt || "").trim().length > 40) {
@@ -187,10 +187,18 @@ export async function estimateAdvisoryCakePriceAndMatchRestaurant(
   }
 }
 
-export type DeliverySpeedTier = "fast" | "medium" | "slow";
+export type DeliverySpeedTier = "fast" | "medium" | "slow" | "scheduled" | "pickup";
 
 export function normalizeDeliverySpeed(raw: unknown): DeliverySpeedTier {
-  if (raw === "fast" || raw === "medium" || raw === "slow") return raw;
+  if (
+    raw === "fast" ||
+    raw === "medium" ||
+    raw === "slow" ||
+    raw === "scheduled" ||
+    raw === "pickup"
+  ) {
+    return raw;
+  }
   return "medium";
 }
 
@@ -201,6 +209,7 @@ export function computeAuthoritativeOrderCharges(params: {
   expressDeliveryFee: number;
   standardDeliveryFee: number;
   slowDeliveryFee: number;
+  scheduledDeliveryFee?: number;
   serviceFeePercent: number;
   serviceFeeMax: number;
 }) {
@@ -211,15 +220,20 @@ export function computeAuthoritativeOrderCharges(params: {
     expressDeliveryFee,
     standardDeliveryFee,
     slowDeliveryFee,
+    scheduledDeliveryFee = 12000,
     serviceFeePercent,
     serviceFeeMax,
   } = params;
 
   let deliveryFee = 0;
   if (subtotalAmount > 0) {
-    if (deliverySpeed === "fast") {
+    if (deliverySpeed === "pickup") {
+      deliveryFee = 0;
+    } else if (deliverySpeed === "fast") {
       // Priority express delivery is never waived so company never loses on express couriers
       deliveryFee = Math.max(0, expressDeliveryFee);
+    } else if (deliverySpeed === "scheduled") {
+      deliveryFee = subtotalAmount >= freeDeliveryThreshold ? 0 : Math.max(0, scheduledDeliveryFee);
     } else if (deliverySpeed === "slow") {
       deliveryFee = subtotalAmount >= freeDeliveryThreshold ? 0 : Math.max(0, slowDeliveryFee);
     } else {

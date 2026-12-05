@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpDown,
-  Banknote,
   Bell,
   Bookmark,
   BrainCircuit,
@@ -55,6 +54,15 @@ import {
 import AdminPanel from "./components/AdminPanel";
 import DesktopStorefront from "./components/DesktopStorefront";
 import PartnerPortal from "./components/PartnerPortal";
+import {
+  AI_CAKE_CATEGORIES,
+  AI_CAKE_SIZES,
+  ALLOWED_ONLINE_PAYMENTS,
+  BIRTHDAY_EXTRAS,
+  computeBirthdayExtrasSummary,
+  normalizeOnlinePaymentMethod,
+  validateConfectioneryPrompt,
+} from "./lib/cakeRules";
 import { useAdaptiveViewport } from "./utils/useAdaptiveViewport";
 import type {
   ActiveCheckoutPromo,
@@ -186,6 +194,19 @@ export default function App() {
     expressDeliveryFee: 35000,
     standardDeliveryFee: 15000,
     slowDeliveryFee: 8000,
+    scheduledDeliveryFee: 12000,
+    pickupBonusAmount: 3400,
+    readyCakeMinMinutes: 45,
+    selfDeliveryMinHours: 3,
+    selfDeliveryStandardHoursMax: 24,
+    selfDeliveryMaxDays: 10,
+    selfDeliveryTimeSlots: [
+      "09:00 – 12:00",
+      "12:00 – 15:00",
+      "15:00 – 18:00",
+      "18:00 – 21:00",
+      "21:00 – 23:00",
+    ],
     serviceFeePercent: 5,
     serviceFeeMax: 35000,
     cashbackPercent: 5,
@@ -229,12 +250,25 @@ export default function App() {
   const [userAddress, setUserAddress] = useState<string>("Toshkent sh., Amir Temur ko'chasi 15-uy");
   const [userBirthDate, setUserBirthDate] = useState<string>("");
   const [favoriteFlavor, setFavoriteFlavor] = useState<string>("Belgiya shokoladi");
-  const [paymentMethod, setPaymentMethod] = useState<string>("Payme");
-  const [deliverySpeed, setDeliverySpeed] = useState<"fast" | "medium" | "slow">("medium");
+  const [paymentMethod, setPaymentMethod] = useState<string>("TolovGo (Click · Payme · Uzum)");
+  const [deliverySpeed, setDeliverySpeed] = useState<
+    "fast" | "medium" | "slow" | "scheduled" | "pickup"
+  >("medium");
+  const [scheduledDate, setScheduledDate] = useState<string>(() => {
+    const d = new Date(Date.now() + 5 * 3600 * 1000);
+    d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [scheduledTimeSlot, setScheduledTimeSlot] = useState<string>("12:00 – 15:00");
   const [notifyOrders, setNotifyOrders] = useState<boolean>(true);
   const [notifyPromos, setNotifyPromos] = useState<boolean>(true);
   const [useBonusInCart, setUseBonusInCart] = useState<boolean>(false);
   const [customerNote, setCustomerNote] = useState<string>("");
+  const [cakeInscription, setCakeInscription] = useState<string>("");
+  const [birthdayExtras, setBirthdayExtras] = useState<string[]>([]);
+  const [showCartBirthdayExtras, setShowCartBirthdayExtras] = useState<boolean>(false);
+  const [tolovgoConfigured, setTolovgoConfigured] = useState<boolean>(false);
+  const [checkingPaymentOrder, setCheckingPaymentOrder] = useState<string | null>(null);
   const [isPlacingOrder, setIsPlacingOrder] = useState<boolean>(false);
   const [userAvatar, setUserAvatar] = useState<string>(DEFAULT_FOOD_IMAGE);
   const [bonusCoins, setBonusCoins] = useState<number>(0);
@@ -250,6 +284,7 @@ export default function App() {
   const [editFlavorInput, setEditFlavorInput] = useState<string>("");
 
   // AI Cake Builder state (Advisory range + AI restaurant matcher + Owner quote application)
+  const [cakeCategory, setCakeCategory] = useState<string>("Tortlar");
   const [cakeFlavor, setCakeFlavor] = useState<string>("Shokoladli");
   const [cakeSize, setCakeSize] = useState<string>("1.5 kg");
   const [cakeTopping, setCakeTopping] = useState<string>("Mevali va Oltin");
@@ -317,13 +352,29 @@ export default function App() {
     fetchBootstrap(authTokenRef.current);
   };
 
+  const hasCustomAiCakeInCart = cartItemsList.some((item) => Boolean(item.aiCakeId));
+  const birthdayExtrasSummary = computeBirthdayExtrasSummary(birthdayExtras);
+  const toggleBirthdayExtra = (extraId: string) => {
+    setBirthdayExtras((prev) =>
+      prev.includes(extraId) ? prev.filter((id) => id !== extraId) : [...prev, extraId]
+    );
+  };
   const cartCount = cartItemsList.reduce((acc, item) => acc + item.quantity, 0);
-  const cartSubtotal = cartItemsList.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
+  const cartItemsSubtotal = cartItemsList.reduce(
+    (acc, item) => acc + item.unitPrice * item.quantity,
+    0
+  );
+  const cartSubtotal =
+    cartItemsSubtotal + (cartItemsList.length > 0 ? birthdayExtrasSummary.totalAmount : 0);
   const deliveryFee =
-    cartSubtotal === 0
+    cartSubtotal === 0 || deliverySpeed === "pickup"
       ? 0
       : deliverySpeed === "fast"
       ? storeSettings.expressDeliveryFee
+      : deliverySpeed === "scheduled"
+      ? cartSubtotal >= storeSettings.freeDeliveryThreshold
+        ? 0
+        : storeSettings.scheduledDeliveryFee ?? 12000
       : deliverySpeed === "slow"
       ? cartSubtotal >= storeSettings.freeDeliveryThreshold
         ? 0
@@ -384,7 +435,7 @@ export default function App() {
     if (user.address) setUserAddress(user.address);
     if (user.birthDate) setUserBirthDate(user.birthDate);
     if (user.favoriteFlavor) setFavoriteFlavor(user.favoriteFlavor);
-    if (user.preferredPayment) setPaymentMethod(user.preferredPayment);
+    if (user.preferredPayment) setPaymentMethod(normalizeOnlinePaymentMethod(user.preferredPayment));
     if (typeof user.notifyOrders === "boolean") setNotifyOrders(user.notifyOrders);
     if (typeof user.notifyPromos === "boolean") setNotifyPromos(user.notifyPromos);
     if (user.photoUrl) setUserAvatar(user.photoUrl);
@@ -439,9 +490,15 @@ export default function App() {
       setCanAccessAdmin(Boolean(data.canAccessAdmin));
       setIsMasterAdmin(Boolean(data.isMasterAdmin));
       setIsRestaurantPartner(Boolean(data.isRestaurantPartner));
+      setTolovgoConfigured(Boolean(data.tolovgoConfigured));
       if (data.botUsername) setBotUsername(data.botUsername);
 
       if (data.storeSettings) {
+        const nextSlots =
+          Array.isArray(data.storeSettings.selfDeliveryTimeSlots) &&
+          data.storeSettings.selfDeliveryTimeSlots.length > 0
+            ? data.storeSettings.selfDeliveryTimeSlots.map((s: unknown) => String(s))
+            : ["09:00 – 12:00", "12:00 – 15:00", "15:00 – 18:00", "18:00 – 21:00", "21:00 – 23:00"];
         setStoreSettings({
           storeName: data.storeSettings.storeName || "SweetMarket",
           tagline: data.storeSettings.tagline || "Shirinliklar dunyosi",
@@ -454,11 +511,19 @@ export default function App() {
             data.storeSettings.standardDeliveryFee ?? data.storeSettings.deliveryFee ?? 15000
           ),
           slowDeliveryFee: Number(data.storeSettings.slowDeliveryFee ?? 8000),
+          scheduledDeliveryFee: Number(data.storeSettings.scheduledDeliveryFee ?? 12000),
+          pickupBonusAmount: Number(data.storeSettings.pickupBonusAmount ?? 3400),
+          readyCakeMinMinutes: Number(data.storeSettings.readyCakeMinMinutes ?? 45),
+          selfDeliveryMinHours: Number(data.storeSettings.selfDeliveryMinHours ?? 3),
+          selfDeliveryStandardHoursMax: Number(data.storeSettings.selfDeliveryStandardHoursMax ?? 24),
+          selfDeliveryMaxDays: Number(data.storeSettings.selfDeliveryMaxDays ?? 10),
+          selfDeliveryTimeSlots: nextSlots,
           serviceFeePercent: Number(data.storeSettings.serviceFeePercent ?? 5),
           serviceFeeMax: Number(data.storeSettings.serviceFeeMax ?? 35000),
           cashbackPercent: Number(data.storeSettings.cashbackPercent ?? 5),
           aiImageModel: data.storeSettings.aiImageModel || "black-forest-labs/FLUX.1-schnell",
         });
+        setScheduledTimeSlot((prev) => (nextSlots.includes(prev) ? prev : nextSlots[0]));
         if (
           data.storeSettings.aiImageModel === "black-forest-labs/FLUX.1-dev" ||
           data.storeSettings.aiImageModel === "gpt-image-2.5-flare" ||
@@ -531,6 +596,7 @@ export default function App() {
             return {
               id: String(c.id),
               productId: c.productId ? Number(c.productId) : null,
+              aiCakeId: c.aiCakeId ? Number(c.aiCakeId) : null,
               name: c.customTitle || matchedProduct?.name || "Shirinlik",
               image: c.imageUrl || matchedProduct?.image || DEFAULT_FOOD_IMAGE,
               unitPrice: Number(c.unitPrice || matchedProduct?.price || 0),
@@ -564,7 +630,16 @@ export default function App() {
                 : "Bugun",
               image: parsedItems[0]?.image || DEFAULT_FOOD_IMAGE,
               deliveryAddress: o.deliveryAddress || userAddress,
-              paymentMethod: o.paymentMethod || "Payme",
+              paymentMethod: normalizeOnlinePaymentMethod(o.paymentMethod),
+              paymentStatus: o.paymentStatus || "pending",
+              tolovgoOrderId: o.tolovgoOrderId || null,
+              tolovgoPayUrl: o.tolovgoPayUrl || null,
+              cakeInscription: o.cakeInscription || null,
+              birthdayExtras: Array.isArray(o.birthdayExtrasJson) ? o.birthdayExtrasJson : [],
+              birthdayExtrasTotal: Number(o.birthdayExtrasTotal || 0),
+              deliverySpeed: o.deliverySpeed || "medium",
+              scheduledDeliveryAt: o.scheduledDeliveryAt || null,
+              pickupBonusAwarded: Number(o.pickupBonusAwarded || 0),
               items: parsedItems.map((i: any) => ({
                 name: String(i.name || "Shirinlik"),
                 quantity: Number(i.quantity || 1),
@@ -1025,6 +1100,17 @@ export default function App() {
   };
 
   const handleGenerateAiCake = async () => {
+    const check = validateConfectioneryPrompt({
+      category: cakeCategory,
+      size: cakeSize,
+      customPrompt: customCakePrompt,
+      inscriptionText: cakeInscription,
+    });
+    if (!check.ok) {
+      setAiCakeError(check.error);
+      return;
+    }
+
     setIsGeneratingAiCake(true);
     setAiCakeError(null);
     try {
@@ -1038,7 +1124,10 @@ export default function App() {
           size: cakeSize,
           topping: cakeTopping,
           occasion: cakeOccasion,
+          cakeCategory,
           prompt: customCakePrompt,
+          inscriptionText: cakeInscription,
+          birthdayExtras,
           model: selectedAiModel,
           referenceImageBase64: refImageBase64,
           referenceMimeType: refImageMime,
@@ -1056,8 +1145,13 @@ export default function App() {
         flavor: data.cake?.flavor || cakeFlavor,
         size: data.cake?.size || cakeSize,
         topping: data.cake?.topping || cakeTopping,
+        cakeCategory: data.cake?.cakeCategory || cakeCategory,
         occasion: data.cake?.occasion || cakeOccasion,
         prompt: data.cake?.prompt || customCakePrompt || null,
+        inscriptionText: data.cake?.inscriptionText || cakeInscription || null,
+        birthdayExtras: Array.isArray(data.cake?.birthdayExtrasJson)
+          ? data.cake.birthdayExtrasJson
+          : birthdayExtras,
         aiModel: data.modelUsed || selectedAiModel,
         aiDescription: data.cake?.aiDescription || "",
         imageUrl: data.imageUrl,
@@ -1079,7 +1173,7 @@ export default function App() {
       setQuoteRequestNote("");
       setCustomCakeImageUrl(data.imageUrl);
       setAiCakesList((prev) => [createdRecord, ...prev]);
-      showToastMsg("AI tort yaratildi va mos restoran aniqlandi!");
+      showToastMsg("AI dizayn yaratildi va mos restoran aniqlandi!");
     } catch {
       setAiCakeError("Server bilan bog'lanishda xatolik yuz berdi.");
     } finally {
@@ -1195,10 +1289,53 @@ export default function App() {
     }
   };
 
+  const handleCheckTolovGoStatus = async (orderNumber: string) => {
+    setCheckingPaymentOrder(orderNumber);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) return;
+      const res = await fetch(
+        `/api/payments/tolovgo/status/${encodeURIComponent(orderNumber)}`,
+        { headers: buildAuthHeaders(token, false), credentials: "include" }
+      );
+      const data = await res.json();
+      if (res.ok) {
+        setOrdersList((prev) =>
+          prev.map((o) =>
+            o.orderNumber === orderNumber
+              ? {
+                  ...o,
+                  paymentStatus: data.paymentStatus || o.paymentStatus,
+                  tolovgoPayUrl: data.payUrl || o.tolovgoPayUrl,
+                }
+              : o
+          )
+        );
+        showToastMsg(
+          data.paymentStatus === "paid"
+            ? `${orderNumber} to'lovi TolovGo orqali tasdiqlandi!`
+            : "To'lov hali tasdiqlanmadi. TolovGo havolasi orqali to'lang."
+        );
+      }
+    } catch {
+      showToastMsg("To'lov holatini tekshirib bo'lmadi.");
+    } finally {
+      setCheckingPaymentOrder(null);
+    }
+  };
+
   const handlePlaceOrder = async () => {
     if (!cartItemsList.length || isPlacingOrder) {
       if (!cartItemsList.length) showToastMsg("Savatcha bo'sh");
       return;
+    }
+
+    if (cakeInscription.trim()) {
+      const check = validateConfectioneryPrompt({ inscriptionText: cakeInscription });
+      if (!check.ok) {
+        showToastMsg(check.error);
+        return;
+      }
     }
 
     setIsPlacingOrder(true);
@@ -1226,11 +1363,15 @@ export default function App() {
         body: JSON.stringify({
           deliveryAddress: userAddress,
           phone: userPhone !== "Kiritilmagan" ? userPhone : "",
-          paymentMethod,
+          paymentMethod: normalizeOnlinePaymentMethod(paymentMethod),
           deliverySpeed,
+          scheduledDate: deliverySpeed === "scheduled" ? scheduledDate : undefined,
+          scheduledTimeSlot: deliverySpeed === "scheduled" ? scheduledTimeSlot : undefined,
           useBonus: useBonusInCart,
           promoCode: activeCheckoutPromo?.code || undefined,
           customerNote: customerNote.trim() || undefined,
+          cakeInscription: cakeInscription.trim() || undefined,
+          birthdayExtras,
           items: snapshotItems,
         }),
       });
@@ -1258,18 +1399,39 @@ export default function App() {
             dateLabel: "Hozirgina",
             image: leadImage,
             deliveryAddress: data.order.deliveryAddress || userAddress,
-            paymentMethod: data.order.paymentMethod || paymentMethod,
+            paymentMethod: data.order.paymentMethod || normalizeOnlinePaymentMethod(paymentMethod),
+            paymentStatus: data.order.paymentStatus || "pending",
+            tolovgoOrderId: data.order.tolovgoOrderId || null,
+            tolovgoPayUrl: data.payUrl || data.order.tolovgoPayUrl || null,
+            cakeInscription: data.order.cakeInscription || cakeInscription.trim() || null,
+            birthdayExtras: Array.isArray(data.order.birthdayExtrasJson)
+              ? data.order.birthdayExtrasJson
+              : birthdayExtras,
+            birthdayExtrasTotal: Number(data.order.birthdayExtrasTotal || 0),
+            deliverySpeed: data.order.deliverySpeed || deliverySpeed,
+            scheduledDeliveryAt: data.order.scheduledDeliveryAt || null,
+            pickupBonusAwarded: Number(data.order.pickupBonusAwarded ?? data.pickupBonusAwarded ?? 0),
             items: snapshotItems,
           },
           ...prev,
         ]);
       }
 
-      showToastMsg("Buyurtma Neon bazasiga muvaffaqiyatli yozildi!");
+      const giftAmt = Number(data.pickupBonusAwarded || 0);
+      showToastMsg(
+        data.payUrl
+          ? "Buyurtma yaratildi! TolovGo orqali onlayn to'lovni yakunlang."
+          : giftAmt > 0
+          ? `Buyurtma qabul qilindi! O'zim olib ketaman bonusi: +${giftAmt.toLocaleString()} so'm sovg'a qo'shildi!`
+          : "Buyurtma muvaffaqiyatli yaratildi!"
+      );
       setCartItemsList([]);
       setUseBonusInCart(false);
       setActiveCheckoutPromo(null);
       setCustomerNote("");
+      setCakeInscription("");
+      setBirthdayExtras([]);
+      setShowCartBirthdayExtras(false);
       setActiveTab("orders");
     } catch {
       showToastMsg("Buyurtma yuborishda tarmoq xatosi");
@@ -1761,6 +1923,7 @@ export default function App() {
           cartItemsList={cartItemsList}
           cartCount={cartCount}
           cartSubtotal={cartSubtotal}
+          hasCustomAiCakeInCart={hasCustomAiCakeInCart}
           deliveryFee={deliveryFee}
           serviceFee={serviceFee}
           appliedBonus={appliedBonus}
@@ -1768,12 +1931,26 @@ export default function App() {
           cartTotal={cartTotal}
           deliverySpeed={deliverySpeed}
           setDeliverySpeed={setDeliverySpeed}
+          scheduledDate={scheduledDate}
+          setScheduledDate={setScheduledDate}
+          scheduledTimeSlot={scheduledTimeSlot}
+          setScheduledTimeSlot={setScheduledTimeSlot}
           paymentMethod={paymentMethod}
           setPaymentMethod={setPaymentMethod}
+          tolovgoConfigured={tolovgoConfigured}
+          checkingPaymentOrder={checkingPaymentOrder}
+          handleCheckTolovGoStatus={handleCheckTolovGoStatus}
           useBonusInCart={useBonusInCart}
           setUseBonusInCart={setUseBonusInCart}
           customerNote={customerNote}
           setCustomerNote={setCustomerNote}
+          cakeInscription={cakeInscription}
+          setCakeInscription={setCakeInscription}
+          birthdayExtras={birthdayExtras}
+          toggleBirthdayExtra={toggleBirthdayExtra}
+          birthdayExtrasTotal={birthdayExtrasSummary.totalAmount}
+          showCartBirthdayExtras={showCartBirthdayExtras}
+          setShowCartBirthdayExtras={setShowCartBirthdayExtras}
           activeCheckoutPromo={activeCheckoutPromo}
           isPlacingOrder={isPlacingOrder}
           addToCart={addToCart}
@@ -1784,6 +1961,8 @@ export default function App() {
           orderFilter={orderFilter}
           setOrderFilter={setOrderFilter}
           handleReorder={handleReorder}
+          cakeCategory={cakeCategory}
+          setCakeCategory={setCakeCategory}
           cakeFlavor={cakeFlavor}
           setCakeFlavor={setCakeFlavor}
           cakeSize={cakeSize}
@@ -2397,9 +2576,29 @@ export default function App() {
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1.5">Qandolat Turi</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {AI_CAKE_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCakeCategory(cat)}
+                        className={`py-2 px-2 rounded-xl border text-[10.5px] font-bold transition cursor-pointer truncate ${
+                          cakeCategory === cat
+                            ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
+                            : "bg-gray-50 text-gray-800 border-gray-200 hover:bg-amber-50"
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Asosiy Ta'm</label>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Asosiy Ta&apos;m</label>
                     <select
                       value={cakeFlavor}
                       onChange={(e) => setCakeFlavor(e.target.value)}
@@ -2414,16 +2613,17 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Hajmi va Porsiya</label>
+                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Hajmi (Faqat 1 qatli)</label>
                     <select
                       value={cakeSize}
                       onChange={(e) => setCakeSize(e.target.value)}
                       className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
                     >
-                      <option value="1 kg">1 kg (6–8 kishi)</option>
-                      <option value="1.5 kg">1.5 kg (10–12 kishi)</option>
-                      <option value="2.5 kg">2.5 kg (18–22 kishi)</option>
-                      <option value="3 Qavatli VIP">3 Qavatli VIP (35+ kishi)</option>
+                      {AI_CAKE_SIZES.map((sz) => (
+                        <option key={sz.value} value={sz.value}>
+                          {sz.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -2431,7 +2631,7 @@ export default function App() {
                 <div className="bg-amber-50/80 border border-amber-200/80 rounded-2xl p-2.5 flex items-start gap-2 text-[10.5px] text-[#5B2E10]">
                   <ShieldCheck className="w-4 h-4 shrink-0 text-[#6F3A17] mt-0.5" />
                   <span>
-                    Sun&apos;iy intellekt faqat taxminiy narx oralig&apos;ini hisoblaydi va eng mos restoranni topadi. Yakuniy aniq narxni restoran egasi arizangizga javoban tasdiqlaydi.
+                    Faqat 1 qatli tort, shirinlik va savat shirinliklari yaratiladi (2 qatli taqiqlangan). Yakuniy aniq narxni restoran egasi tasdiqlaydi.
                   </span>
                 </div>
 
@@ -2457,16 +2657,71 @@ export default function App() {
                       onChange={(e) => setCakeOccasion(e.target.value)}
                       className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
                     >
-                      <option value="Tug'ilgan kun">Tug'ilgan kun</option>
-                      <option value="To'y va Marosim">To'y va Marosim</option>
+                      <option value="Tug'ilgan kun">Tug&apos;ilgan kun</option>
+                      <option value="To'y va Marosim">To&apos;y va Marosim</option>
                       <option value="Bayramona tantana">Bayramona tantana</option>
-                      <option value="VIP sovg'a">VIP sovg'a</option>
+                      <option value="VIP sovg'a">VIP sovg&apos;a</option>
                     </select>
                   </div>
                 </div>
 
+                <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3 space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#5B2E10] mb-1">
+                      Tort ustiga ism / tabrik yozuvi (ixtiyoriy)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={cakeInscription}
+                      onChange={(e) => setCakeInscription(e.target.value)}
+                      placeholder="Masalan: Aziza 25 yosh! yoki Tug'ilgan kuning bilan!"
+                      className="w-full bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-medium"
+                    />
+                  </div>
+                  {(cakeOccasion === "Tug'ilgan kun" || birthdayExtras.length > 0 || showCartBirthdayExtras) ? (
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-[10.5px] font-bold text-gray-700">Bayram qo&apos;shimchalari</span>
+                        {birthdayExtrasSummary.totalAmount > 0 && (
+                          <span className="text-[10.5px] font-extrabold text-[#6F3A17] tabular-nums">
+                            +{birthdayExtrasSummary.totalAmount.toLocaleString()} so&apos;m
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {BIRTHDAY_EXTRAS.map((extra) => {
+                          const selected = birthdayExtras.includes(extra.id);
+                          return (
+                            <button
+                              key={extra.id}
+                              type="button"
+                              onClick={() => toggleBirthdayExtra(extra.id)}
+                              className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition cursor-pointer tabular-nums ${
+                                selected
+                                  ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                                  : "bg-white text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
+                              }`}
+                            >
+                              {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowCartBirthdayExtras(true)}
+                      className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
+                    >
+                      + Sham, otkritka yoki lenta qo&apos;shish
+                    </button>
+                  )}
+                </div>
+
                 <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Qo'shimcha dizayn tafsiloti (ixtiyoriy)</label>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Qo&apos;shimcha dizayn tafsiloti (ixtiyoriy)</label>
                   <textarea
                     rows={2}
                     value={customCakePrompt}
@@ -2945,9 +3200,9 @@ export default function App() {
                       </button>
                     </div>
 
-                    <div className="border-t border-gray-100 pt-3">
-                      <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400 mb-2">
-                        Yetkazib berish tezligi
+                    <div className="border-t border-gray-100 pt-3 space-y-2.5">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">
+                        Yetkazib berish va olib ketish usuli
                       </p>
                       <div className="grid grid-cols-3 gap-1.5">
                         {[
@@ -3010,12 +3265,157 @@ export default function App() {
                           );
                         })}
                       </div>
+
+                      {/* Scheduled Self-Delivery (3h - 10 days) & Pickup (+Bonus Gift) */}
+                      <div className="grid grid-cols-1 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDeliverySpeed("scheduled")}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-2 ${
+                            deliverySpeed === "scheduled"
+                              ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
+                              : "bg-[#FAF8F5] text-gray-800 border-[#E7D5C3] hover:bg-amber-50"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 font-extrabold text-[11.5px]">
+                              <Calendar className="w-3.5 h-3.5 shrink-0" />
+                              <span>O&apos;zimiz yetkazamiz (Vaqt belgilash)</span>
+                            </div>
+                            <p className={`text-[10px] mt-0.5 ${deliverySpeed === "scheduled" ? "text-amber-100" : "text-gray-500"}`}>
+                              {!hasCustomAiCakeInCart
+                                ? `Tayyor tort: ${storeSettings.readyCakeMinMinutes ?? 45} daqiqadan – ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`
+                                : `${storeSettings.selfDeliveryMinHours ?? 3} soatdan ${storeSettings.selfDeliveryStandardHoursMax ?? 24} soatgacha yoki ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`}
+                            </p>
+                          </div>
+                          <span className={`text-[11px] font-extrabold shrink-0 tabular-nums ${deliverySpeed === "scheduled" ? "text-amber-300" : "text-[#6F3A17]"}`}>
+                            {cartSubtotal >= storeSettings.freeDeliveryThreshold
+                              ? "Bepul"
+                              : `${(storeSettings.scheduledDeliveryFee ?? 12000).toLocaleString()} so'm`}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setDeliverySpeed("pickup")}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-2 ${
+                            deliverySpeed === "pickup"
+                              ? "bg-emerald-700 text-white border-emerald-700 shadow-xs"
+                              : "bg-emerald-50/70 text-emerald-950 border-emerald-200 hover:bg-emerald-50"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 font-extrabold text-[11.5px]">
+                              <Store className="w-3.5 h-3.5 shrink-0" />
+                              <span>O&apos;zim olib ketaman · 0 so&apos;m</span>
+                            </div>
+                            <p className={`text-[10px] mt-0.5 font-semibold ${deliverySpeed === "pickup" ? "text-emerald-100" : "text-emerald-700"}`}>
+                              {(storeSettings.pickupBonusAmount ?? 3400) > 0
+                                ? `Sizga +${(storeSettings.pickupBonusAmount ?? 3400).toLocaleString()} so'm bonus sovg'a beramiz!`
+                                : "Do'kon punktidan o'zingiz bepul olib ketasiz"}
+                            </p>
+                          </div>
+                          {(storeSettings.pickupBonusAmount ?? 3400) > 0 && (
+                            <span className={`px-2 py-1 rounded-lg text-[10px] font-black shrink-0 tabular-nums ${
+                              deliverySpeed === "pickup"
+                                ? "bg-white text-emerald-800"
+                                : "bg-emerald-600 text-white"
+                            }`}>
+                              +{(storeSettings.pickupBonusAmount ?? 3400).toLocaleString()} sovg&apos;a
+                            </span>
+                          )}
+                        </button>
+                      </div>
+
+                      {deliverySpeed === "scheduled" && (
+                        <div className="bg-[#FAF8F5] border border-[#E7D5C3] rounded-2xl p-3 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold text-[#5B2E10]">
+                              Yetkazib berish sanasi va vaqti
+                            </span>
+                            <span className="text-[10px] text-gray-500 font-semibold">
+                              {!hasCustomAiCakeInCart
+                                ? `Min ${storeSettings.readyCakeMinMinutes ?? 45} daq`
+                                : `Min ${storeSettings.selfDeliveryMinHours ?? 3} soat`} · Max {storeSettings.selfDeliveryMaxDays ?? 10} kun
+                            </span>
+                          </div>
+                          <input
+                            type="date"
+                            value={scheduledDate}
+                            min={new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10)}
+                            max={(() => {
+                              const d = new Date(Date.now() + 5 * 3600 * 1000);
+                              d.setUTCDate(d.getUTCDate() + Number(storeSettings.selfDeliveryMaxDays ?? 10));
+                              return d.toISOString().slice(0, 10);
+                            })()}
+                            onChange={(e) => setScheduledDate(e.target.value)}
+                            className="w-full bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-bold text-gray-800"
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {!hasCustomAiCakeInCart && (() => {
+                              const quickSlot = `Tezkor (${storeSettings.readyCakeMinMinutes ?? 45} daq)`;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const todayStr = new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10);
+                                    setScheduledDate(todayStr);
+                                    setScheduledTimeSlot(quickSlot);
+                                  }}
+                                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-bold border transition cursor-pointer tabular-nums ${
+                                    scheduledTimeSlot === quickSlot
+                                      ? "bg-emerald-700 text-white border-emerald-700"
+                                      : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                                  }`}
+                                >
+                                  {quickSlot}
+                                </button>
+                              );
+                            })()}
+                            {(storeSettings.selfDeliveryTimeSlots?.length
+                              ? storeSettings.selfDeliveryTimeSlots
+                              : ["09:00 – 12:00", "12:00 – 15:00", "15:00 – 18:00", "18:00 – 21:00"]
+                            ).map((slot) => (
+                              <button
+                                key={slot}
+                                type="button"
+                                onClick={() => setScheduledTimeSlot(slot)}
+                                className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-bold border transition cursor-pointer tabular-nums ${
+                                  scheduledTimeSlot === slot
+                                    ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                                    : "bg-white text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
+                                }`}
+                              >
+                                {slot}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {deliverySpeed === "pickup" && (storeSettings.pickupBonusAmount ?? 3400) > 0 && (
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 flex items-start gap-2.5 text-emerald-900">
+                          <Gift className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <p className="text-[11px] leading-snug font-medium">
+                            Buyurtma tasdiqlanganda hisobingizga{" "}
+                            <strong className="tabular-nums">
+                              +{(storeSettings.pickupBonusAmount ?? 3400).toLocaleString()} so&apos;m
+                            </strong>{" "}
+                            bonus sovg&apos;a qo&apos;shiladi (bu to&apos;lov emas — biz sizga beramiz!).
+                          </p>
+                        </div>
+                      )}
                     </div>
 
                     <div className="border-t border-gray-100 pt-3">
-                      <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400 mb-2">To'lov usuli</p>
+                      <div className="flex items-center justify-between mb-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">
+                          Onlayn to&apos;lov (TolovGo.uz)
+                        </p>
+                        <span className="text-[9.5px] font-semibold text-emerald-700">Xavfsiz to&apos;lov</span>
+                      </div>
                       <div className="grid grid-cols-2 gap-2">
-                        {["Payme", "Click", "Uzcard / Humo", "Naqd pul"].map((method) => (
+                        {ALLOWED_ONLINE_PAYMENTS.map((method) => (
                           <button
                             key={method}
                             type="button"
@@ -3029,15 +3429,68 @@ export default function App() {
                                 : "bg-[#FAF8F5] text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
                             }`}
                           >
-                            {method === "Naqd pul" ? (
-                              <Banknote className="w-3.5 h-3.5 shrink-0" />
-                            ) : (
-                              <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                            )}
+                            <CreditCard className="w-3.5 h-3.5 shrink-0" />
                             <span className="truncate">{method}</span>
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    <div className="border-t border-gray-100 pt-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowCartBirthdayExtras((prev) => !prev)}
+                          className="text-[11.5px] font-extrabold text-[#6F3A17] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Gift className="w-3.5 h-3.5" />
+                          <span>
+                            Tortga yozuv va bayram qo&apos;shimchalari
+                            {birthdayExtrasSummary.totalAmount > 0
+                              ? ` (+${birthdayExtrasSummary.totalAmount.toLocaleString()} so'm)`
+                              : ""}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowCartBirthdayExtras((prev) => !prev)}
+                          className="text-[10.5px] font-bold text-gray-500 cursor-pointer"
+                        >
+                          {showCartBirthdayExtras ? "Yopish" : "Tanlash"}
+                        </button>
+                      </div>
+
+                      {(showCartBirthdayExtras || cakeInscription.trim().length > 0 || birthdayExtras.length > 0) && (
+                        <div className="bg-[#FAF8F5] border border-[#E7D5C3] rounded-2xl p-3 space-y-2.5">
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={cakeInscription}
+                            onChange={(e) => setCakeInscription(e.target.value)}
+                            placeholder="Tort ustiga ism / tabrik yozuvi (max 40 belgi)..."
+                            className="w-full bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-medium"
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {BIRTHDAY_EXTRAS.map((extra) => {
+                              const selected = birthdayExtras.includes(extra.id);
+                              return (
+                                <button
+                                  key={extra.id}
+                                  type="button"
+                                  onClick={() => toggleBirthdayExtra(extra.id)}
+                                  className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition cursor-pointer tabular-nums ${
+                                    selected
+                                      ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                                      : "bg-white text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
+                                  }`}
+                                >
+                                  {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="border-t border-gray-100 pt-3">
@@ -3048,7 +3501,7 @@ export default function App() {
                         type="text"
                         value={customerNote}
                         onChange={(e) => setCustomerNote(e.target.value)}
-                        placeholder="Masalan: Domofon kodi 45, tabrik yozuvi..."
+                        placeholder="Masalan: Domofon kodi 45, eshik oldida..."
                         className="w-full bg-[#FAF8F5] border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-medium"
                       />
                     </div>
@@ -3111,22 +3564,40 @@ export default function App() {
                   <div className="bg-white rounded-[24px] p-4 border border-[#EADBC9] shadow-sm space-y-2.5">
                     <div className="flex justify-between text-xs text-gray-600 font-medium">
                       <span>Mahsulotlar ({cartCount} dona)</span>
-                      <span className="font-bold text-gray-900 tabular-nums">{cartSubtotal.toLocaleString()} so'm</span>
+                      <span className="font-bold text-gray-900 tabular-nums">{cartItemsSubtotal.toLocaleString()} so'm</span>
                     </div>
+                    {birthdayExtrasSummary.totalAmount > 0 && (
+                      <div className="flex justify-between text-xs text-gray-600 font-medium">
+                        <span>Bayram qo&apos;shimchalari ({birthdayExtrasSummary.ids.length} ta)</span>
+                        <span className="font-bold text-[#6F3A17] tabular-nums">
+                          +{birthdayExtrasSummary.totalAmount.toLocaleString()} so&apos;m
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-xs text-gray-600 font-medium">
                       <span>
-                        Yetkazib berish (
-                        {deliverySpeed === "fast"
-                          ? "Tez"
-                          : deliverySpeed === "slow"
-                          ? "Loob"
-                          : "O'rtacha"}
-                        )
+                        {deliverySpeed === "pickup"
+                          ? "O'zim olib ketaman"
+                          : `Yetkazib berish (${
+                              deliverySpeed === "fast"
+                                ? "Tez"
+                                : deliverySpeed === "scheduled"
+                                ? "Vaqtli"
+                                : deliverySpeed === "slow"
+                                ? "Loob"
+                                : "O'rtacha"
+                            })`}
                       </span>
                       <span className={`font-bold tabular-nums ${deliveryFee === 0 ? "text-emerald-600" : "text-gray-900"}`}>
-                        {deliveryFee === 0 ? "Bepul" : `${deliveryFee.toLocaleString()} so'm`}
+                        {deliveryFee === 0 ? "0 so'm (Bepul)" : `${deliveryFee.toLocaleString()} so'm`}
                       </span>
                     </div>
+                    {deliverySpeed === "pickup" && (storeSettings.pickupBonusAmount ?? 3400) > 0 && (
+                      <div className="flex justify-between text-xs text-emerald-700 font-bold">
+                        <span>O&apos;zim olib ketaman bonusi (sovg&apos;a)</span>
+                        <span className="tabular-nums">+{(storeSettings.pickupBonusAmount ?? 3400).toLocaleString()} so&apos;m</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-xs text-gray-600 font-medium">
                       <span>Xizmat haqi ({storeSettings.serviceFeePercent}%)</span>
                       <span className="font-bold text-gray-900 tabular-nums">
@@ -3300,6 +3771,23 @@ export default function App() {
                                 <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
                                 <span className="truncate">{ord.deliveryAddress}</span>
                               </p>
+                              {ord.scheduledDeliveryAt && (
+                                <p className="text-[10px] text-amber-800 font-semibold mt-0.5 flex items-center gap-1">
+                                  <Calendar className="w-3 h-3 shrink-0" />
+                                  <span>{ord.scheduledDeliveryAt}</span>
+                                </p>
+                              )}
+                              {Number(ord.pickupBonusAwarded || 0) > 0 && (
+                                <p className="text-[10px] text-emerald-700 font-bold mt-0.5 flex items-center gap-1 tabular-nums">
+                                  <Gift className="w-3 h-3 shrink-0" />
+                                  <span>O&apos;zim olib ketaman bonusi: +{Number(ord.pickupBonusAwarded).toLocaleString()} so&apos;m</span>
+                                </p>
+                              )}
+                              {ord.cakeInscription && (
+                                <p className="text-[10px] text-[#6F3A17] font-semibold mt-0.5 truncate">
+                                  Yozuv: &ldquo;{ord.cakeInscription}&rdquo;
+                                </p>
+                              )}
                             </div>
                           </div>
 
@@ -3331,10 +3819,13 @@ export default function App() {
                             </div>
                           )}
 
-                          <div className="flex items-center justify-between pt-1 border-t border-gray-100">
+                          <div className="flex items-center justify-between pt-1 border-t border-gray-100 gap-2">
                             <div>
-                              <span className="text-[10px] text-gray-400 font-semibold block">
-                                To'lov: {ord.paymentMethod}
+                              <span className="text-[10px] text-gray-500 font-semibold block">
+                                {ord.paymentMethod} ·{" "}
+                                <strong className={ord.paymentStatus === "paid" ? "text-emerald-700" : "text-amber-700"}>
+                                  {ord.paymentStatus === "paid" ? "To'langan" : "To'lov kutilmoqda"}
+                                </strong>
                               </span>
                               <span className="text-sm font-black text-[#5B2E10] tabular-nums">
                                 {ord.totalAmount.toLocaleString()} so'm
@@ -3349,6 +3840,29 @@ export default function App() {
                               <span>Qayta buyurtma</span>
                             </button>
                           </div>
+
+                          {ord.tolovgoPayUrl && ord.paymentStatus !== "paid" && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <a
+                                href={ord.tolovgoPayUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition"
+                              >
+                                <CreditCard className="w-3.5 h-3.5" />
+                                <span>TolovGo orqali to&apos;lash</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                              <button
+                                type="button"
+                                disabled={checkingPaymentOrder === ord.orderNumber}
+                                onClick={() => handleCheckTolovGoStatus(ord.orderNumber)}
+                                className="px-3 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-[#5B2E10] border border-amber-200 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                              >
+                                {checkingPaymentOrder === ord.orderNumber ? "..." : "Tekshirish"}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -4086,7 +4600,7 @@ export default function App() {
                   <h4 className="text-xs font-black text-gray-900">Asosiy to'lov usuli</h4>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  {["Payme", "Click", "Uzcard / Humo", "Naqd pul"].map((method) => (
+                  {ALLOWED_ONLINE_PAYMENTS.map((method) => (
                     <button
                       key={method}
                       type="button"
@@ -4101,11 +4615,7 @@ export default function App() {
                           : "bg-[#FAF8F5] text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
                       }`}
                     >
-                      {method === "Naqd pul" ? (
-                        <Banknote className="w-3.5 h-3.5 shrink-0" />
-                      ) : (
-                        <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                      )}
+                      <CreditCard className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">{method}</span>
                     </button>
                   ))}
