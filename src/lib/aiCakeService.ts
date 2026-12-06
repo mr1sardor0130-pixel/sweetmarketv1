@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { and, eq } from "drizzle-orm";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import { aiCakes, auditLogs, mediaFiles, restaurants, users } from "../db/schema.ts";
@@ -20,7 +21,7 @@ export class ImageProviderMissingError extends Error {
   code = "IMAGE_PROVIDER_KEY_REQUIRED";
   constructor() {
     super(
-      "Rasm yaratish modeli ulanmagan. STABILITY_API_KEY, HF_TOKEN, FAL_KEY yoki OPENAI_API_KEY ni .env da sozlang."
+      "Rasm yaratish modeli ulanmagan. RUNWARE_API_KEY, STABILITY_API_KEY, HF_TOKEN, FAL_KEY yoki OPENAI_API_KEY ni .env da sozlang."
     );
   }
 }
@@ -34,19 +35,25 @@ export class InvalidCakePromptError extends Error {
 }
 
 export function detectImageProvider(): string | null {
+  const configured: string[] = [];
+  if ((process.env.RUNWARE_API_KEY || "").trim()) {
+    configured.push("Runware.ai (FLUX.1)");
+  }
   if ((process.env.STABILITY_API_KEY || "").trim()) {
-    return "Stability AI (Stable Image Core)";
+    configured.push("Stability AI (Stable Image Core)");
   }
   if ((process.env.HF_TOKEN || "").trim()) {
-    return "Hugging Face (FLUX.1)";
+    configured.push("Hugging Face (FLUX.1)");
   }
   if ((process.env.FAL_KEY || "").trim()) {
-    return "fal.ai (FLUX.1)";
+    configured.push("fal.ai (FLUX.1)");
   }
   if ((process.env.OPENAI_API_KEY || "").trim()) {
-    return "OpenAI (GPT Image)";
+    configured.push("OpenAI (GPT Image)");
   }
-  return null;
+  if (!configured.length) return null;
+  if (configured.length === 1) return configured[0];
+  return `${configured[0]} (+${configured.length - 1} zaxira)`;
 }
 
 export interface GenerateAiCakeParams {
@@ -112,12 +119,13 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     ? (params.model as (typeof allowedModels)[number])
     : "black-forest-labs/FLUX.1-schnell";
 
+  const runwareKey = (process.env.RUNWARE_API_KEY || "").trim();
   const stabilityKey = (process.env.STABILITY_API_KEY || "").trim();
   const hfToken = (process.env.HF_TOKEN || "").trim();
   const falKey = (process.env.FAL_KEY || "").trim();
   const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
 
-  if (!stabilityKey && !hfToken && !falKey && !openAiKey) {
+  if (!runwareKey && !stabilityKey && !hfToken && !falKey && !openAiKey) {
     throw new ImageProviderMissingError();
   }
 
@@ -174,93 +182,229 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
   let modelUsed: string = requestedModel;
   let providerUsed = "";
 
+  type ProviderAttempt = {
+    name: string;
+    run: () => Promise<{ base64: string; mime: string; model: string }>;
+  };
+
+  const providers: ProviderAttempt[] = [];
+
+  if (runwareKey) {
+    providers.push({
+      name: "Runware.ai",
+      run: async () => {
+        const customRunwareModel = (process.env.RUNWARE_MODEL || "").trim();
+        const rwModel =
+          customRunwareModel ||
+          (requestedModel === "black-forest-labs/FLUX.1-dev"
+            ? "runware:101@1"
+            : "runware:100@1");
+        const taskUUID = crypto.randomUUID();
+        const rwRes = await fetch("https://api.runware.ai/v1", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${runwareKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify([
+            {
+              taskType: "imageInference",
+              taskUUID,
+              model: rwModel,
+              positivePrompt: promptText,
+              width: 1024,
+              height: 1024,
+              numberResults: 1,
+              outputType: "base64Data",
+              outputFormat: "JPG",
+            },
+          ]),
+          signal: AbortSignal.timeout(45000),
+        });
+        const rwJson: any = await rwRes.json().catch(() => ({}));
+        if (!rwRes.ok || (Array.isArray(rwJson?.errors) && rwJson.errors.length > 0)) {
+          const errMsg =
+            rwJson?.errors?.[0]?.message ||
+            rwJson?.message ||
+            `Runware API error (HTTP ${rwRes.status})`;
+          throw new Error(errMsg);
+        }
+        const item = Array.isArray(rwJson?.data) ? rwJson.data[0] : null;
+        if (typeof item?.imageBase64Data === "string" && item.imageBase64Data.length > 0) {
+          return {
+            base64: item.imageBase64Data,
+            mime: "image/jpeg",
+            model: rwModel,
+          };
+        }
+        if (typeof item?.imageDataURI === "string" && item.imageDataURI.includes("base64,")) {
+          const [meta, b64] = item.imageDataURI.split("base64,");
+          const mimeMatch = meta.match(/^data:([^;]+);/i);
+          return {
+            base64: b64,
+            mime: mimeMatch?.[1] || "image/jpeg",
+            model: rwModel,
+          };
+        }
+        if (typeof item?.imageURL === "string" && item.imageURL.startsWith("https://")) {
+          const imgFetch = await fetch(item.imageURL, { signal: AbortSignal.timeout(25000) });
+          if (!imgFetch.ok) {
+            throw new Error(`Runware rasmni yuklab bo'lmadi (HTTP ${imgFetch.status})`);
+          }
+          const buf = await imgFetch.arrayBuffer();
+          return {
+            base64: Buffer.from(buf).toString("base64"),
+            mime: imgFetch.headers.get("content-type") || "image/jpeg",
+            model: rwModel,
+          };
+        }
+        throw new Error("Runware API rasm ma'lumotini qaytarmadi");
+      },
+    });
+  }
+
   if (stabilityKey) {
-    modelUsed = "stability-ai/stable-image-core";
-    providerUsed = "Stability AI";
+    providers.push({
+      name: "Stability AI",
+      run: async () => {
+        const formData = new FormData();
+        formData.append("prompt", promptText);
+        formData.append("output_format", "jpeg");
+        formData.append("aspect_ratio", "1:1");
 
-    const formData = new FormData();
-    formData.append("prompt", promptText);
-    formData.append("output_format", "jpeg");
-    formData.append("aspect_ratio", "1:1");
+        const stabRes = await fetch("https://api.stability.ai/v2beta/stable-image/generate/core", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${stabilityKey}`,
+            Accept: "application/json",
+          },
+          body: formData,
+          signal: AbortSignal.timeout(45000),
+        });
+        const stabJson: any = await stabRes.json().catch(() => ({}));
+        if (!stabRes.ok || !stabJson?.image) {
+          throw new Error(
+            stabJson?.message || stabJson?.errors?.[0] || `Stability AI error (HTTP ${stabRes.status})`
+          );
+        }
+        return {
+          base64: stabJson.image,
+          mime: "image/jpeg",
+          model: "stability-ai/stable-image-core",
+        };
+      },
+    });
+  }
 
-    const stabRes = await fetch("https://api.stability.ai/v2beta/stable-image/generate/core", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${stabilityKey}`,
-        Accept: "application/json",
-      },
-      body: formData,
-    });
-    const stabJson: any = await stabRes.json().catch(() => ({}));
-    if (!stabRes.ok || !stabJson?.image) {
-      throw new Error(
-        stabJson?.message || stabJson?.errors?.[0] || `Stability AI error (HTTP ${stabRes.status})`
-      );
-    }
-    generatedBase64 = stabJson.image;
-    generatedMime = "image/jpeg";
-  } else if (hfToken) {
-    const hfModel =
-      requestedModel === "black-forest-labs/FLUX.1-dev"
-        ? "black-forest-labs/FLUX.1-dev"
-        : "black-forest-labs/FLUX.1-schnell";
-    modelUsed = hfModel;
-    providerUsed = "Hugging Face";
+  if (hfToken) {
+    providers.push({
+      name: "Hugging Face",
+      run: async () => {
+        const hfModel =
+          requestedModel === "black-forest-labs/FLUX.1-dev"
+            ? "black-forest-labs/FLUX.1-dev"
+            : "black-forest-labs/FLUX.1-schnell";
 
-    const hfRes = await fetch(`https://router.huggingface.co/hf-inference/models/${hfModel}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${hfToken}`,
-        "Content-Type": "application/json",
-        Accept: "image/png",
+        const hfRes = await fetch(`https://router.huggingface.co/hf-inference/models/${hfModel}`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${hfToken}`,
+            "Content-Type": "application/json",
+            Accept: "image/png",
+          },
+          body: JSON.stringify({ inputs: promptText }),
+          signal: AbortSignal.timeout(45000),
+        });
+        if (!hfRes.ok) {
+          const errText = await hfRes.text().catch(() => "");
+          throw new Error(`Hugging Face xatosi (${hfRes.status}): ${errText.slice(0, 140)}`);
+        }
+        const arrayBuf = await hfRes.arrayBuffer();
+        return {
+          base64: Buffer.from(arrayBuf).toString("base64"),
+          mime: hfRes.headers.get("content-type") || "image/png",
+          model: hfModel,
+        };
       },
-      body: JSON.stringify({ inputs: promptText }),
     });
-    if (!hfRes.ok) {
-      const errText = await hfRes.text().catch(() => "");
-      throw new Error(`Hugging Face xatosi (${hfRes.status}): ${errText.slice(0, 140)}`);
-    }
-    const arrayBuf = await hfRes.arrayBuffer();
-    generatedBase64 = Buffer.from(arrayBuf).toString("base64");
-    generatedMime = hfRes.headers.get("content-type") || "image/png";
-  } else if (falKey) {
-    modelUsed = "fal-ai/flux/schnell";
-    providerUsed = "fal.ai";
-    const falRes = await fetch("https://fal.run/fal-ai/flux/schnell", {
-      method: "POST",
-      headers: {
-        Authorization: `Key ${falKey}`,
-        "Content-Type": "application/json",
+  }
+
+  if (falKey) {
+    providers.push({
+      name: "fal.ai",
+      run: async () => {
+        const falRes = await fetch("https://fal.run/fal-ai/flux/schnell", {
+          method: "POST",
+          headers: {
+            Authorization: `Key ${falKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ prompt: promptText, image_size: "square_hd" }),
+          signal: AbortSignal.timeout(45000),
+        });
+        const falJson: any = await falRes.json().catch(() => ({}));
+        const imgUrl = falJson?.images?.[0]?.url;
+        if (!falRes.ok || !imgUrl || !String(imgUrl).startsWith("https://")) {
+          throw new Error(falJson?.detail || `fal.ai error (HTTP ${falRes.status})`);
+        }
+        const imgFetch = await fetch(imgUrl, { signal: AbortSignal.timeout(25000) });
+        const buf = await imgFetch.arrayBuffer();
+        return {
+          base64: Buffer.from(buf).toString("base64"),
+          mime: imgFetch.headers.get("content-type") || "image/png",
+          model: "fal-ai/flux/schnell",
+        };
       },
-      body: JSON.stringify({ prompt: promptText, image_size: "square_hd" }),
     });
-    const falJson: any = await falRes.json().catch(() => ({}));
-    const imgUrl = falJson?.images?.[0]?.url;
-    if (!falRes.ok || !imgUrl) {
-      throw new Error(falJson?.detail || `fal.ai error (HTTP ${falRes.status})`);
-    }
-    const imgFetch = await fetch(imgUrl);
-    const buf = await imgFetch.arrayBuffer();
-    generatedBase64 = Buffer.from(buf).toString("base64");
-    generatedMime = imgFetch.headers.get("content-type") || "image/png";
-  } else if (openAiKey) {
-    modelUsed = "gpt-image-1";
-    providerUsed = "OpenAI";
-    const oaRes = await fetch("https://api.openai.com/v1/images/generations", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${openAiKey}`,
-        "Content-Type": "application/json",
+  }
+
+  if (openAiKey) {
+    providers.push({
+      name: "OpenAI",
+      run: async () => {
+        const oaRes = await fetch("https://api.openai.com/v1/images/generations", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${openAiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ model: "gpt-image-1", prompt: promptText, size: "1024x1024" }),
+          signal: AbortSignal.timeout(45000),
+        });
+        const oaJson: any = await oaRes.json().catch(() => ({}));
+        const b64 = oaJson?.data?.[0]?.b64_json;
+        if (!oaRes.ok || !b64) {
+          throw new Error(oaJson?.error?.message || `OpenAI image error (HTTP ${oaRes.status})`);
+        }
+        return {
+          base64: b64,
+          mime: "image/png",
+          model: "gpt-image-1",
+        };
       },
-      body: JSON.stringify({ model: "gpt-image-1", prompt: promptText, size: "1024x1024" }),
     });
-    const oaJson: any = await oaRes.json().catch(() => ({}));
-    const b64 = oaJson?.data?.[0]?.b64_json;
-    if (!oaRes.ok || !b64) {
-      throw new Error(oaJson?.error?.message || `OpenAI image error (HTTP ${oaRes.status})`);
+  }
+
+  const providerErrors: string[] = [];
+  for (const provider of providers) {
+    try {
+      const result = await provider.run();
+      if (result.base64) {
+        generatedBase64 = result.base64;
+        generatedMime = result.mime;
+        modelUsed = result.model;
+        providerUsed = provider.name;
+        break;
+      }
+    } catch (err: any) {
+      const msg = err?.message || "Noma'lum xatolik";
+      providerErrors.push(`${provider.name}: ${msg}`);
+      console.warn(`[AI Cake] ${provider.name} muvaffaqiyatsiz (${msg}), keyingi provayderga o'tilmoqda...`);
     }
-    generatedBase64 = b64;
-    generatedMime = "image/png";
+  }
+
+  if (!generatedBase64 && providerErrors.length > 0) {
+    throw new Error(`Rasm yaratib bo'lmadi (${providerErrors.join(" | ")})`);
   }
 
   if (!generatedBase64) {

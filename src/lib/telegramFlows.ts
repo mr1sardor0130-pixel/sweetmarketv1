@@ -1044,7 +1044,7 @@ async function generateBotAiCake(params: {
     await clearBotState(tgId);
     const msg =
       err instanceof ImageProviderMissingError
-        ? "⚠️ Rasm yaratish AI kaliti (.env da HF_TOKEN, STABILITY_API_KEY, FAL_KEY yoki OPENAI_API_KEY) hali ulanmagan."
+        ? "⚠️ Rasm yaratish AI kaliti (.env da RUNWARE_API_KEY, STABILITY_API_KEY, HF_TOKEN, FAL_KEY yoki OPENAI_API_KEY) hali ulanmagan."
         : `⚠️ Tort yaratishda xatolik: ${escapeTelegramHtml(err?.message || "Noma'lum xato")}`;
     await sendTelegramMessage(chatId, msg, {
       reply_markup: {

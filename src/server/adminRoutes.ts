@@ -39,7 +39,7 @@ import {
   verifySessionToken,
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured } from "../lib/blob.ts";
-import { notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
+import { detectImageProvider, notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
 import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
 import { sanitizeRestaurant } from "./partnerRoutes.ts";
 import {
@@ -693,15 +693,7 @@ export function createAdminRouter() {
         ? await getTelegramWebhookInfo().catch(() => null)
         : null;
 
-      const imageProvider = (process.env.STABILITY_API_KEY || "").trim()
-        ? "Stability AI (Stable Image Core)"
-        : (process.env.HF_TOKEN || "").trim()
-        ? "Hugging Face (FLUX.1)"
-        : (process.env.FAL_KEY || "").trim()
-        ? "fal.ai (FLUX.1)"
-        : (process.env.OPENAI_API_KEY || "").trim()
-        ? "OpenAI (GPT Image)"
-        : null;
+      const imageProvider = detectImageProvider();
 
       res.json({
         kpis: {

@@ -3568,7 +3568,7 @@ export default function AdminPanel({
                           className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                         >
                           <option value="black-forest-labs/FLUX.1-schnell">
-                            Stability AI / FLUX.1 Schnell
+                            Runware / Stability / FLUX.1 Schnell
                           </option>
                           <option value="black-forest-labs/FLUX.1-dev">
                             FLUX.1 Dev (Fotorealistik Studio)
@@ -4043,7 +4043,7 @@ export default function AdminPanel({
                       <span className="font-semibold text-slate-800">
                         {dashboard?.services?.imageAiConfigured
                           ? dashboard?.services?.imageProvider || "Ulangan"
-                          : "STABILITY_API_KEY / HF_TOKEN kerak"}
+                          : "RUNWARE_API_KEY / STABILITY_API_KEY kerak"}
                       </span>
                     </div>
                     <div className="col-span-2 truncate">
