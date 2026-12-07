@@ -865,9 +865,9 @@ export default function App() {
         setRestaurantsList(data.restaurants);
       }
 
-      let mappedProductsSnapshot: Product[] | null = null;
+      let latestProducts: Product[] = productsList;
       if (Array.isArray(data.products)) {
-        mappedProductsSnapshot = data.products.map((p: any) => ({
+        latestProducts = data.products.map((p: any) => ({
           id: String(p.id),
           name: p.name,
           category: p.category,
@@ -886,7 +886,7 @@ export default function App() {
           sellerSlug: p.sellerSlug ?? null,
           isSpecialOffer: Boolean(p.isSpecialOffer),
         }));
-        setProductsList(mappedProductsSnapshot);
+        setProductsList(latestProducts);
       }
 
       if (data.storeSettings) {
@@ -928,11 +928,11 @@ export default function App() {
       }
 
       if (Array.isArray(data.cartItems)) {
-        const refProds = mappedProductsSnapshot || productsList;
+        const refProds = latestProducts.length > 0 ? latestProducts : productsList;
         setCartItemsList(
           data.cartItems.map((c: any) => {
             const matchedProduct = c.productId
-              ? refProds.find((p) => Number(p.id) === Number(c.productId))
+              ? refProds.find((p: Product) => Number(p.id) === Number(c.productId))
               : undefined;
             return {
               id: String(c.id),

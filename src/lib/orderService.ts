@@ -381,6 +381,7 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
   const deliverySpeed = normalizeDeliverySpeed(params.deliverySpeed);
 
   const hasCustomAiCake = sanitizedItems.some((item) => Boolean(item.aiCakeId));
+  const inferredRestaurantId = sanitizedItems.find((item) => item.restaurantId != null)?.restaurantId || null;
   let restaurantMinCustomHours = minHoursStd;
   if (hasCustomAiCake && inferredRestaurantId) {
     const restLeadRows = await db
