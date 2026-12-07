@@ -58,6 +58,7 @@ import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
 import DesktopStorefront from "./components/DesktopStorefront";
+import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView";
 import OnboardingModal from "./components/OnboardingModal";
 import PartnerApplyPage from "./components/PartnerApplyPage";
 import PartnerPortal from "./components/PartnerPortal";
@@ -165,6 +166,8 @@ const RESERVED_TOP_SLUGS = new Set([
   "sitemap.xml",
   "hamkor-bolish",
   "become-partner",
+  "privacy",
+  "offer",
   "courier",
   "partner",
 ]);
@@ -175,9 +178,17 @@ function isPartnerApplyLocation(): boolean {
   return p === "/hamkor-bolish" || p === "/become-partner";
 }
 
+function getLegalDocFromLocation(): LegalDocKind | null {
+  if (typeof window === "undefined") return null;
+  const p = window.location.pathname.replace(/\/+$/, "").toLowerCase();
+  if (p === "/privacy" || p === "/maxfiylik") return "privacy";
+  if (p === "/offer" || p === "/oferta") return "offer";
+  return null;
+}
+
 function getPartnerSlugFromLocation(): string | null {
   if (typeof window === "undefined") return null;
-  if (isAdminLocation() || isPartnerApplyLocation()) return null;
+  if (isAdminLocation() || isPartnerApplyLocation() || getLegalDocFromLocation()) return null;
   const rawPath = window.location.pathname.replace(/\/+$/, "");
   if (!rawPath || rawPath === "/") return null;
 
@@ -200,6 +211,8 @@ export default function App() {
   const { isDesktop, isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
   const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
+  const [legalRoute, setLegalRoute] = useState<LegalDocKind | null>(getLegalDocFromLocation);
+  const [activeLegalModal, setActiveLegalModal] = useState<LegalDocKind | null>(null);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
   const [activeTab, setActiveTab] = useState<string>("home");
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
@@ -354,6 +367,7 @@ export default function App() {
   const [aiCakesList, setAiCakesList] = useState<AiCakeRecord[]>([]);
   const [isGeneratingAiCake, setIsGeneratingAiCake] = useState<boolean>(false);
   const [aiCakeError, setAiCakeError] = useState<string | null>(null);
+  const [preferredAiRestaurantId, setPreferredAiRestaurantId] = useState<number | null>(null);
   const [selectedQuoteRestaurantId, setSelectedQuoteRestaurantId] = useState<number | null>(null);
   const [quoteRequestNote, setQuoteRequestNote] = useState<string>("");
   const [isSubmittingQuoteId, setIsSubmittingQuoteId] = useState<number | null>(null);
@@ -382,6 +396,8 @@ export default function App() {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const cakePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const orderAttachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const lastLiveSyncAtRef = useRef<number>(0);
+  const prevAiCakesStatusRef = useRef<Map<number, string>>(new Map());
 
   useEffect(() => {
     authTokenRef.current = authToken;
@@ -391,6 +407,7 @@ export default function App() {
     const onPopState = () => {
       setIsAdminMode(isAdminLocation());
       setIsPartnerApplyRoute(isPartnerApplyLocation());
+      setLegalRoute(getLegalDocFromLocation());
       setPartnerSlug(getPartnerSlugFromLocation());
     };
     window.addEventListener("popstate", onPopState);
@@ -426,11 +443,46 @@ export default function App() {
       window.history.pushState({}, "", "/");
     }
     setIsPartnerApplyRoute(false);
+    setLegalRoute(null);
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
   };
 
+  const aiCakeEligibleRestaurants = restaurantsList.filter(
+    (r) => r.isActive && r.isAcceptingOrders !== false && Boolean(r.acceptsCustomAiCakes)
+  );
   const hasCustomAiCakeInCart = cartItemsList.some((item) => Boolean(item.aiCakeId));
+  const readyCartPrepMinutes = (() => {
+    const defaultMin = Number(storeSettings.readyCakeMinMinutes ?? 45);
+    let maxMins = defaultMin;
+    for (const item of cartItemsList) {
+      if (!item.productId) continue;
+      const prod = productsList.find((p) => Number(p.id) === Number(item.productId));
+      const match = String(prod?.prepTime || "").match(/\d+/);
+      if (match) {
+        const parsed = Number(match[0]);
+        if (Number.isFinite(parsed) && parsed > maxMins) {
+          maxMins = Math.min(180, parsed);
+        }
+      }
+    }
+    return maxMins;
+  })();
+  const minCustomAiDeliveryMinutes =
+    Math.max(3, Number(storeSettings.selfDeliveryMinHours ?? 3)) * 60 +
+    Number(storeSettings.readyCakeMinMinutes ?? 45);
+
+  useEffect(() => {
+    if (hasCustomAiCakeInCart) {
+      if (deliverySpeed === "fast" || deliverySpeed === "medium" || deliverySpeed === "slow") {
+        setDeliverySpeed("scheduled");
+      }
+      if (scheduledTimeSlot.startsWith("Tezkor")) {
+        const firstSlot = storeSettings.selfDeliveryTimeSlots?.[0] || "12:00 – 15:00";
+        setScheduledTimeSlot(firstSlot);
+      }
+    }
+  }, [hasCustomAiCakeInCart, deliverySpeed, scheduledTimeSlot, storeSettings.selfDeliveryTimeSlots]);
   const birthdayExtrasSummary = computeBirthdayExtrasSummary(birthdayExtras);
   const toggleBirthdayExtra = (extraId: string) => {
     setBirthdayExtras((prev) =>
@@ -746,6 +798,11 @@ export default function App() {
 
       if (Array.isArray(data.aiCakes)) {
         setAiCakesList(data.aiCakes);
+        const nextMap = new Map<number, string>();
+        data.aiCakes.forEach((c: AiCakeRecord) => {
+          if (c.id) nextMap.set(Number(c.id), String(c.quoteStatus || "generated"));
+        });
+        prevAiCakesStatusRef.current = nextMap;
       }
 
       if (Array.isArray(data.aiCakeDrafts)) {
@@ -788,6 +845,187 @@ export default function App() {
     }
   };
 
+  const silentLiveSync = async (manual = false) => {
+    if (isAdminMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    const now = Date.now();
+    if (!manual && now - lastLiveSyncAtRef.current < 2200) return;
+    lastLiveSyncAtRef.current = now;
+
+    try {
+      const headers: Record<string, string> = {};
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
+      }
+      const res = await fetch("/api/live-sync", { headers, credentials: "include" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setDbConnected(Boolean(data.dbConnected));
+
+      if (Array.isArray(data.restaurants)) {
+        setRestaurantsList(data.restaurants);
+      }
+
+      let mappedProductsSnapshot: Product[] | null = null;
+      if (Array.isArray(data.products)) {
+        mappedProductsSnapshot = data.products.map((p: any) => ({
+          id: String(p.id),
+          name: p.name,
+          category: p.category,
+          price: Number(p.price),
+          rating: Number(p.rating || 4.9),
+          image: p.imageUrl || CATEGORY_DEFAULT_IMAGES[p.category] || DEFAULT_FOOD_IMAGE,
+          seller: p.seller,
+          weight: p.weight || "1.0 kg",
+          prepTime: p.prepTime || "35 daqiqa",
+          description: p.description || "",
+          tags: Array.isArray(p.tags) ? p.tags : ["Halol", "Yangi"],
+          stock: Number(p.stock ?? 20),
+          restaurantId: p.restaurantId ?? null,
+          sellerVerified: Boolean(p.sellerVerified),
+          sellerLogoUrl: p.sellerLogoUrl ?? null,
+          sellerSlug: p.sellerSlug ?? null,
+          isSpecialOffer: Boolean(p.isSpecialOffer),
+        }));
+        setProductsList(mappedProductsSnapshot);
+      }
+
+      if (data.storeSettings) {
+        const nextSlots =
+          Array.isArray(data.storeSettings.selfDeliveryTimeSlots) &&
+          data.storeSettings.selfDeliveryTimeSlots.length > 0
+            ? data.storeSettings.selfDeliveryTimeSlots.map((s: unknown) => String(s))
+            : ["09:00 – 12:00", "12:00 – 15:00", "15:00 – 18:00", "18:00 – 21:00", "21:00 – 23:00"];
+        setStoreSettings((prev) => ({
+          ...prev,
+          storeName: data.storeSettings.storeName || prev.storeName,
+          tagline: data.storeSettings.tagline || prev.tagline,
+          supportPhone: data.storeSettings.supportPhone || prev.supportPhone,
+          workingHours: data.storeSettings.workingHours || prev.workingHours,
+          freeDeliveryThreshold: Number(data.storeSettings.freeDeliveryThreshold ?? prev.freeDeliveryThreshold),
+          deliveryFee: Number(data.storeSettings.deliveryFee ?? prev.deliveryFee),
+          expressDeliveryFee: Number(data.storeSettings.expressDeliveryFee ?? prev.expressDeliveryFee),
+          standardDeliveryFee: Number(
+            data.storeSettings.standardDeliveryFee ?? data.storeSettings.deliveryFee ?? prev.standardDeliveryFee
+          ),
+          slowDeliveryFee: Number(data.storeSettings.slowDeliveryFee ?? prev.slowDeliveryFee),
+          scheduledDeliveryFee: Number(data.storeSettings.scheduledDeliveryFee ?? prev.scheduledDeliveryFee),
+          pickupBonusAmount: Number(data.storeSettings.pickupBonusAmount ?? prev.pickupBonusAmount),
+          readyCakeMinMinutes: Number(data.storeSettings.readyCakeMinMinutes ?? prev.readyCakeMinMinutes),
+          selfDeliveryMinHours: Number(data.storeSettings.selfDeliveryMinHours ?? prev.selfDeliveryMinHours),
+          selfDeliveryStandardHoursMax: Number(
+            data.storeSettings.selfDeliveryStandardHoursMax ?? prev.selfDeliveryStandardHoursMax
+          ),
+          selfDeliveryMaxDays: Number(data.storeSettings.selfDeliveryMaxDays ?? prev.selfDeliveryMaxDays),
+          selfDeliveryTimeSlots: nextSlots,
+          serviceFeePercent: Number(data.storeSettings.serviceFeePercent ?? prev.serviceFeePercent),
+          serviceFeeMax: Number(data.storeSettings.serviceFeeMax ?? prev.serviceFeeMax),
+          cashbackPercent: Number(data.storeSettings.cashbackPercent ?? prev.cashbackPercent),
+          aiImageModel: data.storeSettings.aiImageModel || prev.aiImageModel,
+          privacyPolicyText: data.storeSettings.privacyPolicyText ?? prev.privacyPolicyText,
+          publicOfferText: data.storeSettings.publicOfferText ?? prev.publicOfferText,
+          legalUpdatedAt: data.storeSettings.legalUpdatedAt ?? prev.legalUpdatedAt,
+        }));
+      }
+
+      if (Array.isArray(data.cartItems)) {
+        const refProds = mappedProductsSnapshot || productsList;
+        setCartItemsList(
+          data.cartItems.map((c: any) => {
+            const matchedProduct = c.productId
+              ? refProds.find((p) => Number(p.id) === Number(c.productId))
+              : undefined;
+            return {
+              id: String(c.id),
+              productId: c.productId ? Number(c.productId) : null,
+              aiCakeId: c.aiCakeId ? Number(c.aiCakeId) : null,
+              name: c.customTitle || matchedProduct?.name || "Shirinlik",
+              image: c.imageUrl || matchedProduct?.image || DEFAULT_FOOD_IMAGE,
+              unitPrice: Number(c.unitPrice || matchedProduct?.price || 0),
+              quantity: Number(c.quantity || 1),
+            };
+          })
+        );
+      }
+
+      if (Array.isArray(data.orders)) {
+        setOrdersList(
+          data.orders.map((o: any) => {
+            const parsedItems = Array.isArray(o.itemsJson) ? o.itemsJson : [];
+            const rawStatus = String(o.status || "pending");
+            return {
+              id: String(o.id),
+              orderNumber: o.orderNumber,
+              restaurantId: o.restaurantId ? Number(o.restaurantId) : null,
+              summary: parsedItems.length
+                ? parsedItems.map((i: any) => `${i.name} (${i.quantity} dona)`).join(", ")
+                : "Buyurtma",
+              totalAmount: Number(o.totalAmount || 0),
+              status: mapOrderStatusLabel(rawStatus),
+              rawStatus,
+              dateLabel: o.createdAt
+                ? new Date(o.createdAt).toLocaleString("uz-UZ", {
+                    month: "short",
+                    day: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })
+                : "Bugun",
+              image: parsedItems[0]?.image || DEFAULT_FOOD_IMAGE,
+              deliveryAddress: o.deliveryAddress || userAddress,
+              paymentMethod: normalizeOnlinePaymentMethod(o.paymentMethod),
+              paymentStatus: o.paymentStatus || "pending",
+              tolovgoOrderId: o.tolovgoOrderId || null,
+              tolovgoPayUrl: o.tolovgoPayUrl || null,
+              cakeInscription: o.cakeInscription || null,
+              birthdayExtras: Array.isArray(o.birthdayExtrasJson) ? o.birthdayExtrasJson : [],
+              birthdayExtrasTotal: Number(o.birthdayExtrasTotal || 0),
+              deliverySpeed: o.deliverySpeed || "medium",
+              scheduledDeliveryAt: o.scheduledDeliveryAt || null,
+              pickupBonusAwarded: Number(o.pickupBonusAwarded || 0),
+              items: parsedItems.map((i: any) => ({
+                name: String(i.name || "Shirinlik"),
+                quantity: Number(i.quantity || 1),
+                unitPrice: Number(i.unitPrice || 0),
+                image: i.image,
+              })),
+            };
+          })
+        );
+      }
+
+      if (Array.isArray(data.aiCakes)) {
+        const nextCakes = data.aiCakes as AiCakeRecord[];
+        let newlyQuoted = false;
+        const nextStatusMap = new Map<number, string>();
+        for (const cake of nextCakes) {
+          if (!cake.id) continue;
+          const status = String(cake.quoteStatus || "generated");
+          nextStatusMap.set(Number(cake.id), status);
+          const prevStatus = prevAiCakesStatusRef.current.get(Number(cake.id));
+          if (prevStatus === "pending_quote" && status === "quoted") {
+            newlyQuoted = true;
+          }
+        }
+        prevAiCakesStatusRef.current = nextStatusMap;
+        setAiCakesList(nextCakes);
+        setGeneratedCakeResult((prev) => {
+          if (!prev?.id) return prev;
+          const updated = nextCakes.find((c) => Number(c.id) === Number(prev.id));
+          return updated ? { ...prev, ...updated } : prev;
+        });
+        if (newlyQuoted) {
+          showToastMsg("Hamkor AI tortingiz narxini tasdiqladi! Savatga qo'shishingiz mumkin.");
+        }
+      }
+
+      if (manual) {
+        showToastMsg("Ma'lumotlar yangilandi!");
+      }
+    } catch {
+      if (manual) showToastMsg("Yangilashda xatolik yuz berdi");
+    }
+  };
+
   useEffect(() => {
     const tg = window.Telegram?.WebApp;
     if (tg) {
@@ -826,8 +1064,41 @@ export default function App() {
     init();
   }, []);
 
+  const hasPendingQuoteOrActiveOrder =
+    aiCakesList.some((c) => c.quoteStatus === "pending_quote") ||
+    ordersList.some(
+      (o) => o.rawStatus === "pending" || o.rawStatus === "preparing" || o.rawStatus === "delivering"
+    );
+
   useEffect(() => {
-    if (isAdminMode || isPartnerApplyRoute || partnerSlug) return;
+    if (isAdminMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    const intervalMs =
+      activeTab === "ai_cake" ||
+      activeTab === "orders" ||
+      activeTab === "cart" ||
+      hasPendingQuoteOrActiveOrder
+        ? 6000
+        : 15000;
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      silentLiveSync(false);
+    }, intervalMs);
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      silentLiveSync(false);
+    };
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
+  }, [isAdminMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
+
+  useEffect(() => {
+    if (isAdminMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     if (typeof window === "undefined") return;
     const currentUrl = `${window.location.origin}${window.location.pathname === "/" ? "/" : window.location.pathname}`;
     let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
@@ -841,7 +1112,7 @@ export default function App() {
     if (ogUrl) {
       ogUrl.content = currentUrl;
     }
-  }, [isAdminMode, isPartnerApplyRoute, partnerSlug]);
+  }, [isAdminMode, isPartnerApplyRoute, partnerSlug, legalRoute]);
 
   useEffect(() => {
     if (!showTelegramAuthModal || !telegramAuthSession?.sessionToken) return;
@@ -1554,6 +1825,7 @@ export default function App() {
           referenceImageBase64: refImageBase64,
           referenceMimeType: refImageMime,
           referenceImageUrl: safeRefUrl,
+          preferredRestaurantId: preferredAiRestaurantId ?? undefined,
         }),
       });
       const data = await res.json();
@@ -1599,7 +1871,9 @@ export default function App() {
       };
 
       setGeneratedCakeResult(createdRecord);
-      setSelectedQuoteRestaurantId(createdRecord.matchedRestaurantId ?? restaurantsList[0]?.id ?? null);
+      setSelectedQuoteRestaurantId(
+        createdRecord.matchedRestaurantId ?? aiCakeEligibleRestaurants[0]?.id ?? null
+      );
       setQuoteRequestNote("");
       setAiCakesList((prev) => [createdRecord, ...prev]);
       showToastMsg("1 qatli AI dizayn yaratildi va faqat sizning galereyangizga saqlandi!");
@@ -2253,6 +2527,22 @@ export default function App() {
 
   if (isPartnerApplyRoute) {
     return <PartnerApplyPage onBackToMarket={exitSubPage} />;
+  }
+
+  if (legalRoute) {
+    return (
+      <LegalDocumentView
+        initialDoc={legalRoute}
+        mode="page"
+        storeSettings={storeSettings}
+        onDocChange={(doc) => {
+          setLegalRoute(doc);
+          if (typeof window !== "undefined") {
+            window.history.replaceState(null, "", doc === "privacy" ? "/privacy" : "/offer");
+          }
+        }}
+      />
+    );
   }
 
   if (partnerSlug) {
@@ -3071,9 +3361,14 @@ export default function App() {
           openPartnerPortal={openPartnerPortal}
           openAdminPanel={openAdminPanel}
           onLogout={handleLogout}
-          onRefreshBootstrap={() => fetchBootstrap(authTokenRef.current)}
+          onRefreshBootstrap={() => silentLiveSync(true)}
           onRedeemBannerPromo={(code) => handleRedeemPromo(code)}
           showToastMsg={showToastMsg}
+          aiCakeEligibleRestaurants={aiCakeEligibleRestaurants}
+          preferredAiRestaurantId={preferredAiRestaurantId}
+          setPreferredAiRestaurantId={setPreferredAiRestaurantId}
+          readyCartPrepMinutes={readyCartPrepMinutes}
+          onOpenLegalDoc={(doc) => setActiveLegalModal(doc)}
         />
       ) : (
         <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
@@ -3675,7 +3970,7 @@ export default function App() {
           )}
 
           {activeTab === "ai_cake" && (
-            <div className="px-5 pt-5 space-y-5 pb-6">
+            <div className="px-4 sm:px-5 pt-5 space-y-5 pb-6 overflow-x-hidden min-w-0">
               <div className="animate-droplet-live relative overflow-hidden text-center bg-[#3D1C07] p-5 border-2 border-amber-200/55 shadow-[0_12px_26px_-6px_rgba(77,36,9,0.45)] group">
                 <img
                   src="/src/assets/images/product_cake_birthday_1796101392891.jpg"
@@ -3722,8 +4017,8 @@ export default function App() {
                       Tabrik matnini yozing va jonli maketda darhol ko&apos;ring.
                     </li>
                     <li>
-                      <strong className="text-[#5B2E10]">3. AI rasm va restoran narxi:</strong>{" "}
-                      Rasm yaratib, mos restoranga yuboring — usta yakuniy narxni tasdiqlaydi.
+                      <strong className="text-[#5B2E10]">3. AI rasm va restoran tasdiqlashi:</strong>{" "}
+                      Rasm yaratib, AI tort rejimi yoqilgan restoranga yuboring — tayyorlash kamida 3+ soat davom etadi.
                     </li>
                   </ol>
                 )}
@@ -3799,6 +4094,9 @@ export default function App() {
                 onDeleteDraft={handleDeleteAiCakeDraft}
                 onNewDraft={handleNewAiCakeDraft}
                 birthdayReminders={birthdayReminders}
+                aiCakeEligibleRestaurants={aiCakeEligibleRestaurants}
+                preferredRestaurantId={preferredAiRestaurantId}
+                setPreferredRestaurantId={setPreferredAiRestaurantId}
               />
 
               {generatedCakeResult && generatedCakeResult.imageUrl && (
@@ -3923,7 +4221,7 @@ export default function App() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => fetchBootstrap(authTokenRef.current)}
+                        onClick={() => silentLiveSync(true)}
                         className="w-full py-2 bg-white border border-amber-300 text-[#5B2E10] text-[11px] font-bold rounded-xl cursor-pointer hover:bg-amber-100/60"
                       >
                         Holatni Yangilash
@@ -3940,22 +4238,31 @@ export default function App() {
                           Avvalgi ariza rad etildi: {generatedCakeResult.ownerNote}
                         </div>
                       )}
-                      {restaurantsList.length > 0 && (
+                      {aiCakeEligibleRestaurants.length > 0 ? (
                         <div>
                           <label className="block text-[10.5px] font-bold text-gray-600 mb-1">
-                            Restoranni tanlash (AI tavsiya qilganini o&apos;zgartirish mumkin)
+                            AI tort tayyorlaydigan do&apos;konni tanlang ({aiCakeEligibleRestaurants.length} ta tayyor)
                           </label>
                           <select
-                            value={selectedQuoteRestaurantId ?? generatedCakeResult.matchedRestaurantId ?? ""}
+                            value={
+                              selectedQuoteRestaurantId ??
+                              generatedCakeResult.matchedRestaurantId ??
+                              aiCakeEligibleRestaurants[0]?.id ??
+                              ""
+                            }
                             onChange={(e) => setSelectedQuoteRestaurantId(Number(e.target.value))}
                             className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
                           >
-                            {restaurantsList.map((r) => (
+                            {aiCakeEligibleRestaurants.map((r) => (
                               <option key={r.id} value={r.id}>
-                                {r.name} ({r.rating}★)
+                                {r.name} · {r.partnerCategory || "Qandolatxona"} ({r.rating}★)
                               </option>
                             ))}
                           </select>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] font-semibold text-amber-800">
+                          Hozircha AI tort buyurtmasini yoqqan hamkor do&apos;kon mavjud emas.
                         </div>
                       )}
                       <input
@@ -3967,12 +4274,18 @@ export default function App() {
                       />
                       <button
                         type="button"
-                        disabled={!generatedCakeResult.id || isSubmittingQuoteId === generatedCakeResult.id}
+                        disabled={
+                          !generatedCakeResult.id ||
+                          aiCakeEligibleRestaurants.length === 0 ||
+                          isSubmittingQuoteId === generatedCakeResult.id
+                        }
                         onClick={() =>
                           generatedCakeResult.id &&
                           handleSubmitAiCakeQuote(
                             generatedCakeResult.id,
-                            selectedQuoteRestaurantId ?? generatedCakeResult.matchedRestaurantId,
+                            selectedQuoteRestaurantId ??
+                              generatedCakeResult.matchedRestaurantId ??
+                              aiCakeEligibleRestaurants[0]?.id,
                             quoteRequestNote
                           )
                         }
@@ -3998,7 +4311,7 @@ export default function App() {
                     </h3>
                     <button
                       type="button"
-                      onClick={() => fetchBootstrap(authTokenRef.current)}
+                      onClick={() => silentLiveSync(true)}
                       className="text-[10.5px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
                     >
                       Yangilash
@@ -4395,6 +4708,17 @@ export default function App() {
                       <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">
                         Yetkazib berish va olib ketish usuli
                       </p>
+                      {hasCustomAiCakeInCart && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[10.5px] font-semibold text-amber-900 leading-snug">
+                          Maxsus AI tort tayyorlash kamida {Math.max(3, storeSettings.selfDeliveryMinHours ?? 3)} soat + kuryer (~{storeSettings.readyCakeMinMinutes ?? 45} daq) = jami{" "}
+                          <strong>kamida {Math.floor(minCustomAiDeliveryMinutes / 60)} soat {minCustomAiDeliveryMinutes % 60} daq</strong> vaqt talab qiladi. Tezkor kuryer o&apos;rniga Vaqtli yetkazish yoki Olib ketish tanlanadi.
+                        </div>
+                      )}
+                      {!hasCustomAiCakeInCart && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-[10.5px] font-semibold text-emerald-900">
+                          Tayyor mahsulotlar: taxminan {readyCartPrepMinutes} daqiqada tayyorlanib yetkaziladi.
+                        </div>
+                      )}
                       <div className="grid grid-cols-3 gap-1.5">
                         {[
                           {
@@ -4431,33 +4755,36 @@ export default function App() {
                             <button
                               key={tier.id}
                               type="button"
-                              onClick={() => setDeliverySpeed(tier.id)}
-                              className={`p-2 rounded-xl border text-left transition cursor-pointer ${
-                                active
-                                  ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
-                                  : "bg-[#FAF8F5] text-gray-800 border-[#E7D5C3] hover:bg-amber-50"
+                              disabled={hasCustomAiCakeInCart}
+                              onClick={() => !hasCustomAiCakeInCart && setDeliverySpeed(tier.id)}
+                              className={`p-2 rounded-xl border text-left transition ${
+                                hasCustomAiCakeInCart
+                                  ? "bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed opacity-60"
+                                  : active
+                                  ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs cursor-pointer"
+                                  : "bg-[#FAF8F5] text-gray-800 border-[#E7D5C3] hover:bg-amber-50 cursor-pointer"
                               }`}
                             >
                               <div className="flex items-center gap-1 font-extrabold text-[11px]">
                                 <Icon className="w-3 h-3 shrink-0" />
                                 <span>{tier.label}</span>
                               </div>
-                              <p className={`text-[9.5px] mt-0.5 ${active ? "text-amber-100" : "text-gray-500"}`}>
+                              <p className={`text-[9.5px] mt-0.5 ${hasCustomAiCakeInCart ? "text-gray-400" : active ? "text-amber-100" : "text-gray-500"}`}>
                                 {tier.eta}
                               </p>
                               <p
                                 className={`text-[10px] font-bold mt-0.5 tabular-nums ${
-                                  active ? "text-amber-300" : "text-[#6F3A17]"
+                                  hasCustomAiCakeInCart ? "text-gray-400" : active ? "text-amber-300" : "text-[#6F3A17]"
                                 }`}
                               >
-                                {tier.priceLabel}
+                                {hasCustomAiCakeInCart ? "AI tortga yopiq" : tier.priceLabel}
                               </p>
                             </button>
                           );
                         })}
                       </div>
 
-                      {/* Scheduled Self-Delivery (3h - 10 days) & Pickup (+Bonus Gift) */}
+                      {/* Scheduled Self-Delivery (3+ hours for AI cake) & Pickup (+Bonus Gift) */}
                       <div className="grid grid-cols-1 gap-2">
                         <button
                           type="button"
@@ -4475,8 +4802,8 @@ export default function App() {
                             </div>
                             <p className={`text-[10px] mt-0.5 ${deliverySpeed === "scheduled" ? "text-amber-100" : "text-gray-500"}`}>
                               {!hasCustomAiCakeInCart
-                                ? `Tayyor tort: ${storeSettings.readyCakeMinMinutes ?? 45} daqiqadan – ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`
-                                : `${storeSettings.selfDeliveryMinHours ?? 3} soatdan ${storeSettings.selfDeliveryStandardHoursMax ?? 24} soatgacha yoki ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`}
+                                ? `Tayyor tort: ${readyCartPrepMinutes} daqiqadan – ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`
+                                : `Tayyorlash (${storeSettings.selfDeliveryMinHours ?? 3} soat) + yetkazish (~${storeSettings.readyCakeMinMinutes ?? 45} daq) = Kamida ${Math.floor(minCustomAiDeliveryMinutes / 60)}s ${minCustomAiDeliveryMinutes % 60}d`}
                             </p>
                           </div>
                           <span className={`text-[11px] font-extrabold shrink-0 tabular-nums ${deliverySpeed === "scheduled" ? "text-amber-300" : "text-[#6F3A17]"}`}>
@@ -4887,6 +5214,25 @@ export default function App() {
                       <span>{isPlacingOrder ? "Saqlanmoqda..." : "Buyurtma Berish"}</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
+                    <p className="text-[10px] text-center text-gray-500 pt-1 leading-relaxed">
+                      Buyurtma berish orqali{" "}
+                      <button
+                        type="button"
+                        onClick={() => setActiveLegalModal("offer")}
+                        className="font-bold text-[#5B2E10] underline cursor-pointer"
+                      >
+                        Ommaviy oferta
+                      </button>{" "}
+                      va{" "}
+                      <button
+                        type="button"
+                        onClick={() => setActiveLegalModal("privacy")}
+                        className="font-bold text-[#5B2E10] underline cursor-pointer"
+                      >
+                        Maxfiylik siyosati
+                      </button>{" "}
+                      shartlariga rozilik bildirasiz.
+                    </p>
                   </div>
                 </>
               ) : (
@@ -6058,14 +6404,32 @@ export default function App() {
                 <span>Hisobdan chiqish</span>
               </button>
 
-              {/* Quiet Partner Onboarding Link at bottom */}
-              <div className="text-center pt-1">
-                <a
-                  href="/hamkor-bolish"
-                  className="text-[11px] font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2"
-                >
-                  Hamkor bo&apos;ling (Qandolatxonalar uchun)
-                </a>
+              {/* Quiet Partner Onboarding & Legal Links at bottom */}
+              <div className="text-center pt-1 space-y-2">
+                <div>
+                  <a
+                    href="/hamkor-bolish"
+                    className="text-[11px] font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2"
+                  >
+                    Hamkor bo&apos;ling (Qandolatxonalar uchun)
+                  </a>
+                </div>
+                <div className="flex items-center justify-center gap-4 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setActiveLegalModal("privacy")}
+                    className="font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2 cursor-pointer"
+                  >
+                    Maxfiylik siyosati
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveLegalModal("offer")}
+                    className="font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2 cursor-pointer"
+                  >
+                    Ommaviy oferta
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -6261,6 +6625,16 @@ export default function App() {
             </button>
           </div>
         </div>
+      )}
+
+      {activeLegalModal && (
+        <LegalDocumentView
+          initialDoc={activeLegalModal}
+          mode="modal"
+          storeSettings={storeSettings}
+          onClose={() => setActiveLegalModal(null)}
+          onDocChange={(doc) => setActiveLegalModal(doc)}
+        />
       )}
     </>
   );

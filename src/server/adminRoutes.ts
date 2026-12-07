@@ -47,6 +47,7 @@ import { detectImageProvider, notifyCustomerAiCakeQuoted } from "../lib/aiCakeSe
 import { decryptField, encryptField, isEncryptedField } from "../lib/cryptoField.ts";
 import { awardOrderCompletionRewards } from "../lib/orderService.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
+import { resolveLegalDocuments, sanitizeLegalDocumentInput } from "../lib/legalDocuments.ts";
 import { runBirthdayRemindersCheck } from "../lib/reminderScheduler.ts";
 import {
   createRateLimiter,
@@ -1476,7 +1477,7 @@ export function createAdminRouter() {
       const ownerPrepTime =
         typeof req.body?.ownerPrepTime === "string" && req.body.ownerPrepTime.trim()
           ? req.body.ownerPrepTime.trim().slice(0, 60)
-          : "2–3 soat";
+          : "3–4 soat";
       const ownerNote =
         typeof req.body?.ownerNote === "string" ? req.body.ownerNote.trim().slice(0, 260) || null : null;
 
@@ -1662,6 +1663,7 @@ export function createAdminRouter() {
           loginUsername,
           loginPasswordHash: rawPassword ? hashPassword(rawPassword) : null,
           isVerified: Boolean(req.body?.isVerified),
+          acceptsCustomAiCakes: Boolean(req.body?.acceptsCustomAiCakes),
           rating,
           prepCapacity,
           isActive: req.body?.isActive !== false,
@@ -1782,6 +1784,9 @@ export function createAdminRouter() {
       }
       if (["Pishiriqchi", "Restoran", "Sexchi"].includes(req.body?.partnerCategory)) {
         patch.partnerCategory = String(req.body.partnerCategory);
+      }
+      if (typeof req.body?.acceptsCustomAiCakes === "boolean") {
+        patch.acceptsCustomAiCakes = req.body.acceptsCustomAiCakes;
       }
 
       const updated = await db
@@ -2246,7 +2251,18 @@ export function createAdminRouter() {
       await ensureDatabaseReady();
       const db = getDb();
       const rows = await db.select().from(storeSettings).limit(1);
-      res.json({ settings: rows[0] || null });
+      const row = rows[0] || null;
+      const legal = resolveLegalDocuments(row);
+      res.json({
+        settings: row
+          ? {
+              ...row,
+              resolvedPrivacyPolicyText: legal.privacyPolicyText,
+              resolvedPublicOfferText: legal.publicOfferText,
+            }
+          : null,
+        legal,
+      });
     } catch (error) {
       console.error("Admin settings get error:", error);
       res.status(500).json({ error: "Sozlamalarni yuklab bo'lmadi." });
@@ -2398,6 +2414,19 @@ export function createAdminRouter() {
         patch.extraTaxesJson = sanitizedTaxes;
       }
 
+      let legalChanged = false;
+      if (req.body?.privacyPolicyText !== undefined) {
+        patch.privacyPolicyText = sanitizeLegalDocumentInput(req.body.privacyPolicyText);
+        legalChanged = true;
+      }
+      if (req.body?.publicOfferText !== undefined) {
+        patch.publicOfferText = sanitizeLegalDocumentInput(req.body.publicOfferText);
+        legalChanged = true;
+      }
+      if (legalChanged) {
+        patch.legalUpdatedAt = new Date();
+      }
+
       let updated;
       if (rows.length > 0) {
         updated = await db
@@ -2410,7 +2439,8 @@ export function createAdminRouter() {
       }
 
       await logAudit("Admin", "settings_updated", "store_settings", updated[0].id);
-      res.json({ settings: updated[0] });
+      const legal = resolveLegalDocuments(updated[0] || null);
+      res.json({ settings: updated[0], legal });
     } catch (error) {
       console.error("Admin settings update error:", error);
       res.status(500).json({ error: "Sozlamalarni saqlab bo'lmadi." });
@@ -2713,6 +2743,11 @@ export function createAdminRouter() {
           slug: r.slug,
           legalName: decryptField(r.legalName) || r.name,
           stirInn: decryptField(r.stirInn) || null,
+          mfo: decryptField(r.mfo) || null,
+          bankAccount: decryptField(r.bankAccount) || null,
+          ownerName: r.ownerName || null,
+          ownerPhone: decryptField(r.ownerPhone) || r.phone || null,
+          vatRate: Number(r.vatRate || 0),
           ordersCount: restOrders.length,
           grossSales,
           platformFees,

@@ -9,6 +9,7 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
+  Store,
   Trash2,
   X,
 } from "lucide-react";
@@ -25,7 +26,7 @@ import {
   DIMENSION_PRESETS,
   INSCRIPTION_COLORS,
 } from "../lib/cakeRules";
-import type { AiCakeDraftRecord, BirthdayReminderRecord } from "../types/storefront";
+import type { AiCakeDraftRecord, BirthdayReminderRecord, PartnerRestaurant } from "../types/storefront";
 
 export interface AiCakeStudioWizardProps {
   variant?: "mobile" | "desktop";
@@ -88,6 +89,9 @@ export interface AiCakeStudioWizardProps {
   onDeleteDraft: (draftId: number) => Promise<void> | void;
   onNewDraft: () => void;
   birthdayReminders: BirthdayReminderRecord[];
+  aiCakeEligibleRestaurants?: PartnerRestaurant[];
+  preferredRestaurantId?: number | null;
+  setPreferredRestaurantId?: (id: number | null) => void;
 }
 
 const WIZARD_STEPS = [
@@ -176,6 +180,9 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
     onDeleteDraft,
     onNewDraft,
     birthdayReminders,
+    aiCakeEligibleRestaurants = [],
+    preferredRestaurantId = null,
+    setPreferredRestaurantId,
   } = props;
 
   const isDesktop = variant === "desktop";
@@ -201,8 +208,8 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
     <div
       className={
         isDesktop
-          ? "bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-5"
-          : "bg-white rounded-3xl p-4 sm:p-5 border border-[#EADBC9] shadow-xs space-y-4"
+          ? "bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-5 min-w-0 overflow-hidden"
+          : "bg-white rounded-3xl p-4 sm:p-5 border border-[#EADBC9] shadow-xs space-y-4 min-w-0 overflow-hidden"
       }
     >
       {/* Top Drafts & Progress Toolbar */}
@@ -373,7 +380,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
 
       {/* Clickable Stepper Bar */}
       <div className="space-y-2">
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
           {WIZARD_STEPS.map((st) => {
             const active = clampedStep === st.id;
             const passed = clampedStep > st.id;
@@ -382,7 +389,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                 key={st.id}
                 type="button"
                 onClick={() => setWizardStep(st.id)}
-                className={`min-h-[40px] px-2 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                className={`min-h-[44px] sm:min-h-[40px] px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center justify-center gap-1 min-w-0 ${
                   active
                     ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
                     : passed
@@ -391,7 +398,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                 }`}
               >
                 {passed && <Check className="w-3 h-3 shrink-0" />}
-                <span>{st.shortLabel}</span>
+                <span className="truncate">{st.shortLabel}</span>
               </button>
             );
           })}
@@ -426,13 +433,13 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
             <label className="block text-[11.5px] font-bold text-[#3B1B0B] mb-2">
               1. Qandolat turi
             </label>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {AI_CAKE_CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => setCakeCategory(cat)}
-                  className={`min-h-[44px] py-2 px-2.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                  className={`min-h-[44px] py-2 px-2.5 rounded-xl border text-xs font-bold transition cursor-pointer min-w-0 last:col-span-2 sm:last:col-span-1 ${
                     cakeCategory === cat
                       ? "bg-[#5B2E10] text-white border-[#5B2E10]"
                       : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1] hover:bg-[#F3ECE2]"
@@ -448,13 +455,13 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
             <label className="block text-[11.5px] font-bold text-[#3B1B0B] mb-2">
               2. Shakli (1 qatli)
             </label>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {CAKE_SHAPES.map((shp) => (
                 <button
                   key={shp}
                   type="button"
                   onClick={() => setCakeShape(shp)}
-                  className={`min-h-[44px] py-2 px-2.5 rounded-xl border text-xs font-bold cursor-pointer transition ${
+                  className={`min-h-[44px] py-2 px-2.5 rounded-xl border text-xs font-bold cursor-pointer transition min-w-0 last:col-span-2 sm:last:col-span-1 ${
                     cakeShape === shp
                       ? "bg-[#5B2E10] text-white border-[#5B2E10]"
                       : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1] hover:bg-[#F3ECE2]"
@@ -467,7 +474,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
           </div>
 
           <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-2xl p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11.5px] font-extrabold text-[#3B1B0B]">
                 3. O&apos;lcham yoki vazn
               </span>
@@ -516,12 +523,12 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                   ))}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="min-w-0">
                     <label className="block text-[11px] font-bold text-[#6E5647] mb-1">
                       Balandlik (5–22 sm)
                     </label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <input
                         type="number"
                         min={5}
@@ -530,7 +537,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                         onChange={(e) =>
                           setCakeHeightCm(Math.max(5, Math.min(22, Number(e.target.value) || 5)))
                         }
-                        className="w-16 bg-white border border-[#E0D2C1] rounded-xl px-2 py-1.5 text-xs font-extrabold tabular-nums text-center"
+                        className="w-14 shrink-0 bg-white border border-[#E0D2C1] rounded-xl px-2 py-2 text-xs font-extrabold tabular-nums text-center"
                       />
                       <input
                         type="range"
@@ -538,16 +545,16 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                         max={22}
                         value={cakeHeightCm}
                         onChange={(e) => setCakeHeightCm(Number(e.target.value))}
-                        className="flex-1 accent-[#5B2E10]"
+                        className="flex-1 min-w-0 w-full accent-[#5B2E10]"
                       />
                     </div>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] font-bold text-[#6E5647] mb-1">
                       Kenglik (16–65 sm)
                     </label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <input
                         type="number"
                         min={16}
@@ -556,7 +563,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                         onChange={(e) =>
                           setCakeWidthCm(Math.max(16, Math.min(65, Number(e.target.value) || 16)))
                         }
-                        className="w-16 bg-white border border-[#E0D2C1] rounded-xl px-2 py-1.5 text-xs font-extrabold tabular-nums text-center"
+                        className="w-14 shrink-0 bg-white border border-[#E0D2C1] rounded-xl px-2 py-2 text-xs font-extrabold tabular-nums text-center"
                       />
                       <input
                         type="range"
@@ -564,7 +571,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                         max={65}
                         value={cakeWidthCm}
                         onChange={(e) => setCakeWidthCm(Number(e.target.value))}
-                        className="flex-1 accent-[#5B2E10]"
+                        className="flex-1 min-w-0 w-full accent-[#5B2E10]"
                       />
                     </div>
                   </div>
@@ -871,6 +878,36 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
             />
           </div>
 
+          {/* Opt-in Partner Restaurant Selector */}
+          <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-2xl p-3.5 space-y-2">
+            <label className="flex items-center gap-1.5 text-[11.5px] font-bold text-[#3B1B0B]">
+              <Store className="w-3.5 h-3.5 text-[#5B2E10] shrink-0" />
+              <span>Qaysi hamkor tayyorlab bersin? (AI tort rejimini yoqqanlar)</span>
+            </label>
+            {aiCakeEligibleRestaurants.length > 0 && setPreferredRestaurantId ? (
+              <select
+                value={preferredRestaurantId ?? ""}
+                onChange={(e) =>
+                  setPreferredRestaurantId(e.target.value ? Number(e.target.value) : null)
+                }
+                className="w-full min-h-[44px] bg-white border border-[#E0D2C1] rounded-xl px-3 py-2 text-xs font-semibold text-[#23140B] focus:outline-none focus:border-[#5B2E10]"
+              >
+                <option value="">✨ AI eng mos hamkorni avtomatik tanlasin</option>
+                {aiCakeEligibleRestaurants.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.partnerCategory || "Restoran"}) · {r.rating}★ · min{" "}
+                    {Math.max(3, Number(r.customDeliveryHoursMin ?? 3))} soat tayyorlash
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                Hozircha kabinetida &quot;AI tort tayyorlash&quot; rejimini yoqqan hamkorlar
+                yo&apos;q. Tayyor rasmdan keyin ham faol hamkorni tanlashingiz mumkin.
+              </p>
+            )}
+          </div>
+
           {/* Reference Upload */}
           <div>
             <input
@@ -884,14 +921,14 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                 e.target.value = "";
               }}
             />
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex-1 min-h-[44px] py-2.5 px-3 bg-amber-50/70 hover:bg-amber-100/70 border border-dashed border-amber-300 rounded-xl text-xs font-bold text-[#5B2E10] flex items-center justify-center gap-2 cursor-pointer transition"
+                className="flex-1 min-w-0 min-h-[44px] py-2.5 px-3 bg-amber-50/70 hover:bg-amber-100/70 border border-dashed border-amber-300 rounded-xl text-xs font-bold text-[#5B2E10] flex items-center justify-center gap-2 cursor-pointer transition"
               >
                 <ImagePlus className="w-4 h-4 shrink-0" />
-                <span>
+                <span className="truncate">
                   {refImageBase64 || customCakeImageUrl
                     ? "Namuna rasm biriktirildi (Almashtirish)"
                     : "O'z namunangizni yuklang (ixtiyoriy)"}
@@ -930,19 +967,19 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
             </button>
             {showAdvisor && (
               <div className="mt-2.5 space-y-2">
-                <div className="flex gap-1.5">
+                <div className="flex flex-col sm:flex-row gap-1.5">
                   <input
                     type="text"
                     value={geminiAdvisorPrompt}
                     onChange={(e) => setGeminiAdvisorPrompt(e.target.value)}
                     placeholder="Masalan: 25 kishilik kam shakar tort tavsiya qil..."
-                    className="flex-1 bg-white border border-[#E0D2C1] rounded-xl px-3 py-2 text-xs"
+                    className="flex-1 min-w-0 bg-white border border-[#E0D2C1] rounded-xl px-3 py-2 text-xs"
                   />
                   <button
                     type="button"
                     disabled={isAskingGemini}
                     onClick={handleAskGeminiAdvisor}
-                    className="px-3.5 py-2 bg-[#5B2E10] text-white text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60 shrink-0"
+                    className="min-h-[40px] px-3.5 py-2 bg-[#5B2E10] text-white text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60 shrink-0"
                   >
                     {isAskingGemini ? "..." : "So'rash"}
                   </button>
@@ -961,7 +998,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
             <label className="block text-[11px] font-bold text-[#6E5647] mb-1.5">
               AI rasm yaratish modeli
             </label>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {[
                 { id: "black-forest-labs/FLUX.1-schnell" as const, name: "FLUX.1 Schnell", desc: "Tezkor" },
                 { id: "black-forest-labs/FLUX.1-dev" as const, name: "FLUX.1 Dev", desc: "Pro sifat" },
@@ -971,15 +1008,15 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
                   key={m.id}
                   type="button"
                   onClick={() => setSelectedAiModel(m.id)}
-                  className={`min-h-[44px] p-2 rounded-xl border text-left transition cursor-pointer ${
+                  className={`min-h-[44px] px-3 py-2 rounded-xl border text-left transition cursor-pointer min-w-0 flex sm:block items-center justify-between ${
                     selectedAiModel === m.id
                       ? "bg-[#5B2E10] text-white border-[#5B2E10]"
                       : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1]"
                   }`}
                 >
-                  <span className="block text-[11px] font-extrabold truncate">{m.name}</span>
+                  <span className="block text-[11.5px] font-extrabold truncate">{m.name}</span>
                   <span
-                    className={`block text-[9.5px] truncate ${
+                    className={`block text-[10px] shrink-0 ${
                       selectedAiModel === m.id ? "text-amber-200" : "text-[#6E5647]"
                     }`}
                   >
@@ -992,7 +1029,7 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
 
           <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl px-3 py-2 flex items-center gap-2 text-[11px] text-[#5D473A]">
             <ShieldCheck className="w-4 h-4 text-[#5B2E10] shrink-0" />
-            <span>Faqat 1 qatli qandolat yaratiladi · yakuniy narxni restoran tasdiqlaydi</span>
+            <span>Faqat 1 qatli qandolat · Kamida 3 soat tayyorlash + yetkazish (~3 soat 45 daq+)</span>
           </div>
 
           <button

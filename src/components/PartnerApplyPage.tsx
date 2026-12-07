@@ -885,14 +885,27 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#EFE7DC] pt-4">
-                    <span className="inline-flex items-center gap-1.5 text-xs text-[#6E5645]">
-                      <Lock className="h-3.5 w-3.5 text-emerald-700" />
-                      AES-256-GCM himoyasi bilan yuboriladi
-                    </span>
+                    <div className="space-y-1 text-xs text-[#6E5645]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lock className="h-3.5 w-3.5 text-emerald-700" />
+                        AES-256-GCM himoyasi bilan yuboriladi
+                      </span>
+                      <p className="text-[11px] text-[#7D6655]">
+                        Ariza yuborish orqali siz{" "}
+                        <a href="/offer" target="_blank" rel="noreferrer" className="font-bold text-[#4B2510] underline">
+                          Ommaviy oferta
+                        </a>{" "}
+                        va{" "}
+                        <a href="/privacy" target="_blank" rel="noreferrer" className="font-bold text-[#4B2510] underline">
+                          Maxfiylik siyosati
+                        </a>{" "}
+                        shartlariga rozilik bildirasiz.
+                      </p>
+                    </div>
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="inline-flex items-center gap-2 rounded-2xl bg-[#4B2510] px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#3A1B0A] disabled:opacity-60"
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#4B2510] px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#3A1B0A] disabled:opacity-60"
                     >
                       <Store className="h-4 w-4" />
                       {submitting ? "Shifrlanib yuborilmoqda..." : "Arizani yuborish"}
@@ -908,9 +921,17 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
       <footer className="border-t border-[#E6DCD0] bg-white py-6">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 text-xs text-[#6E5645] sm:px-6">
           <span>© {new Date().getFullYear()} SweetMarket. O'zbekiston qandolatxonalar ekotizimi.</span>
-          <a href="/" className="font-semibold text-[#4B2510] hover:underline">
-            SweetMarket Do'koniga o'tish
-          </a>
+          <div className="flex flex-wrap items-center gap-4">
+            <a href="/privacy" className="font-semibold text-[#5A4232] hover:text-[#4B2510] hover:underline">
+              Maxfiylik siyosati
+            </a>
+            <a href="/offer" className="font-semibold text-[#5A4232] hover:text-[#4B2510] hover:underline">
+              Ommaviy oferta
+            </a>
+            <a href="/" className="font-semibold text-[#4B2510] hover:underline">
+              SweetMarket Do'koniga o'tish
+            </a>
+          </div>
         </div>
       </footer>
     </div>

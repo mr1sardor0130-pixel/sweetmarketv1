@@ -70,6 +70,7 @@ import {
   MAX_MONEY_UZS,
   parseStrictInt,
 } from "../lib/security.ts";
+import { resolveLegalDocuments } from "../lib/legalDocuments.ts";
 import { checkTolovGoPaymentStatus, isTolovGoConfigured } from "../lib/tolovgo.ts";
 import {
   ensureTelegramWebhook,
@@ -253,6 +254,8 @@ export function createApiApp() {
         "Allow: /",
         "Allow: /hamkor-bolish",
         "Allow: /become-partner",
+        "Allow: /privacy",
+        "Allow: /offer",
         "Disallow: /admin",
         "Disallow: /partner",
         "Disallow: /api/",
@@ -268,6 +271,8 @@ export function createApiApp() {
       { loc: `${origin}/`, changefreq: "daily", priority: "1.0" },
       { loc: `${origin}/hamkor-bolish`, changefreq: "weekly", priority: "0.9" },
       { loc: `${origin}/become-partner`, changefreq: "weekly", priority: "0.7" },
+      { loc: `${origin}/privacy`, changefreq: "monthly", priority: "0.6" },
+      { loc: `${origin}/offer`, changefreq: "monthly", priority: "0.6" },
     ];
     const xml =
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
@@ -368,6 +373,9 @@ export function createApiApp() {
             isVerified: restaurants.isVerified,
             workingHours: restaurants.workingHours,
             isAcceptingOrders: restaurants.isAcceptingOrders,
+            acceptsCustomAiCakes: restaurants.acceptsCustomAiCakes,
+            selfDeliveryEnabled: restaurants.selfDeliveryEnabled,
+            customDeliveryHoursMin: restaurants.customDeliveryHoursMin,
             minOrderAmount: restaurants.minOrderAmount,
             specialties: restaurants.specialties,
             rating: restaurants.rating,
@@ -543,6 +551,133 @@ export function createApiApp() {
     } catch (error: any) {
       console.error("Bootstrap failed:", error);
       res.status(500).json({ error: "Ma'lumotlarni yuklashda xatolik yuz berdi." });
+    }
+  });
+
+  // Lightweight targeted live-sync endpoint for background polling (no full reload)
+  app.get("/api/live-sync", optionalAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.json({
+          dbConnected: false,
+          products: [],
+          restaurants: [],
+          storeSettings: null,
+          cartItems: [],
+          orders: [],
+          aiCakes: [],
+          syncedAt: new Date().toISOString(),
+        });
+      }
+
+      const db = getDb();
+      const [catalog, activeRestaurants, settingsRows] = await Promise.all([
+        db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
+        db
+          .select({
+            id: restaurants.id,
+            slug: restaurants.slug,
+            name: restaurants.name,
+            partnerCategory: restaurants.partnerCategory,
+            description: restaurants.description,
+            address: restaurants.address,
+            phone: restaurants.phone,
+            logoUrl: restaurants.logoUrl,
+            isVerified: restaurants.isVerified,
+            workingHours: restaurants.workingHours,
+            isAcceptingOrders: restaurants.isAcceptingOrders,
+            acceptsCustomAiCakes: restaurants.acceptsCustomAiCakes,
+            selfDeliveryEnabled: restaurants.selfDeliveryEnabled,
+            customDeliveryHoursMin: restaurants.customDeliveryHoursMin,
+            minOrderAmount: restaurants.minOrderAmount,
+            specialties: restaurants.specialties,
+            rating: restaurants.rating,
+            isActive: restaurants.isActive,
+          })
+          .from(restaurants)
+          .where(eq(restaurants.isActive, true))
+          .orderBy(restaurants.id),
+        db.select().from(storeSettings).limit(1),
+      ]);
+
+      const restNameMap = new Map(activeRestaurants.map((r) => [r.id, r.name]));
+      const restByIdMap = new Map(activeRestaurants.map((r) => [r.id, r]));
+      const restByNameMap = new Map(activeRestaurants.map((r) => [r.name.toLowerCase(), r]));
+
+      const enrichedProducts = catalog.map((p) => {
+        const matchedRest =
+          (p.restaurantId ? restByIdMap.get(p.restaurantId) : undefined) ||
+          restByNameMap.get(String(p.seller || "").toLowerCase());
+        return {
+          ...p,
+          sellerVerified: Boolean(matchedRest?.isVerified),
+          sellerLogoUrl: matchedRest?.logoUrl || null,
+          sellerSlug: matchedRest?.slug || null,
+        };
+      });
+
+      let userCart: any[] = [];
+      let userOrders: any[] = [];
+      let userAiCakes: any[] = [];
+
+      if (req.auth?.userId && req.auth.userId > 0) {
+        const [cartRows, orderRows, cakeRows] = await Promise.all([
+          db
+            .select()
+            .from(cartItems)
+            .where(eq(cartItems.userId, req.auth.userId))
+            .orderBy(desc(cartItems.createdAt)),
+          db
+            .select()
+            .from(orders)
+            .where(eq(orders.userId, req.auth.userId))
+            .orderBy(desc(orders.createdAt))
+            .limit(25),
+          db
+            .select()
+            .from(aiCakes)
+            .where(and(eq(aiCakes.userId, req.auth.userId), eq(aiCakes.deletedByUser, false)))
+            .orderBy(desc(aiCakes.createdAt))
+            .limit(30),
+        ]);
+        userCart = cartRows;
+        userOrders = orderRows.map(({ adminNote: _adminNote, attachmentsJson: _atts, ...safeOrd }) => safeOrd);
+        userAiCakes = cakeRows.map((c) => ({
+          ...c,
+          matchedRestaurantName: c.matchedRestaurantId ? restNameMap.get(c.matchedRestaurantId) || null : null,
+        }));
+      }
+
+      res.json({
+        dbConnected: true,
+        products: enrichedProducts,
+        restaurants: activeRestaurants,
+        storeSettings: settingsRows[0] || null,
+        cartItems: userCart,
+        orders: userOrders,
+        aiCakes: userAiCakes,
+        syncedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error("Live-sync error:", error);
+      res.status(500).json({ error: "Ma'lumotlarni yangilab bo'lmadi." });
+    }
+  });
+
+  // Public Legal Documents (Maxfiylik siyosati & Ommaviy oferta)
+  app.get("/api/legal", async (_req, res) => {
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.json(resolveLegalDocuments(null));
+      }
+      const db = getDb();
+      const rows = await db.select().from(storeSettings).limit(1);
+      res.json(resolveLegalDocuments(rows[0] || null));
+    } catch (error) {
+      console.error("Legal documents load error:", error);
+      res.json(resolveLegalDocuments(null));
     }
   });
 
@@ -2053,6 +2188,7 @@ export function createApiApp() {
         model: typeof req.body?.model === "string" ? req.body.model : undefined,
         userId: ownerUserId,
         referenceImageUrl: rawRefUrl,
+        preferredRestaurantId: req.body?.preferredRestaurantId ? Number(req.body.preferredRestaurantId) : null,
       });
 
       res.json({

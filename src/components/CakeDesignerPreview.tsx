@@ -47,21 +47,21 @@ export default function CakeDesignerPreview({
 
   const calc = computeCakeVolumeAndWeight({ shape, heightCm, widthCm });
 
-  // Proportional SVG dimensions for side 1-tier diagram
-  const sideWidthPx = Math.round(70 + ((calc.widthCm - 16) / (65 - 16)) * 120);
+  // Proportional SVG dimensions for side 1-tier diagram (fits comfortably inside viewBox 0..250)
+  const sideWidthPx = Math.round(64 + ((calc.widthCm - 16) / (65 - 16)) * 90);
   const sideHeightPx = Math.round(16 + ((calc.heightCm - 5) / (22 - 5)) * 42);
   const displayText = inscriptionText.trim() || "Tug'ilgan kuning bilan!";
   const isPlaceholder = inscriptionText.trim().length === 0;
 
   return (
     <div
-      className={`bg-[#FAF6F0] border border-[#E6DACB] rounded-2xl ${
+      className={`bg-[#FAF6F0] border border-[#E6DACB] rounded-2xl overflow-hidden min-w-0 ${
         compact ? "p-3 space-y-2.5" : "p-4 space-y-3"
       }`}
     >
-      <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#4B2510]">
-        <span>Jonli 1 qatli tort maketi va yozuv ko&apos;rinishi</span>
-        <span className="text-[#6E5647] tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-bold text-[#4B2510]">
+        <span className="min-w-0">Jonli 1 qatli tort maketi va yozuv ko&apos;rinishi</span>
+        <span className="text-[#6E5647] tabular-nums shrink-0">
           {sizeMode === "custom"
             ? `${calc.heightCm} × ${calc.widthCm} sm · ~${calc.estimatedKg} kg`
             : `${presetSize} · 1 qatli`}
@@ -184,18 +184,18 @@ export default function CakeDesignerPreview({
         </div>
 
         {/* Side View: True 1-tier proportion (Height cm vs Width cm) */}
-        <div className={`${compact ? "" : "col-span-6"} flex flex-col items-center justify-center space-y-2`}>
+        <div className={`${compact ? "" : "col-span-6"} flex flex-col items-center justify-center space-y-2 min-w-0`}>
           <svg
-            viewBox="0 0 220 96"
-            className="w-full max-w-[220px] h-auto"
+            viewBox="0 0 250 98"
+            className="w-full max-w-[240px] h-auto"
             role="img"
             aria-label="1 qavatli tort o'lcham nisbati"
           >
             {/* Base Platter */}
             <line
-              x1="15"
+              x1="18"
               y1="74"
-              x2="205"
+              x2="212"
               y2="74"
               stroke="#B7A38E"
               strokeWidth="2.5"
@@ -204,7 +204,7 @@ export default function CakeDesignerPreview({
 
             {/* Single-Tier Cake Body */}
             <rect
-              x={110 - sideWidthPx / 2}
+              x={115 - sideWidthPx / 2}
               y={74 - sideHeightPx}
               width={sideWidthPx}
               height={sideHeightPx}
@@ -215,7 +215,7 @@ export default function CakeDesignerPreview({
             />
             {/* Top frosting cap */}
             <rect
-              x={110 - sideWidthPx / 2}
+              x={115 - sideWidthPx / 2}
               y={74 - sideHeightPx}
               width={sideWidthPx}
               height={Math.min(6, Math.max(3, sideHeightPx * 0.25))}
@@ -225,16 +225,16 @@ export default function CakeDesignerPreview({
 
             {/* Width measurement arrow below platter */}
             <line
-              x1={110 - sideWidthPx / 2}
+              x1={115 - sideWidthPx / 2}
               y1="84"
-              x2={110 + sideWidthPx / 2}
+              x2={115 + sideWidthPx / 2}
               y2="84"
               stroke="#4B2510"
               strokeWidth="1.2"
             />
             <text
-              x="110"
-              y="94"
+              x="115"
+              y="95"
               textAnchor="middle"
               fill="#4B2510"
               fontSize="9.5"
@@ -245,15 +245,15 @@ export default function CakeDesignerPreview({
 
             {/* Height measurement line on right */}
             <line
-              x1={110 + sideWidthPx / 2 + 8}
+              x1={115 + sideWidthPx / 2 + 8}
               y1={74 - sideHeightPx}
-              x2={110 + sideWidthPx / 2 + 8}
+              x2={115 + sideWidthPx / 2 + 8}
               y2="74"
               stroke="#8A5127"
               strokeWidth="1.2"
             />
             <text
-              x={110 + sideWidthPx / 2 + 13}
+              x={115 + sideWidthPx / 2 + 13}
               y={74 - sideHeightPx / 2 + 3}
               fill="#8A5127"
               fontSize="9.5"

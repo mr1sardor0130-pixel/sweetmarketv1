@@ -278,6 +278,11 @@ export interface DesktopStorefrontProps {
   onRefreshBootstrap: () => void;
   onRedeemBannerPromo: (code: string) => void;
   showToastMsg: (msg: string) => void;
+  aiCakeEligibleRestaurants: PartnerRestaurant[];
+  preferredAiRestaurantId: number | null;
+  setPreferredAiRestaurantId: (id: number | null) => void;
+  readyCartPrepMinutes: number;
+  onOpenLegalDoc: (doc: "privacy" | "offer") => void;
 }
 
 export default function DesktopStorefront(props: DesktopStorefrontProps) {
@@ -465,7 +470,16 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     onRefreshBootstrap,
     onRedeemBannerPromo,
     showToastMsg,
+    aiCakeEligibleRestaurants,
+    preferredAiRestaurantId,
+    setPreferredAiRestaurantId,
+    readyCartPrepMinutes,
+    onOpenLegalDoc,
   } = props;
+
+  const minCustomAiDeliveryMinutes =
+    Math.max(3, Number(storeSettings.selfDeliveryMinHours ?? 3)) * 60 +
+    Number(storeSettings.readyCakeMinMinutes ?? 45);
 
   const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
   const [selectedProductModal, setSelectedProductModal] = useState<Product | null>(null);
@@ -747,6 +761,16 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
                 Yetkazib berish va olib ketish usuli
               </p>
+              {hasCustomAiCakeInCart ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] font-semibold text-amber-900 leading-snug">
+                  Maxsus AI tort tayyorlash kamida {Math.max(3, storeSettings.selfDeliveryMinHours ?? 3)} soat + kuryer (~{storeSettings.readyCakeMinMinutes ?? 45} daq) = jami{" "}
+                  <strong>kamida {Math.floor(minCustomAiDeliveryMinutes / 60)} soat {minCustomAiDeliveryMinutes % 60} daq</strong> vaqt oladi. Tezkor kuryer o&apos;rniga Vaqtli yetkazish yoki Olib ketish tanlanadi.
+                </div>
+              ) : (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-[11.5px] font-semibold text-emerald-900">
+                  Tayyor mahsulotlar: taxminan {readyCartPrepMinutes} daqiqada tayyorlanib yetkaziladi.
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-2">
                 {[
                   {
@@ -783,26 +807,29 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     <button
                       key={tier.id}
                       type="button"
-                      onClick={() => setDeliverySpeed(tier.id)}
-                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                        active
-                          ? "bg-[#4B2510] text-white border-[#4B2510]"
-                          : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
+                      disabled={hasCustomAiCakeInCart}
+                      onClick={() => !hasCustomAiCakeInCart && setDeliverySpeed(tier.id)}
+                      className={`p-3 rounded-xl border text-left transition ${
+                        hasCustomAiCakeInCart
+                          ? "bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed opacity-60"
+                          : active
+                          ? "bg-[#4B2510] text-white border-[#4B2510] cursor-pointer"
+                          : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#FAF6F0] cursor-pointer"
                       }`}
                     >
                       <div className="flex items-center gap-1.5 text-[12.5px] font-bold">
                         <Icon className="w-3.5 h-3.5 shrink-0" />
                         <span>{tier.label}</span>
                       </div>
-                      <p className={`text-[11px] mt-1 ${active ? "text-amber-100" : "text-[#6E5647]"}`}>
+                      <p className={`text-[11px] mt-1 ${hasCustomAiCakeInCart ? "text-gray-400" : active ? "text-amber-100" : "text-[#6E5647]"}`}>
                         {tier.eta}
                       </p>
                       <p
                         className={`text-[12px] font-bold mt-1 tabular-nums ${
-                          active ? "text-amber-300" : "text-[#4B2510]"
+                          hasCustomAiCakeInCart ? "text-gray-400" : active ? "text-amber-300" : "text-[#4B2510]"
                         }`}
                       >
-                        {tier.priceLabel}
+                        {hasCustomAiCakeInCart ? "AI tortga yopiq" : tier.priceLabel}
                       </p>
                     </button>
                   );
@@ -826,8 +853,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     </div>
                     <p className={`text-[11px] mt-0.5 ${deliverySpeed === "scheduled" ? "text-amber-100" : "text-[#6E5647]"}`}>
                       {!hasCustomAiCakeInCart
-                        ? `Tayyor tort: ${storeSettings.readyCakeMinMinutes ?? 45} daqiqadan – ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`
-                        : `${storeSettings.selfDeliveryMinHours ?? 3} soatdan ${storeSettings.selfDeliveryStandardHoursMax ?? 24} soatgacha yoki ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`}
+                        ? `Tayyor tort: ${readyCartPrepMinutes} daqiqadan – ${storeSettings.selfDeliveryMaxDays ?? 10} kungacha`
+                        : `Tayyorlash (${storeSettings.selfDeliveryMinHours ?? 3} soat) + yetkazish (~${storeSettings.readyCakeMinMinutes ?? 45} daq) = Kamida ${Math.floor(minCustomAiDeliveryMinutes / 60)}s ${minCustomAiDeliveryMinutes % 60}d`}
                     </p>
                   </div>
                   <span className={`text-[12px] font-bold tabular-nums shrink-0 ${deliverySpeed === "scheduled" ? "text-amber-300" : "text-[#4B2510]"}`}>
@@ -1228,6 +1255,25 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               {isPlacingOrder ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShoppingBag className="w-4 h-4" />}
               <span>{isPlacingOrder ? "Saqlanmoqda..." : "Buyurtmani Tasdiqlash"}</span>
             </button>
+            <p className="text-[11px] text-center text-[#6E5647] leading-relaxed">
+              Tasdiqlash orqali{" "}
+              <button
+                type="button"
+                onClick={() => onOpenLegalDoc("offer")}
+                className="font-semibold text-[#4B2510] underline cursor-pointer"
+              >
+                Ommaviy oferta
+              </button>{" "}
+              va{" "}
+              <button
+                type="button"
+                onClick={() => onOpenLegalDoc("privacy")}
+                className="font-semibold text-[#4B2510] underline cursor-pointer"
+              >
+                Maxfiylik siyosati
+              </button>{" "}
+              bilan tanishganingizni tasdiqlaysiz.
+            </p>
           </div>
         </div>
       ) : (
@@ -2071,6 +2117,9 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   onDeleteDraft={onDeleteDraft}
                   onNewDraft={onNewDraft}
                   birthdayReminders={birthdayReminders}
+                  aiCakeEligibleRestaurants={aiCakeEligibleRestaurants}
+                  preferredRestaurantId={preferredAiRestaurantId}
+                  setPreferredRestaurantId={setPreferredAiRestaurantId}
                 />
               </div>
 
@@ -2228,15 +2277,16 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                               Avvalgi ariza rad etildi: {generatedCakeResult.ownerNote}
                             </div>
                           )}
-                        {restaurantsList.length > 0 && (
+                        {aiCakeEligibleRestaurants.length > 0 ? (
                           <div>
                             <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1">
-                              Restoranni tanlash
+                              AI tort tayyorlaydigan do&apos;konni tanlang ({aiCakeEligibleRestaurants.length} ta tayyor)
                             </label>
                             <select
                               value={
                                 selectedQuoteRestaurantId ??
                                 generatedCakeResult.matchedRestaurantId ??
+                                aiCakeEligibleRestaurants[0]?.id ??
                                 ""
                               }
                               onChange={(e) =>
@@ -2244,12 +2294,16 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                               }
                               className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3 py-2.5 text-[13px] font-semibold"
                             >
-                              {restaurantsList.map((r) => (
+                              {aiCakeEligibleRestaurants.map((r) => (
                                 <option key={r.id} value={r.id}>
-                                  {r.name} ({r.rating} ★)
+                                  {r.name} · {r.partnerCategory || "Qandolatxona"} ({r.rating} ★)
                                 </option>
                               ))}
                             </select>
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] font-semibold text-amber-800">
+                            Hozircha AI tort buyurtmasini yoqqan hamkor do&apos;kon mavjud emas.
                           </div>
                         )}
                         <input
@@ -2263,6 +2317,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                           type="button"
                           disabled={
                             !generatedCakeResult.id ||
+                            aiCakeEligibleRestaurants.length === 0 ||
                             isSubmittingQuoteId === generatedCakeResult.id
                           }
                           onClick={() =>
@@ -2270,7 +2325,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             handleSubmitAiCakeQuote(
                               generatedCakeResult.id,
                               selectedQuoteRestaurantId ??
-                                generatedCakeResult.matchedRestaurantId,
+                                generatedCakeResult.matchedRestaurantId ??
+                                aiCakeEligibleRestaurants[0]?.id,
                               quoteRequestNote
                             )
                           }
@@ -2328,7 +2384,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                           if (cake.imageUrl) {
                             setGeneratedCakeResult(cake);
                             setSelectedQuoteRestaurantId(
-                              cake.matchedRestaurantId ?? restaurantsList[0]?.id ?? null
+                              cake.matchedRestaurantId ?? aiCakeEligibleRestaurants[0]?.id ?? null
                             );
                           }
                         }}
@@ -3631,6 +3687,20 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               >
                 Hamkor bo&apos;ling
               </a>
+              <button
+                type="button"
+                onClick={() => onOpenLegalDoc("privacy")}
+                className="text-amber-200 hover:text-white underline cursor-pointer text-[12.5px]"
+              >
+                Maxfiylik siyosati
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenLegalDoc("offer")}
+                className="text-amber-200 hover:text-white underline cursor-pointer text-[12.5px]"
+              >
+                Ommaviy oferta
+              </button>
               {canAccessAdmin && (
                 <button
                   type="button"
@@ -3644,9 +3714,17 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
           </div>
         </div>
         <div className="border-t border-white/10">
-          <div className="max-w-[1380px] mx-auto px-8 py-4 flex items-center justify-between text-[12px] text-[#A8927D]">
+          <div className="max-w-[1380px] mx-auto px-8 py-4 flex flex-wrap items-center justify-between gap-3 text-[12px] text-[#A8927D]">
             <span>© {new Date().getFullYear()} {storeSettings.storeName}. Barcha huquqlar himoyalangan.</span>
-            <span>TolovGo.uz · Payme · Click · Uzum · Uzcard / Humo</span>
+            <div className="flex items-center gap-4">
+              <a href="/privacy" className="hover:text-white underline">
+                Maxfiylik siyosati
+              </a>
+              <a href="/offer" className="hover:text-white underline">
+                Ommaviy oferta
+              </a>
+              <span>TolovGo.uz · Payme · Click · Uzum · Uzcard / Humo</span>
+            </div>
           </div>
         </div>
       </footer>

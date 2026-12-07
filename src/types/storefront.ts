@@ -56,6 +56,9 @@ export interface StoreSettingsData {
   selfDeliveryMaxDays: number;
   selfDeliveryTimeSlots: string[];
   aiImageModel: string;
+  privacyPolicyText?: string | null;
+  publicOfferText?: string | null;
+  legalUpdatedAt?: string | null;
 }
 
 export interface PartnerRestaurant {
@@ -75,6 +78,7 @@ export interface PartnerRestaurant {
   pickupAddressNote?: string | null;
   selfDeliveryEnabled?: boolean;
   customDeliveryHoursMin?: number;
+  acceptsCustomAiCakes?: boolean;
   specialties: string[];
   rating: string;
   isActive: boolean;

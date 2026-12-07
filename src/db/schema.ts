@@ -154,6 +154,7 @@ export const restaurants = pgTable("restaurants", {
   pickupAddressNote: text("pickup_address_note"),
   selfDeliveryEnabled: boolean("self_delivery_enabled").notNull().default(true),
   customDeliveryHoursMin: integer("custom_delivery_hours_min").notNull().default(3),
+  acceptsCustomAiCakes: boolean("accepts_custom_ai_cakes").notNull().default(false),
   rating: text("rating").notNull().default("4.9"),
   prepCapacity: integer("prep_capacity").notNull().default(10),
   isActive: boolean("is_active").notNull().default(true),
@@ -373,6 +374,9 @@ export const storeSettings = pgTable("store_settings", {
     >()
     .notNull()
     .default([]),
+  privacyPolicyText: text("privacy_policy_text"),
+  publicOfferText: text("public_offer_text"),
+  legalUpdatedAt: timestamp("legal_updated_at"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 

@@ -376,12 +376,39 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
   const cashbackPct = Math.max(0, Math.min(30, Number(settings?.cashbackPercent ?? 5)));
   const pickupBonusSetting = Math.max(0, Math.min(500_000, Number(settings?.pickupBonusAmount ?? 3400)));
   const readyMinMinutes = Math.max(15, Math.min(180, Number(settings?.readyCakeMinMinutes ?? 45)));
-  const minHoursStd = Math.max(1, Number(settings?.selfDeliveryMinHours ?? 3));
+  const minHoursStd = Math.max(3, Number(settings?.selfDeliveryMinHours ?? 3));
   const maxDaysStd = Math.max(1, Number(settings?.selfDeliveryMaxDays ?? 10));
   const deliverySpeed = normalizeDeliverySpeed(params.deliverySpeed);
 
   const hasCustomAiCake = sanitizedItems.some((item) => Boolean(item.aiCakeId));
-  const effectiveMinLeadMinutes = hasCustomAiCake ? minHoursStd * 60 : readyMinMinutes;
+  let restaurantMinCustomHours = minHoursStd;
+  if (hasCustomAiCake && inferredRestaurantId) {
+    const restLeadRows = await db
+      .select({ customDeliveryHoursMin: restaurants.customDeliveryHoursMin })
+      .from(restaurants)
+      .where(eq(restaurants.id, inferredRestaurantId))
+      .limit(1);
+    if (restLeadRows[0]?.customDeliveryHoursMin) {
+      restaurantMinCustomHours = Math.max(minHoursStd, Number(restLeadRows[0].customDeliveryHoursMin));
+    }
+  }
+
+  if (hasCustomAiCake && (deliverySpeed === "fast" || deliverySpeed === "medium" || deliverySpeed === "slow")) {
+    throw Object.assign(
+      new Error(
+        `Maxsus AI tort tayyorlashga kamida ${restaurantMinCustomHours} soat va yetkazib berishga qo'shimcha ~${readyMinMinutes} daqiqa ketadi (jami ${restaurantMinCustomHours} soat ${readyMinMinutes} daqiqadan ko'p). Iltimos, 'O'zimiz yetkazamiz' (vaqt belgilash) yoki 'O'zim olib ketaman' usulini tanlang.`
+      ),
+      { statusCode: 400 }
+    );
+  }
+
+  // Maxsus AI tort: tayyorlash (>= 3 soat) + yetkazish (~45 daq) > 3 soat; olib ketishda faqat tayyorlash vaqti
+  const customTotalDeliveryMinutes = restaurantMinCustomHours * 60 + readyMinMinutes;
+  const effectiveMinLeadMinutes = hasCustomAiCake
+    ? deliverySpeed === "pickup"
+      ? restaurantMinCustomHours * 60
+      : customTotalDeliveryMinutes
+    : readyMinMinutes;
 
   let resolvedScheduledDeliveryAt: string | null = null;
   if (deliverySpeed === "scheduled") {
@@ -412,6 +439,15 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
       }
 
       const isQuickReadySlot = /45\s*daq|tezkor/i.test(rawSlot);
+      if (hasCustomAiCake && isQuickReadySlot) {
+        throw Object.assign(
+          new Error(
+            `Maxsus AI tort tezkor 45 daqiqada yetkazilmaydi — tayyorlash (${restaurantMinCustomHours} soat) va yetkazib berish (~${readyMinMinutes} daqiqa) talab qilinadi.`
+          ),
+          { statusCode: 400 }
+        );
+      }
+
       const hourMatch = rawSlot.match(/(\d{1,2}):(\d{2})/);
       if (rawDate === todayStr && !isQuickReadySlot && hourMatch) {
         const endHourMatch = rawSlot.match(/[–-]\s*(\d{1,2}):(\d{2})/);
@@ -420,13 +456,13 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
         const selectedUtcMs =
           Date.parse(`${rawDate}T00:00:00Z`) - tashkentOffsetMs + (checkHour * 60 + checkMin) * 60000;
         const requiredLeadMs = hasCustomAiCake
-          ? Math.max(1, minHoursStd - 1) * 3600000
+          ? customTotalDeliveryMinutes * 60000
           : readyMinMinutes * 60000;
         if (selectedUtcMs < nowMs + requiredLeadMs) {
           throw Object.assign(
             new Error(
               hasCustomAiCake
-                ? `Maxsus AI tort yetkazib berish kamida ${minHoursStd} soat oldindan belgilanishi kerak.`
+                ? `Maxsus AI tort tayyorlash (${restaurantMinCustomHours} soat) + yetkazish (~${readyMinMinutes} daq) uchun kamida ${restaurantMinCustomHours} soat ${readyMinMinutes} daqiqadan keyingi vaqtni tanlang.`
                 : `Tayyor tortlar uchun minimal yetkazish vaqti ${readyMinMinutes} daqiqa.`
             ),
             { statusCode: 400 }
@@ -439,7 +475,7 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
       resolvedScheduledDeliveryAt = rawLabel;
     } else {
       resolvedScheduledDeliveryAt = hasCustomAiCake
-        ? `Maxsus (${minHoursStd}–${settings?.selfDeliveryStandardHoursMax ?? 24} soat ichida)`
+        ? `Maxsus (${restaurantMinCustomHours} soat + ~${readyMinMinutes} daq yetkazish)`
         : `Tayyor tort (${readyMinMinutes} daqiqadan boshlab)`;
     }
   } else if (deliverySpeed === "pickup") {
@@ -447,7 +483,7 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
       typeof params.scheduledDeliveryAt === "string"
         ? params.scheduledDeliveryAt.trim().slice(0, 100)
         : "";
-    const minNote = hasCustomAiCake ? `${minHoursStd} soat` : `${readyMinMinutes} daqiqa`;
+    const minNote = hasCustomAiCake ? `${restaurantMinCustomHours} soat` : `${readyMinMinutes} daqiqa`;
     resolvedScheduledDeliveryAt = rawLabel || `O'zim olib ketaman (${minNote}da tayyor)`;
   }
 

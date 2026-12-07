@@ -4,6 +4,7 @@ import { computeCakeVolumeAndWeight } from "./cakeRules.ts";
 export interface PartnerRestaurantCandidate {
   id: number;
   name: string;
+  partnerCategory?: string | null;
   description: string | null;
   address: string;
   specialties: string[];
@@ -12,6 +13,9 @@ export interface PartnerRestaurantCandidate {
   ownerTelegramId: string | null;
   ownerUserId: number | null;
   isActive: boolean;
+  isAcceptingOrders?: boolean;
+  acceptsCustomAiCakes?: boolean;
+  customDeliveryHoursMin?: number;
 }
 
 export interface CakeEstimationInput {
@@ -78,7 +82,9 @@ function deterministicFallbackEstimate(
     roundToFiveThousand(baseMax * (extraFactor + 0.05))
   );
 
-  const activeRestaurants = restaurants.filter((r) => r.isActive);
+  const activeRestaurants = restaurants.filter(
+    (r) => r.isActive && r.isAcceptingOrders !== false && Boolean(r.acceptsCustomAiCakes)
+  );
   let bestRest: PartnerRestaurantCandidate | null = activeRestaurants[0] || null;
   let bestScore = -1;
   let matchedKeywords: string[] = [];
@@ -107,7 +113,7 @@ function deterministicFallbackEstimate(
     ? matchedKeywords.length > 0
       ? `${bestRest.name} (${matchedKeywords.slice(0, 3).join(", ")}) ixtisosligi va ${bestRest.rating}★ reytingi ushbu tort dizayniga eng mos keladi.`
       : `${bestRest.name} maxsus bayram tortlari tajribasi va ${bestRest.rating}★ sifat reytingi bo'yicha tavsiya etildi.`
-    : "Mos hamkor konditer topilmadi.";
+    : "Hozircha AI maxsus tort rejimini yoqqan hamkor topilmadi.";
 
   return {
     estimatedMinPrice,
@@ -122,7 +128,9 @@ export async function estimateAdvisoryCakePriceAndMatchRestaurant(
   restaurants: PartnerRestaurantCandidate[]
 ): Promise<CakeEstimationResult> {
   const fallback = deterministicFallbackEstimate(input, restaurants);
-  const activeRestaurants = restaurants.filter((r) => r.isActive);
+  const activeRestaurants = restaurants.filter(
+    (r) => r.isActive && r.isAcceptingOrders !== false && Boolean(r.acceptsCustomAiCakes)
+  );
   const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
 
   if (!geminiKey || geminiKey === "MY_GEMINI_API_KEY" || activeRestaurants.length === 0) {

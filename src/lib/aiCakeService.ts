@@ -74,6 +74,7 @@ export interface GenerateAiCakeParams {
   model?: string;
   userId?: number | null;
   referenceImageUrl?: string | null;
+  preferredRestaurantId?: number | null;
 }
 
 export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
@@ -435,7 +436,17 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
   const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
   const db = dbReady ? getDb() : null;
   const allRestaurants = db
-    ? await db.select().from(restaurants).where(eq(restaurants.isActive, true)).orderBy(restaurants.id)
+    ? await db
+        .select()
+        .from(restaurants)
+        .where(
+          and(
+            eq(restaurants.isActive, true),
+            eq(restaurants.isAcceptingOrders, true),
+            eq(restaurants.acceptsCustomAiCakes, true)
+          )
+        )
+        .orderBy(restaurants.id)
     : [];
 
   const advisory = await estimateAdvisoryCakePriceAndMatchRestaurant(
@@ -453,8 +464,21 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     },
     allRestaurants
   );
+  const preferredId =
+    params.preferredRestaurantId && Number.isInteger(Number(params.preferredRestaurantId))
+      ? Number(params.preferredRestaurantId)
+      : null;
+  const preferredRest = preferredId
+    ? allRestaurants.find((r) => r.id === preferredId) || null
+    : null;
   const matchedRestaurant =
-    allRestaurants.find((r) => r.id === advisory.matchedRestaurantId) || null;
+    preferredRest || allRestaurants.find((r) => r.id === advisory.matchedRestaurantId) || null;
+  const effectiveMatchReason = preferredRest
+    ? `Siz tanlagan hamkor: ${preferredRest.name} (AI tort tayyorlash rejimi faol, kamida ${Math.max(
+        3,
+        Number(preferredRest.customDeliveryHoursMin ?? 3)
+      )} soatda tayyorlaydi).`
+    : advisory.aiMatchReason;
 
   const cleanReferenceImageUrl =
     typeof params.referenceImageUrl === "string" &&
@@ -489,7 +513,7 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     estimatedMaxPrice: advisory.estimatedMaxPrice + extrasSummary.totalAmount,
     matchedRestaurantId: matchedRestaurant?.id ?? null,
     matchedRestaurantName: matchedRestaurant?.name ?? null,
-    aiMatchReason: advisory.aiMatchReason,
+    aiMatchReason: effectiveMatchReason,
     ownerQuotedPrice: null,
     quoteStatus: "generated",
     status: "generated",
@@ -536,7 +560,7 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
         estimatedMinPrice: advisory.estimatedMinPrice + extrasSummary.totalAmount,
         estimatedMaxPrice: advisory.estimatedMaxPrice + extrasSummary.totalAmount,
         matchedRestaurantId: matchedRestaurant?.id ?? null,
-        aiMatchReason: advisory.aiMatchReason,
+        aiMatchReason: effectiveMatchReason,
         quoteStatus: "generated",
         status: "generated",
       })
@@ -611,36 +635,54 @@ export async function submitAiCakeQuoteApplication(params: {
     );
   }
 
-  const requestedRestId = params.restaurantId ? Number(params.restaurantId) : cake.matchedRestaurantId;
+  const explicitRestId = params.restaurantId ? Number(params.restaurantId) : null;
+  const fallbackRestId = cake.matchedRestaurantId;
   const customerRequestNote =
     typeof params.note === "string" && params.note.trim() ? params.note.trim().slice(0, 260) : null;
 
+  const eligibleRestaurants = await db
+    .select()
+    .from(restaurants)
+    .where(
+      and(
+        eq(restaurants.isActive, true),
+        eq(restaurants.isAcceptingOrders, true),
+        eq(restaurants.acceptsCustomAiCakes, true)
+      )
+    )
+    .orderBy(restaurants.id);
+
   let chosenRest: any = null;
-  if (requestedRestId && Number.isInteger(requestedRestId)) {
-    const rRows = await db
-      .select()
-      .from(restaurants)
-      .where(and(eq(restaurants.id, requestedRestId), eq(restaurants.isActive, true)))
-      .limit(1);
-    chosenRest = rRows[0] || null;
+  if (explicitRestId && Number.isInteger(explicitRestId)) {
+    chosenRest = eligibleRestaurants.find((r) => r.id === explicitRestId) || null;
+    if (!chosenRest) {
+      throw Object.assign(
+        new Error("Tanlangan hamkor hozircha maxsus AI tort tayyorlash rejimini yoqmagan yoki buyurtma qabul qilmayapti."),
+        { statusCode: 400 }
+      );
+    }
+  } else if (fallbackRestId && Number.isInteger(fallbackRestId)) {
+    chosenRest = eligibleRestaurants.find((r) => r.id === fallbackRestId) || null;
   }
   if (!chosenRest) {
-    const firstActive = await db
-      .select()
-      .from(restaurants)
-      .where(eq(restaurants.isActive, true))
-      .limit(1);
-    chosenRest = firstActive[0] || null;
+    chosenRest = eligibleRestaurants[0] || null;
+  }
+  if (!chosenRest) {
+    throw Object.assign(
+      new Error("Hozircha AI tort tayyorlash rejimini yoqqan faol hamkor topilmadi."),
+      { statusCode: 400 }
+    );
   }
 
   const nextPrompt = customerRequestNote
     ? [cake.prompt, `Mijoz ilovasi: ${customerRequestNote}`].filter(Boolean).join(" | ").slice(0, 500)
     : cake.prompt;
 
+  const minPrepHours = Math.max(3, Number(chosenRest.customDeliveryHoursMin ?? 3));
   const updated = await db
     .update(aiCakes)
     .set({
-      matchedRestaurantId: chosenRest?.id ?? cake.matchedRestaurantId,
+      matchedRestaurantId: chosenRest.id,
       prompt: nextPrompt,
       quoteStatus: "pending_quote",
       status: "pending_quote",
@@ -685,7 +727,7 @@ export async function submitAiCakeQuoteApplication(params: {
       nextPrompt ? `📝 <b>Izoh:</b> ${escapeTelegramHtml(nextPrompt)}` : "",
       `💡 <b>AI Taxminiy baho:</b> ~${Number(cake.estimatedMinPrice).toLocaleString()} – ${Number(cake.estimatedMaxPrice).toLocaleString()} so'm`,
       ``,
-      `💰 <b>Tez narx qo'yish:</b> tugmalarni bosing yoki <code>/narx ${cake.id} ${midPrice} 3 soat</code> yozing`,
+      `💰 <b>Tez narx qo'yish:</b> tugmalarni bosing yoki <code>/narx ${cake.id} ${midPrice} ${minPrepHours} soat</code> yozing`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -694,7 +736,7 @@ export async function submitAiCakeQuoteApplication(params: {
       inline_keyboard: [
         [
           {
-            text: `⚡ ${midPrice.toLocaleString()} so'm (3 soat)`,
+            text: `⚡ ${midPrice.toLocaleString()} so'm (${minPrepHours} soat)`,
             callback_data: `partner_quick_quote:${cake.id}:${midPrice}`,
           },
         ],

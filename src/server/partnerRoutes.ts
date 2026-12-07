@@ -289,10 +289,12 @@ export function createPartnerRouter(): Router {
           id: r.id,
           slug: r.slug,
           name: r.name,
+          partnerCategory: r.partnerCategory,
           address: r.address,
           logoUrl: r.logoUrl,
           isVerified: r.isVerified,
           isAcceptingOrders: r.isAcceptingOrders,
+          acceptsCustomAiCakes: Boolean(r.acceptsCustomAiCakes),
           workingHours: r.workingHours,
           hasLoginConfigured: Boolean(r.loginUsername && r.loginPasswordHash),
           hasTelegramLinked: Boolean(r.ownerTelegramId),
@@ -338,6 +340,7 @@ export function createPartnerRouter(): Router {
           pickupAddressNote: r.pickupAddressNote || null,
           selfDeliveryEnabled: r.selfDeliveryEnabled ?? true,
           customDeliveryHoursMin: r.customDeliveryHoursMin ?? 3,
+          acceptsCustomAiCakes: Boolean(r.acceptsCustomAiCakes),
           isVerified: r.isVerified,
           workingHours: r.workingHours,
           isAcceptingOrders: r.isAcceptingOrders,
@@ -1121,16 +1124,23 @@ export function createPartnerRouter(): Router {
       const restProducts = allProducts.filter(
         (p) => p.restaurantId === rest.id || (!p.restaurantId && p.seller === rest.name)
       );
+      const restProductIds = new Set(restProducts.map((p) => p.id));
       const restProductNames = new Set(restProducts.map((p) => p.name));
+      const restAiCakeIds = new Set(allQuotes.map((q) => q.id));
 
       const userMap = new Map(allUsers.map((u) => [u.id, u]));
 
       const restOrders = allOrders
         .filter((o) => {
           if (o.restaurantId === rest.id) return true;
-          if (o.restaurantId != null && o.restaurantId !== rest.id) return false;
           const items = Array.isArray(o.itemsJson) ? o.itemsJson : [];
-          return items.some((it) => restProductNames.has(it.name));
+          if (items.some((it) => it.aiCakeId && restAiCakeIds.has(Number(it.aiCakeId)))) return true;
+          if (o.restaurantId != null && o.restaurantId !== rest.id) return false;
+          return items.some(
+            (it) =>
+              (it.productId && restProductIds.has(Number(it.productId))) ||
+              restProductNames.has(it.name)
+          );
         })
         .map((o) => {
           const cust = userMap.get(o.userId);
@@ -2194,7 +2204,7 @@ export function createPartnerRouter(): Router {
       const ownerPrepTime =
         typeof req.body?.ownerPrepTime === "string" && req.body.ownerPrepTime.trim()
           ? req.body.ownerPrepTime.trim().slice(0, 60)
-          : "2–3 soat";
+          : "3–4 soat";
       const ownerNote =
         typeof req.body?.ownerNote === "string" ? req.body.ownerNote.trim().slice(0, 260) || null : null;
 
@@ -2366,18 +2376,21 @@ export function createPartnerRouter(): Router {
       if (typeof req.body?.selfDeliveryEnabled === "boolean") {
         patch.selfDeliveryEnabled = req.body.selfDeliveryEnabled;
       }
+      if (typeof req.body?.acceptsCustomAiCakes === "boolean") {
+        patch.acceptsCustomAiCakes = req.body.acceptsCustomAiCakes;
+      }
       if (typeof req.body?.bannerImageUrl === "string" && isSafeImageRef(req.body.bannerImageUrl)) {
         patch.bannerImageUrl = req.body.bannerImageUrl.trim();
       }
       if (req.body?.customDeliveryHoursMin != null) {
         const settingsRows = await db.select().from(storeSettings).limit(1);
-        const minStd = Number(settingsRows[0]?.selfDeliveryMinHours ?? 3);
+        const minStd = Math.max(3, Number(settingsRows[0]?.selfDeliveryMinHours ?? 3));
         const maxDays = Number(settingsRows[0]?.selfDeliveryMaxDays ?? 10);
         const maxAllowedHours = Math.max(24, maxDays * 24);
         const parsedHours = parseStrictInt(req.body.customDeliveryHoursMin, {
           min: minStd,
           max: maxAllowedHours,
-          fieldLabel: "Minimal yetkazib berish soati",
+          fieldLabel: "Minimal tayyorlash soati",
         });
         if (!parsedHours.ok) return res.status(400).json({ error: parsedHours.error });
         patch.customDeliveryHoursMin = parsedHours.value;
