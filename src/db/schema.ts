@@ -467,4 +467,67 @@ export const birthdayReminders = pgTable("birthday_reminders", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+export const reviews = pgTable("reviews", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id")
+    .references(() => users.id, { onDelete: "cascade" })
+    .notNull(),
+  orderId: integer("order_id")
+    .references(() => orders.id, { onDelete: "cascade" })
+    .notNull(),
+  productId: integer("product_id").references(() => products.id, {
+    onDelete: "set null",
+  }),
+  restaurantId: integer("restaurant_id").references(() => restaurants.id, {
+    onDelete: "set null",
+  }),
+  reviewerName: text("reviewer_name").notNull().default("Mijoz"),
+  rating: integer("rating").notNull().default(5),
+  comment: text("comment"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
 
+export const partnerPayouts = pgTable("partner_payouts", {
+  id: serial("id").primaryKey(),
+  restaurantId: integer("restaurant_id")
+    .references(() => restaurants.id, { onDelete: "cascade" })
+    .notNull(),
+  amount: integer("amount").notNull(),
+  periodLabel: text("period_label").notNull(),
+  paymentMethod: text("payment_method").notNull().default("Bank o'tkazmasi"),
+  referenceNumber: text("reference_number"),
+  note: text("note"),
+  paidBy: text("paid_by").notNull().default("Admin"),
+  paidAt: timestamp("paid_at").defaultNow().notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const partnerApplications = pgTable("partner_applications", {
+  id: serial("id").primaryKey(),
+  applicationCode: text("application_code").notNull().unique(),
+  businessName: text("business_name").notNull(),
+  businessType: text("business_type").notNull().default("YaTT"), // YaTT | MChJ | Oilaviy
+  legalName: text("legal_name").notNull(), // AES-256-GCM encrypted
+  stirInn: text("stir_inn").notNull(), // AES-256-GCM encrypted
+  mfo: text("mfo"), // AES-256-GCM encrypted
+  bankAccount: text("bank_account"), // AES-256-GCM encrypted
+  vatRate: integer("vat_rate").notNull().default(0),
+  ownerName: text("owner_name").notNull(),
+  phone: text("phone").notNull(), // AES-256-GCM encrypted
+  telegramUsername: text("telegram_username"),
+  telegramId: text("telegram_id"),
+  cityAddress: text("city_address").notNull(),
+  specialties: jsonb("specialties").$type<string[]>().notNull().default([]),
+  description: text("description"),
+  status: text("status").notNull().default("pending"), // pending | contacted | approved | rejected
+  adminNote: text("admin_note"),
+  createdRestaurantId: integer("created_restaurant_id").references(() => restaurants.id, {
+    onDelete: "set null",
+  }),
+  generatedSlug: text("generated_slug"),
+  generatedPortalUrl: text("generated_portal_url"),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});

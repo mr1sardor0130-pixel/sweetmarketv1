@@ -146,6 +146,7 @@ export interface CartEntry {
 export interface OrderEntry {
   id: string;
   orderNumber: string;
+  restaurantId?: number | null;
   summary: string;
   totalAmount: number;
   status: string;
@@ -165,6 +166,18 @@ export interface OrderEntry {
   birthdayExtrasTotal?: number;
   phone?: string | null;
   items: { name: string; quantity: number; unitPrice: number; image?: string }[];
+}
+
+export interface ReviewRecord {
+  id: number;
+  orderId?: number | null;
+  productId?: number | null;
+  restaurantId?: number | null;
+  userId: number;
+  rating: number;
+  comment?: string | null;
+  authorName?: string;
+  createdAt?: string;
 }
 
 export interface AiCakeDraftPayload {

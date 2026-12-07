@@ -47,6 +47,8 @@ import {
   sendTelegramMessage,
 } from "../lib/telegram.ts";
 import { escapeTelegramHtml } from "../lib/telegramHelpers.ts";
+import { decryptField, encryptField, isEncryptedField } from "../lib/cryptoField.ts";
+import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
 
 function slugifyText(input: string): string {
   return input
@@ -72,6 +74,17 @@ export function sanitizeRestaurant(rest: any) {
   } = rest;
   return {
     ...safe,
+    legalName: decryptField(rest.legalName) || null,
+    stirInn: decryptField(rest.stirInn) || null,
+    mfo: decryptField(rest.mfo) || null,
+    bankAccount: decryptField(rest.bankAccount) || null,
+    ownerPhone: decryptField(rest.ownerPhone) || null,
+    fiscalTerminalId: decryptField(rest.fiscalTerminalId) || null,
+    legalDataEncrypted: Boolean(
+      isEncryptedField(rest.stirInn) ||
+        isEncryptedField(rest.legalName) ||
+        isEncryptedField(rest.bankAccount)
+    ),
     vatRate: Number(rest.vatRate || 0),
     partnerOtpEnabled: Boolean(rest.partnerOtpEnabled),
     partnerOtpMethod: rest.partnerOtpMethod || "telegram",
@@ -97,15 +110,6 @@ function hashOtpCode(code: string): string {
 function verifyOtpCodeHash(code: string, storedHash?: string | null): boolean {
   if (!storedHash) return false;
   return timingSafeStringMatch(hashOtpCode(code), storedHash);
-}
-
-function getFiscalSignSecret(): string {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.DATABASE_URL ||
-    process.env.TELEGRAM_BOT_TOKEN ||
-    "sweetmarket-fiscal-receipt-seal-v1"
-  );
 }
 
 async function generateUniqueSixDigitCode(db: ReturnType<typeof getDb>): Promise<string> {
@@ -1206,10 +1210,12 @@ export function createPartnerRouter(): Router {
         patch.ownerName = req.body.ownerName.trim().slice(0, 120) || null;
       }
       if (typeof req.body?.ownerPhone === "string") {
-        patch.ownerPhone = req.body.ownerPhone.trim().slice(0, 40) || null;
+        const cleanPhone = req.body.ownerPhone.trim().slice(0, 40);
+        patch.ownerPhone = cleanPhone ? encryptField(cleanPhone) : null;
       }
       if (typeof req.body?.legalName === "string") {
-        patch.legalName = req.body.legalName.trim().slice(0, 180) || null;
+        const cleanLegal = req.body.legalName.trim().slice(0, 180);
+        patch.legalName = cleanLegal ? encryptField(cleanLegal) : null;
       }
       if (typeof req.body?.stirInn === "string") {
         const cleanedStir = req.body.stirInn.replace(/\D/g, "").slice(0, 14);
@@ -1218,18 +1224,18 @@ export function createPartnerRouter(): Router {
             error: "STIR (INN) 9 ta raqamdan (yoki JSHSHIR 14 ta raqamdan) iborat bo'lishi kerak.",
           });
         }
-        patch.stirInn = cleanedStir || null;
+        patch.stirInn = cleanedStir ? encryptField(cleanedStir) : null;
       }
       if (typeof req.body?.mfo === "string") {
         const cleanedMfo = req.body.mfo.replace(/\D/g, "").slice(0, 5);
         if (cleanedMfo && cleanedMfo.length !== 5) {
           return res.status(400).json({ error: "Bank MFO kodi 5 ta raqamdan iborat bo'lishi kerak." });
         }
-        patch.mfo = cleanedMfo || null;
+        patch.mfo = cleanedMfo ? encryptField(cleanedMfo) : null;
       }
       if (typeof req.body?.bankAccount === "string") {
         const cleanedAcc = req.body.bankAccount.replace(/\s+/g, "").slice(0, 34);
-        patch.bankAccount = cleanedAcc || null;
+        patch.bankAccount = cleanedAcc ? encryptField(cleanedAcc) : null;
       }
       if (req.body?.vatRate != null) {
         const vat = Number(req.body.vatRate);
@@ -1239,7 +1245,8 @@ export function createPartnerRouter(): Router {
         patch.vatRate = vat;
       }
       if (typeof req.body?.fiscalTerminalId === "string") {
-        patch.fiscalTerminalId = req.body.fiscalTerminalId.trim().slice(0, 60) || null;
+        const cleanTerm = req.body.fiscalTerminalId.trim().slice(0, 60);
+        patch.fiscalTerminalId = cleanTerm ? encryptField(cleanTerm) : null;
       }
       if (typeof req.body?.phone === "string") {
         patch.phone = req.body.phone.trim().slice(0, 40) || null;
@@ -1701,127 +1708,9 @@ export function createPartnerRouter(): Router {
       }
 
       const custRows = await db.select().from(users).where(eq(users.id, ord.userId)).limit(1);
-      const cust = custRows[0];
-
-      const items = (Array.isArray(ord.itemsJson) ? ord.itemsJson : []).map((it, idx) => {
-        const qty = Math.max(1, Number(it.quantity || 1));
-        const unitPrice = Number(it.unitPrice || 0);
-        return {
-          index: idx + 1,
-          name: String(it.name || "Mahsulot"),
-          quantity: qty,
-          unitPrice,
-          lineTotal: qty * unitPrice,
-        };
-      });
-
-      const computedItemsSum = items.reduce((s, it) => s + it.lineTotal, 0);
-      const subtotalAmount = Number(ord.subtotalAmount || computedItemsSum);
-      const birthdayExtrasTotal = Number(ord.birthdayExtrasTotal || 0);
-      const deliveryFee = Number(ord.deliveryFee || 0);
-      const serviceFee = Number(ord.serviceFee || 0);
-      const promoDiscount = Number(ord.promoDiscount || 0);
-      const bonusUsed = Number(ord.bonusUsed || 0);
-      const totalAmount = Number(ord.totalAmount || 0);
-      const pickupBonusAwarded = Number(ord.pickupBonusAwarded || 0);
-      const vatRate = Number(rest.vatRate || 0);
-      const vatAmount =
-        vatRate > 0 ? Math.round((totalAmount * vatRate) / (100 + vatRate)) : 0;
-
-      // Transparent Partner Settlement Breakdown
-      const partnerSelfDelivery = ord.deliverySpeed === "scheduled" ? deliveryFee : 0;
-      const partnerGrossShare = subtotalAmount + birthdayExtrasTotal + partnerSelfDelivery;
-      const netPartnerPayout = Math.max(
-        0,
-        Math.min(totalAmount, partnerGrossShare) - (ord.status === "cancelled" ? totalAmount : 0)
-      );
-
-      const issuedDate = new Date(ord.createdAt || Date.now());
-      const issuedAt = issuedDate.toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" });
-      const fiscalSign = crypto
-        .createHmac("sha256", getFiscalSignSecret())
-        .update(`${ord.orderNumber}|${rest.id}|${totalAmount}|${issuedDate.toISOString()}`)
-        .digest("hex")
-        .slice(0, 14)
-        .toUpperCase();
-
-      const deliveryMethodLabels: Record<string, string> = {
-        fast: "Tez yetkazish (Ekspress)",
-        medium: "Standart yetkazish",
-        slow: "Rejali yetkazish",
-        scheduled: "Hamkor tomonidan vaqtli yetkazish",
-        pickup: "O'zim olib ketaman (Sovg'a bonusi bilan)",
-      };
-
-      const qrPayload = [
-        `SWEETMARKET-OFD`,
-        `CHEK:${ord.orderNumber}`,
-        `STIR:${rest.stirInn || "KIRITILMAGAN"}`,
-        `SUMMA:${totalAmount} UZS`,
-        `QQS:${vatAmount}`,
-        `VAQT:${issuedDate.toISOString()}`,
-        `IMZO:SW-${fiscalSign}`,
-      ].join("|");
-
-      res.json({
-        receipt: {
-          orderId: ord.id,
-          receiptNumber: ord.orderNumber,
-          fiscalSign: `SW-${fiscalSign}`,
-          issuedAt,
-          issuedIso: issuedDate.toISOString(),
-          seller: {
-            brandName: rest.name,
-            legalName: rest.legalName || rest.name,
-            stirInn: rest.stirInn || null,
-            mfo: rest.mfo || null,
-            bankAccount: rest.bankAccount || null,
-            fiscalTerminalId: rest.fiscalTerminalId || `UZ-SW-${String(rest.id).padStart(5, "0")}`,
-            address: rest.address || "Toshkent sh.",
-            phone: rest.phone || rest.ownerPhone || "-",
-            cashierName: rest.ownerName || rest.name,
-            isVerified: Boolean(rest.isVerified),
-          },
-          customer: {
-            name: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
-            phone: ord.phone || cust?.phone || "-",
-            address:
-              ord.deliverySpeed === "pickup"
-                ? rest.pickupAddressNote || rest.address || "Do'kondan olib ketish"
-                : ord.deliveryAddress,
-            deliveryMethod: ord.deliverySpeed,
-            deliveryMethodLabel: deliveryMethodLabels[ord.deliverySpeed] || "Standart yetkazish",
-            scheduledDeliveryAt: ord.scheduledDeliveryAt || null,
-            courierName: ord.courierName || null,
-          },
-          items,
-          totals: {
-            subtotalAmount,
-            birthdayExtrasTotal,
-            birthdayExtras: Array.isArray(ord.birthdayExtrasJson) ? ord.birthdayExtrasJson : [],
-            cakeInscription: ord.cakeInscription || null,
-            deliveryFee,
-            serviceFee,
-            promoCode: ord.promoCode || null,
-            promoDiscount,
-            bonusUsed,
-            totalAmount,
-            vatRate,
-            vatAmount,
-            pickupBonusAwarded,
-            paymentMethod: ord.paymentMethod || "TolovGo",
-            paymentStatus: ord.paymentStatus || "pending",
-            status: ord.status,
-          },
-          settlement: {
-            partnerGrossShare,
-            platformServiceFee: serviceFee,
-            courierDeliveryFee: ord.deliverySpeed === "scheduled" ? 0 : deliveryFee,
-            netPartnerPayout,
-          },
-          qrPayload,
-        },
-      });
+      const cust = custRows[0] || null;
+      const receipt = buildOfficialReceiptData({ order: ord, restaurant: rest, customer: cust });
+      res.json({ receipt });
     } catch (error) {
       console.error("Partner order receipt error:", error);
       res.status(500).json({ error: "Chek ma'lumotlarini tayyorlab bo'lmadi." });

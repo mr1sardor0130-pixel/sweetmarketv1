@@ -600,6 +600,66 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       )
     `;
 
+    await sql`
+      CREATE TABLE IF NOT EXISTS reviews (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+        restaurant_id INTEGER REFERENCES restaurants(id) ON DELETE SET NULL,
+        reviewer_name TEXT NOT NULL DEFAULT 'Mijoz',
+        rating INTEGER NOT NULL DEFAULT 5,
+        comment TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        UNIQUE(order_id, product_id)
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS partner_payouts (
+        id SERIAL PRIMARY KEY,
+        restaurant_id INTEGER NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE,
+        amount INTEGER NOT NULL,
+        period_label TEXT NOT NULL,
+        payment_method TEXT NOT NULL DEFAULT 'Bank o''tkazmasi',
+        reference_number TEXT,
+        note TEXT,
+        paid_by TEXT NOT NULL DEFAULT 'Admin',
+        paid_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS partner_applications (
+        id SERIAL PRIMARY KEY,
+        application_code TEXT NOT NULL UNIQUE,
+        business_name TEXT NOT NULL,
+        business_type TEXT NOT NULL DEFAULT 'YaTT',
+        legal_name TEXT NOT NULL,
+        stir_inn TEXT NOT NULL,
+        mfo TEXT,
+        bank_account TEXT,
+        vat_rate INTEGER NOT NULL DEFAULT 0,
+        owner_name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        telegram_username TEXT,
+        telegram_id TEXT,
+        city_address TEXT NOT NULL,
+        specialties JSONB NOT NULL DEFAULT '[]'::jsonb,
+        description TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        admin_note TEXT,
+        created_restaurant_id INTEGER REFERENCES restaurants(id) ON DELETE SET NULL,
+        generated_slug TEXT,
+        generated_portal_url TEXT,
+        reviewed_by TEXT,
+        reviewed_at TIMESTAMP,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
     // Seed categories if empty
     const catCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM categories`;
     if (Number((catCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {

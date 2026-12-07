@@ -533,3 +533,78 @@ export async function requirePartnerAuth(req: AuthenticatedRequest, res: Respons
   next();
 }
 
+export async function requireCourierOrAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  let payload: SessionPayload | null = null;
+  let source: "bearer" | "cookie" | null = null;
+
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const verified = verifySessionToken(bearer);
+    if (verified) {
+      payload = verified;
+      source = "bearer";
+    }
+  }
+
+  if (!payload) {
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[ADMIN_COOKIE_NAME] || cookies[USER_COOKIE_NAME];
+    if (!cookieToken) {
+      return res.status(401).json({ error: "Kuryer yoki admin avtorizatsiyasi talab qilinadi." });
+    }
+    if (!verifyCookieOrigin(req)) {
+      return res.status(403).json({ error: "So'rov manbasi (Origin) tasdiqlanmadi." });
+    }
+    const verified = verifySessionToken(cookieToken);
+    if (!verified) {
+      return res.status(401).json({ error: "Sessiya muddati tugagan yoki yaroqsiz." });
+    }
+    payload = verified;
+    source = "cookie";
+  }
+
+  if (payload.userId > 0 && isDatabaseConfigured()) {
+    try {
+      const dbReady = await ensureDatabaseReady();
+      if (dbReady) {
+        const db = getDb();
+        const rows = await db
+          .select({
+            id: users.id,
+            role: users.role,
+            isBlocked: users.isBlocked,
+            isMasterAdmin: users.isMasterAdmin,
+            telegramId: users.telegramId,
+          })
+          .from(users)
+          .where(eq(users.id, payload.userId))
+          .limit(1);
+        const u = rows[0];
+        const envAdmin = isEnvAdminTelegramId(u?.telegramId);
+        const effectiveRole = envAdmin ? "admin" : u?.role || "";
+        const allowed = Boolean(
+          u && !u.isBlocked && (effectiveRole === "courier" || effectiveRole === "admin" || effectiveRole === "manager")
+        );
+        if (!allowed) {
+          return res.status(403).json({ error: "Bu bo'lim faqat kuryer va administratorlar uchun." });
+        }
+        payload = {
+          ...payload,
+          role: effectiveRole,
+          isMasterAdmin: Boolean(u.isMasterAdmin || envAdmin),
+        };
+      }
+    } catch (err) {
+      console.error("requireCourierOrAdmin DB check failed:", err);
+      return res.status(503).json({ error: "Sessiyani tekshirib bo'lmadi." });
+    }
+  } else if (!["courier", "admin", "manager"].includes(payload.role)) {
+    return res.status(403).json({ error: "Bu bo'lim faqat kuryer va administratorlar uchun." });
+  }
+
+  req.auth = payload;
+  req.authSource = source!;
+  next();
+}
+
+

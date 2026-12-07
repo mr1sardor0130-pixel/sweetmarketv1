@@ -15,10 +15,12 @@ import {
   favorites,
   mediaFiles,
   orders,
+  partnerApplications,
   products,
   promoCodes,
   promoRedemptions,
   restaurants,
+  reviews,
   storeSettings,
   telegramAuthSessions,
   users,
@@ -34,10 +36,14 @@ import {
   optionalAuth,
   requireAdmin,
   requireAuth,
+  requireCourierOrAdmin,
   setSessionCookie,
   timingSafeStringMatch,
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
+import { encryptField } from "../lib/cryptoField.ts";
+import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
+import { startBirthdayReminderScheduler } from "../lib/reminderScheduler.ts";
 import {
   computeAuthoritativeOrderCharges,
   estimateAdvisoryCakePriceAndMatchRestaurant,
@@ -108,6 +114,20 @@ export function createApiApp() {
   app.set("trust proxy", true);
   app.use(applySecurityHeaders);
   app.use(express.json({ limit: "10mb" }));
+  startBirthdayReminderScheduler();
+
+  const partnerApplyLimiter = createRateLimiter({
+    name: "partner_apply",
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 8,
+    message: "Juda ko'p hamkorlik arizasi yuborildi. 15 daqiqadan so'ng urinib ko'ring.",
+  });
+  const reviewLimiter = createRateLimiter({
+    name: "review_create",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 15,
+    message: "Juda ko'p sharh yuborildi. Biroz kuting.",
+  });
 
   const promoLimiter = createRateLimiter({
     name: "promo_redeem",
@@ -220,6 +240,45 @@ export function createApiApp() {
 
   // Mount Dedicated Partner Restaurant Portal API router (cookie-authenticated)
   app.use("/api/partner/portal", createPartnerRouter());
+
+  // SEO Robots & Dynamic Sitemap
+  app.get("/robots.txt", (req, res) => {
+    const origin = getOriginFromReq(req) || "https://sweetmarket.uz";
+    res.type("text/plain").send(
+      [
+        "User-agent: *",
+        "Allow: /",
+        "Allow: /hamkor-bolish",
+        "Allow: /become-partner",
+        "Disallow: /admin",
+        "Disallow: /partner",
+        "Disallow: /courier",
+        "Disallow: /api/",
+        `Sitemap: ${origin}/sitemap.xml`,
+      ].join("\n")
+    );
+  });
+
+  app.get("/sitemap.xml", async (req, res) => {
+    const origin = getOriginFromReq(req) || "https://sweetmarket.uz";
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const urls: Array<{ loc: string; changefreq: string; priority: string }> = [
+      { loc: `${origin}/`, changefreq: "daily", priority: "1.0" },
+      { loc: `${origin}/hamkor-bolish`, changefreq: "weekly", priority: "0.9" },
+      { loc: `${origin}/become-partner`, changefreq: "weekly", priority: "0.7" },
+    ];
+    const xml =
+      `<?xml version="1.0" encoding="UTF-8"?>\n` +
+      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+      urls
+        .map(
+          (u) =>
+            `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${todayIso}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+        )
+        .join("\n") +
+      `\n</urlset>`;
+    res.type("application/xml").send(xml);
+  });
 
   // Health & Readiness endpoint
   app.get("/api/health", async (req, res) => {
@@ -436,6 +495,21 @@ export function createApiApp() {
         };
       });
 
+      const recentReviews = await db
+        .select({
+          id: reviews.id,
+          orderId: reviews.orderId,
+          productId: reviews.productId,
+          restaurantId: reviews.restaurantId,
+          userId: reviews.userId,
+          rating: reviews.rating,
+          comment: reviews.comment,
+          createdAt: reviews.createdAt,
+        })
+        .from(reviews)
+        .orderBy(desc(reviews.createdAt))
+        .limit(80);
+
       res.json({
         dbConnected: true,
         blobConfigured: isBlobConfigured(),
@@ -461,6 +535,7 @@ export function createApiApp() {
         aiCakeDrafts: userDrafts,
         birthdayReminders: userBirthdayReminders,
         mediaFiles: recentMedia,
+        reviews: recentReviews,
       });
     } catch (error: any) {
       console.error("Bootstrap failed:", error);
@@ -2397,6 +2472,559 @@ MUHIM QOIDALAR:
       res.status(500).json({
         error: "Sun'iy intellekt bilan bog'lanishda xatolik yuz berdi.",
       });
+    }
+  });
+
+  // Customer Official Fiscal PDF Receipt Data
+  app.get("/api/orders/:id/receipt", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const orderId = Number(req.params.id);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const oRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!oRows.length) {
+        return res.status(404).json({ error: "Buyurtma topilmadi." });
+      }
+      const ord = oRows[0];
+      const isAdmin = req.auth!.role === "admin" || req.auth!.role === "manager";
+      if (ord.userId !== req.auth!.userId && !isAdmin) {
+        return res.status(403).json({ error: "Bu buyurtma chekini ko'rishga ruxsat yo'q." });
+      }
+      const [restRows, custRows] = await Promise.all([
+        ord.restaurantId
+          ? db.select().from(restaurants).where(eq(restaurants.id, ord.restaurantId)).limit(1)
+          : Promise.resolve([]),
+        db.select().from(users).where(eq(users.id, ord.userId)).limit(1),
+      ]);
+      const receipt = buildOfficialReceiptData({
+        order: ord,
+        restaurant: restRows[0] || null,
+        customer: custRows[0] || null,
+      });
+      res.json({ receipt });
+    } catch (error) {
+      console.error("Customer receipt error:", error);
+      res.status(500).json({ error: "Chek ma'lumotlarini olib bo'lmadi." });
+    }
+  });
+
+  // Customer Self-Service Order Cancellation (only unpaid pending orders)
+  app.post("/api/orders/:id/cancel", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const orderId = Number(req.params.id);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userId = req.auth!.userId;
+
+      const oRows = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
+        .limit(1);
+      if (!oRows.length) {
+        return res.status(404).json({ error: "Buyurtma topilmadi." });
+      }
+      const ord = oRows[0];
+      if (ord.status !== "pending") {
+        return res.status(409).json({
+          error: "Buyurtma allaqachon tayyorlanishga o'tgan yoki yakunlangan. Bekor qilish uchun admin bilan bog'laning.",
+        });
+      }
+      if (ord.paymentStatus === "paid") {
+        return res.status(409).json({
+          error: "Onlayn to'langan buyurtmani bekor qilish va qaytarish uchun operatorga murojaat qiling.",
+        });
+      }
+
+      const updatedRows = await db
+        .update(orders)
+        .set({ status: "cancelled", updatedAt: new Date() })
+        .where(and(eq(orders.id, orderId), eq(orders.status, "pending")))
+        .returning();
+
+      if (!updatedRows.length) {
+        return res.status(409).json({ error: "Buyurtma holati o'zgarib ulgurgan." });
+      }
+      const updated = updatedRows[0];
+
+      // Refund bonus coins if bonus was applied
+      let newBonusCoins: number | null = null;
+      const refundBonus = Math.max(0, Number(ord.bonusUsed || 0));
+      if (refundBonus > 0) {
+        const uUpdated = await db
+          .update(users)
+          .set({
+            bonusCoins: sql`${users.bonusCoins} + ${refundBonus}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, userId))
+          .returning({ bonusCoins: users.bonusCoins });
+        newBonusCoins = uUpdated[0]?.bonusCoins ?? null;
+      } else {
+        const uRows = await db
+          .select({ bonusCoins: users.bonusCoins })
+          .from(users)
+          .where(eq(users.id, userId))
+          .limit(1);
+        newBonusCoins = uRows[0]?.bonusCoins ?? null;
+      }
+
+      // Restore stock for catalog items
+      const items = Array.isArray(ord.itemsJson) ? ord.itemsJson : [];
+      for (const it of items) {
+        if (it.productId && Number(it.quantity || 0) > 0) {
+          const qty = Math.max(1, Math.round(Number(it.quantity || 1)));
+          await db
+            .update(products)
+            .set({ stock: sql`${products.stock} + ${qty}` })
+            .where(eq(products.id, it.productId))
+            .catch(() => {});
+        }
+      }
+
+      await db.insert(auditLogs).values({
+        actor: `Mijoz #${userId}`,
+        action: "customer_order_cancelled",
+        entityType: "orders",
+        entityId: String(orderId),
+        details: `${ord.orderNumber} bekor qilindi${refundBonus > 0 ? ` (+${refundBonus} so'm bonus qaytarildi)` : ""}`,
+      });
+
+      if (isTelegramConfigured()) {
+        const adminIds = getEnvAdminTelegramIds();
+        const msg = `❌ <b>Mijoz buyurtmani bekor qildi</b>\n\n🧾 Buyurtma: <b>${escapeTelegramHtml(ord.orderNumber)}</b>\n💰 Summa: <b>${Number(ord.totalAmount || 0).toLocaleString()} so'm</b>`;
+        for (const aid of adminIds) {
+          await sendTelegramMessage(aid, msg).catch(() => {});
+        }
+        if (ord.restaurantId) {
+          const rRows = await db
+            .select({ ownerTelegramId: restaurants.ownerTelegramId })
+            .from(restaurants)
+            .where(eq(restaurants.id, ord.restaurantId))
+            .limit(1);
+          if (rRows[0]?.ownerTelegramId) {
+            await sendTelegramMessage(rRows[0].ownerTelegramId, msg).catch(() => {});
+          }
+        }
+      }
+
+      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = updated;
+      res.json({ order: safeOrder, bonusCoins: newBonusCoins });
+    } catch (error) {
+      console.error("Customer cancel order error:", error);
+      res.status(500).json({ error: "Buyurtmani bekor qilib bo'lmadi." });
+    }
+  });
+
+  // Verified Customer Reviews & Ratings
+  app.get("/api/reviews", async (req, res) => {
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.json({ reviews: [] });
+      }
+      const db = getDb();
+      const productId = req.query.productId ? Number(req.query.productId) : null;
+      const restaurantId = req.query.restaurantId ? Number(req.query.restaurantId) : null;
+
+      const [allReviews, allUsers] = await Promise.all([
+        db.select().from(reviews).orderBy(desc(reviews.createdAt)).limit(100),
+        db.select({ id: users.id, firstName: users.firstName }).from(users),
+      ]);
+      const userMap = new Map(allUsers.map((u) => [u.id, u.firstName]));
+      const filtered = allReviews
+        .filter((r) => {
+          if (productId && r.productId !== productId) return false;
+          if (restaurantId && r.restaurantId !== restaurantId) return false;
+          return true;
+        })
+        .map((r) => ({
+          ...r,
+          authorName: userMap.get(r.userId) || "Xaridor",
+        }));
+
+      res.json({ reviews: filtered });
+    } catch (error) {
+      console.error("Load reviews error:", error);
+      res.status(500).json({ error: "Sharhlarni yuklab bo'lmadi." });
+    }
+  });
+
+  app.post("/api/reviews", requireAuth, reviewLimiter, async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.auth!.userId;
+      const orderId = req.body?.orderId ? Number(req.body.orderId) : null;
+      const productId = req.body?.productId ? Number(req.body.productId) : null;
+      const restaurantId = req.body?.restaurantId ? Number(req.body.restaurantId) : null;
+      const rating = Math.round(Number(req.body?.rating || 0));
+      const comment =
+        typeof req.body?.comment === "string" ? req.body.comment.trim().slice(0, 500) : "";
+
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return res.status(400).json({ error: "Baho 1 dan 5 gacha bo'lishi kerak." });
+      }
+      if (!orderId && !productId) {
+        return res.status(400).json({ error: "Buyurtma yoki mahsulot tanlanishi kerak." });
+      }
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userOrders = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.userId, userId));
+
+      const completedOrPaidOrders = userOrders.filter(
+        (o) => o.status !== "cancelled" && (o.status === "completed" || o.paymentStatus === "paid")
+      );
+
+      let matchedOrder = orderId
+        ? completedOrPaidOrders.find((o) => o.id === orderId)
+        : completedOrPaidOrders.find((o) =>
+            (Array.isArray(o.itemsJson) ? o.itemsJson : []).some((it) => it.productId === productId)
+          );
+
+      if (!matchedOrder) {
+        return res.status(403).json({
+          error: "Faqat yetkazib berilgan yoki to'langan buyurtmalar uchun baho qoldirish mumkin.",
+        });
+      }
+
+      const resolvedRestId = restaurantId || matchedOrder.restaurantId || null;
+      const existingReviews = await db
+        .select()
+        .from(reviews)
+        .where(eq(reviews.userId, userId));
+
+      const duplicate = existingReviews.find(
+        (r) =>
+          (orderId && r.orderId === orderId && (!productId || r.productId === productId)) ||
+          (!orderId && productId && r.productId === productId && r.orderId === matchedOrder!.id)
+      );
+      if (duplicate) {
+        return res.status(409).json({ error: "Siz ushbu buyurtma uchun allaqachon baho bergansiz." });
+      }
+
+      const inserted = await db
+        .insert(reviews)
+        .values({
+          orderId: matchedOrder.id,
+          productId: productId || null,
+          restaurantId: resolvedRestId,
+          userId,
+          rating,
+          comment: comment || null,
+        })
+        .returning();
+
+      // Recalculate Product Rating
+      if (productId) {
+        const pRevs = await db.select().from(reviews).where(eq(reviews.productId, productId));
+        if (pRevs.length > 0) {
+          const avg = (pRevs.reduce((s, r) => s + Number(r.rating), 0) / pRevs.length).toFixed(1);
+          await db.update(products).set({ rating: avg }).where(eq(products.id, productId));
+        }
+      }
+      // Recalculate Restaurant Rating
+      if (resolvedRestId) {
+        const rRevs = await db.select().from(reviews).where(eq(reviews.restaurantId, resolvedRestId));
+        if (rRevs.length > 0) {
+          const avg = (rRevs.reduce((s, r) => s + Number(r.rating), 0) / rRevs.length).toFixed(1);
+          await db.update(restaurants).set({ rating: avg }).where(eq(restaurants.id, resolvedRestId));
+        }
+      }
+
+      res.json({ review: inserted[0] });
+    } catch (error) {
+      console.error("Create review error:", error);
+      res.status(500).json({ error: "Bahoni saqlab bo'lmadi." });
+    }
+  });
+
+  // Courier Workspace Endpoints (Role-gated: courier | admin | manager)
+  app.get("/api/courier/orders", requireCourierOrAdmin, async (_req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const [allOrders, allUsers, allRestaurants] = await Promise.all([
+        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(150),
+        db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, phone: users.phone }).from(users),
+        db.select({ id: restaurants.id, name: restaurants.name, address: restaurants.address, phone: restaurants.phone }).from(restaurants),
+      ]);
+      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const restMap = new Map(allRestaurants.map((r) => [r.id, r]));
+
+      const activeList = allOrders
+        .filter((o) => o.status !== "cancelled")
+        .map((o) => {
+          const cust = userMap.get(o.userId);
+          const rest = o.restaurantId ? restMap.get(o.restaurantId) : null;
+          const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = o;
+          return {
+            ...safeOrder,
+            customerName: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
+            customerPhone: o.phone || cust?.phone || null,
+            restaurantName: rest?.name || "SweetMarket",
+            restaurantAddress: rest?.address || "Toshkent sh.",
+            restaurantPhone: rest?.phone || null,
+          };
+        });
+
+      res.json({ orders: activeList });
+    } catch (error) {
+      console.error("Courier orders list error:", error);
+      res.status(500).json({ error: "Kuryer buyurtmalarini yuklab bo'lmadi." });
+    }
+  });
+
+  app.patch("/api/courier/orders/:id/status", requireCourierOrAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const orderId = Number(req.params.id);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
+      }
+      const nextStatus = String(req.body?.status || "").trim();
+      if (!["delivering", "completed"].includes(nextStatus)) {
+        return res.status(400).json({ error: "Kuryer faqat Yo'lda yoki Yetkazildi holatini o'rnata oladi." });
+      }
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const oRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!oRows.length) {
+        return res.status(404).json({ error: "Buyurtma topilmadi." });
+      }
+      const ord = oRows[0];
+      if (ord.status === "cancelled") {
+        return res.status(409).json({ error: "Bekor qilingan buyurtmani yetkazib bo'lmaydi." });
+      }
+
+      let actorCourierName = ord.courierName;
+      if (!actorCourierName && req.auth?.userId) {
+        const cRows = await db
+          .select({ firstName: users.firstName, lastName: users.lastName })
+          .from(users)
+          .where(eq(users.id, req.auth.userId))
+          .limit(1);
+        if (cRows[0]) {
+          actorCourierName = `${cRows[0].firstName}${cRows[0].lastName ? " " + cRows[0].lastName : ""}`;
+        }
+      }
+
+      const markPaidCod =
+        nextStatus === "completed" &&
+        (req.body?.markCashPaid === true || ord.paymentMethod?.toLowerCase().includes("naqd"));
+
+      const updatedRows = await db
+        .update(orders)
+        .set({
+          status: nextStatus,
+          courierName: actorCourierName || "SweetMarket Kuryer",
+          ...(markPaidCod ? { paymentStatus: "paid" } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, orderId))
+        .returning();
+      let updated = updatedRows[0];
+
+      if (updated.paymentStatus === "paid") {
+        const rewardRes = await awardOrderCompletionRewards(orderId);
+        if (rewardRes.credited) {
+          updated = { ...updated, rewardsCredited: true };
+        }
+      }
+
+      if (nextStatus !== ord.status && isTelegramConfigured()) {
+        const custRows = await db.select().from(users).where(eq(users.id, ord.userId)).limit(1);
+        if (custRows[0]?.telegramId && custRows[0].notifyOrders) {
+          const msg =
+            nextStatus === "delivering"
+              ? `🚚 <b>Kuryer yo'lga chiqdi!</b>\n\n🧾 Buyurtma: <b>${escapeTelegramHtml(ord.orderNumber)}</b>\n🛵 Kuryer: ${escapeTelegramHtml(actorCourierName || "Kuryer")}\n📍 Manzil: ${escapeTelegramHtml(ord.deliveryAddress)}`
+              : `✅ <b>Buyurtmangiz yetkazildi!</b>\n\n🧾 Buyurtma: <b>${escapeTelegramHtml(ord.orderNumber)}</b>\nYoqimli ishtaha tilaymiz! Ilovada baho qoldirishingiz mumkin.`;
+          await sendTelegramMessage(custRows[0].telegramId, msg).catch(() => {});
+        }
+      }
+
+      await db.insert(auditLogs).values({
+        actor: `Kuryer: ${actorCourierName || `#${req.auth?.userId}`}`,
+        action: "courier_order_status",
+        entityType: "orders",
+        entityId: String(orderId),
+        details: `${ord.orderNumber}: ${ord.status} -> ${nextStatus}`,
+      });
+
+      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = updated;
+      res.json({ order: safeOrder });
+    } catch (error) {
+      console.error("Courier status update error:", error);
+      res.status(500).json({ error: "Buyurtma holatini yangilab bo'lmadi." });
+    }
+  });
+
+  // Public Partner Onboarding Application ("Hamkor bo'ling") with AES-256 Encryption + Telegram Admin Alert
+  app.post("/api/partner-applications", partnerApplyLimiter, async (req, res) => {
+    try {
+      const entityType = ["YaTT", "MChJ", "Oilaviy"].includes(req.body?.entityType)
+        ? String(req.body.entityType)
+        : "YaTT";
+      const businessName = String(req.body?.businessName || "").trim().slice(0, 120);
+      const legalName = String(req.body?.legalName || "").trim().slice(0, 180);
+      const stirInn = String(req.body?.stirInn || "").replace(/\D/g, "").slice(0, 14);
+      const mfo = String(req.body?.mfo || "").replace(/\D/g, "").slice(0, 5);
+      const bankAccount = String(req.body?.bankAccount || "").replace(/\s+/g, "").slice(0, 34);
+      const ownerName = String(req.body?.ownerName || "").trim().slice(0, 120);
+      const phone = String(req.body?.phone || "").trim().slice(0, 40);
+      const telegramUsername =
+        typeof req.body?.telegramUsername === "string"
+          ? req.body.telegramUsername.trim().replace(/^@+/, "").slice(0, 64) || null
+          : null;
+      const telegramId =
+        typeof req.body?.telegramId === "string"
+          ? req.body.telegramId.trim().replace(/[^0-9-]/g, "").slice(0, 32) || null
+          : null;
+      const cityAddress = String(req.body?.cityAddress || "").trim().slice(0, 200);
+      const description =
+        typeof req.body?.description === "string" && req.body.description.trim()
+          ? req.body.description.trim().slice(0, 400)
+          : null;
+      const specialties = Array.isArray(req.body?.specialties)
+        ? req.body.specialties.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 10)
+        : ["Tortlar"];
+
+      if (businessName.length < 2) {
+        return res.status(400).json({ error: "Brend yoki qandolatxona nomini kiriting." });
+      }
+      if (legalName.length < 3) {
+        return res.status(400).json({ error: "Yuridik nomni (YaTT / MChJ) kiriting." });
+      }
+      if (stirInn.length !== 9 && stirInn.length !== 14) {
+        return res.status(400).json({
+          error: "STIR (INN) 9 ta raqamdan yoki JSHSHIR 14 ta raqamdan iborat bo'lishi kerak.",
+        });
+      }
+      if (mfo && mfo.length !== 5) {
+        return res.status(400).json({ error: "Bank MFO kodi 5 ta raqamdan iborat bo'lishi kerak." });
+      }
+      if (ownerName.length < 2) {
+        return res.status(400).json({ error: "Mas'ul shaxs ism-familiyasini kiriting." });
+      }
+      if (phone.replace(/\D/g, "").length < 7) {
+        return res.status(400).json({ error: "Aloqa telefon raqamini to'liq kiriting." });
+      }
+      if (cityAddress.length < 4) {
+        return res.status(400).json({ error: "Shahar va manzilni kiriting." });
+      }
+
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi hali ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const applicationCode = `HMK-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+
+      await db.insert(partnerApplications).values({
+        applicationCode,
+        businessType: entityType,
+        businessName,
+        legalName: encryptField(legalName) ?? legalName,
+        stirInn: encryptField(stirInn) ?? stirInn,
+        mfo: mfo ? encryptField(mfo) : null,
+        bankAccount: bankAccount ? encryptField(bankAccount) : null,
+        ownerName,
+        phone: encryptField(phone) ?? phone,
+        telegramUsername,
+        telegramId,
+        cityAddress,
+        specialties,
+        description,
+        status: "pending",
+      });
+
+      await db.insert(auditLogs).values({
+        actor: `Ariza: ${businessName}`,
+        action: "partner_application_submitted",
+        entityType: "partner_applications",
+        entityId: applicationCode,
+        details: `${entityType} | ${cityAddress} (YaTT/MChJ ma'lumotlari AES-256 shifrlandi)`,
+      });
+
+      if (isTelegramConfigured()) {
+        const adminIds = getEnvAdminTelegramIds();
+        const origin = getOriginFromReq(req);
+        const msg =
+          `🤝 <b>Yangi Hamkorlik Arizasi! (${escapeTelegramHtml(applicationCode)})</b>\n\n` +
+          `🏪 Brend: <b>${escapeTelegramHtml(businessName)}</b> (${escapeTelegramHtml(entityType)})\n` +
+          `👤 Mas'ul: <b>${escapeTelegramHtml(ownerName)}</b>${
+            telegramUsername ? ` (@${escapeTelegramHtml(telegramUsername)})` : ""
+          }\n` +
+          `📍 Manzil: <b>${escapeTelegramHtml(cityAddress)}</b>\n` +
+          `🔐 YaTT/MChJ, STIR va aloqa raqami bazada <b>AES-256</b> shifri bilan himoyalangan.\n\n` +
+          `Admin paneldagi <b>Restoranlar &rarr; Arizalar</b> bo'limidan tasdiqlang.` +
+          (origin ? `\n🔗 ${origin}/admin` : "");
+
+        for (const aid of adminIds) {
+          await sendTelegramMessage(aid, msg, {
+            ...(origin
+              ? {
+                  reply_markup: {
+                    inline_keyboard: [[{ text: "📋 Admin Panelda Ko'rish", web_app: { url: `${origin}/admin` } }]],
+                  },
+                }
+              : {}),
+          }).catch(() => {});
+        }
+      }
+
+      res.json({
+        ok: true,
+        applicationCode,
+        businessName,
+        entityType,
+        status: "pending",
+      });
+    } catch (error) {
+      console.error("Partner application submit error:", error);
+      res.status(500).json({ error: "Hamkorlik arizasini yuborib bo'lmadi." });
+    }
+  });
+
+  app.get("/api/partner-applications/status/:code", partnerApplyLimiter, async (req, res) => {
+    try {
+      const code = String(req.params.code || "").trim().toUpperCase().slice(0, 24);
+      if (!/^HMK-[A-Z0-9]{4,12}$/.test(code)) {
+        return res.status(400).json({ error: "Ariza kodi noto'g'ri formatda (Masalan: HMK-A1B2C3)." });
+      }
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi hali ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select({
+          applicationCode: partnerApplications.applicationCode,
+          businessName: partnerApplications.businessName,
+          entityType: partnerApplications.businessType,
+          status: partnerApplications.status,
+          createdAt: partnerApplications.createdAt,
+          reviewedAt: partnerApplications.reviewedAt,
+        })
+        .from(partnerApplications)
+        .where(eq(partnerApplications.applicationCode, code))
+        .limit(1);
+
+      if (!rows.length) {
+        return res.status(404).json({ error: "Bunday kodli ariza topilmadi." });
+      }
+      res.json({ application: rows[0] });
+    } catch (error) {
+      console.error("Partner application status error:", error);
+      res.status(500).json({ error: "Ariza holatini tekshirib bo'lmadi." });
     }
   });
 

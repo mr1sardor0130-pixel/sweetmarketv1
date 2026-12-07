@@ -67,6 +67,7 @@ import type {
   OrderEntry,
   PartnerRestaurant,
   Product,
+  ReviewRecord,
   StoreSettingsData,
 } from "../types/storefront";
 
@@ -86,6 +87,9 @@ export interface DesktopStorefrontProps {
   setSearchQuery: (q: string) => void;
   selectedCategory: string;
   setSelectedCategory: (cat: string) => void;
+  selectedRestaurantId: number | null;
+  setSelectedRestaurantId: (id: number | null) => void;
+  reviewsList: ReviewRecord[];
   filteredProducts: Product[];
   favorites: Record<string, boolean>;
   toggleFavorite: (id: string) => void;
@@ -145,6 +149,11 @@ export interface DesktopStorefrontProps {
   orderFilter: "all" | "active" | "done";
   setOrderFilter: (f: "all" | "active" | "done") => void;
   handleReorder: (ord: OrderEntry) => Promise<void>;
+  onDownloadReceipt: (orderId: string) => Promise<void>;
+  downloadingReceiptOrderId: string | null;
+  onCancelOrder: (orderId: string) => Promise<void>;
+  cancellingOrderId: string | null;
+  onOpenReviewModal: (ord: OrderEntry) => void;
   cakeCategory: string;
   setCakeCategory: (v: string) => void;
   cakeFlavor: string;
@@ -213,6 +222,7 @@ export interface DesktopStorefrontProps {
   isAskingGemini: boolean;
   handleAskGeminiAdvisor: () => Promise<void>;
   isTelegramVerified: boolean;
+  userRole: string;
   canAccessAdmin: boolean;
   isMasterAdmin: boolean;
   isRestaurantPartner: boolean;
@@ -285,6 +295,9 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     setSearchQuery,
     selectedCategory,
     setSelectedCategory,
+    selectedRestaurantId,
+    setSelectedRestaurantId,
+    reviewsList,
     filteredProducts,
     favorites,
     toggleFavorite,
@@ -338,6 +351,11 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     orderFilter,
     setOrderFilter,
     handleReorder,
+    onDownloadReceipt,
+    downloadingReceiptOrderId,
+    onCancelOrder,
+    cancellingOrderId,
+    onOpenReviewModal,
     cakeCategory,
     setCakeCategory,
     cakeFlavor,
@@ -397,6 +415,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     isAskingGemini,
     handleAskGeminiAdvisor,
     isTelegramVerified,
+    userRole,
     canAccessAdmin,
     isMasterAdmin,
     isRestaurantPartner,
@@ -1581,6 +1600,55 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                 </div>
               </div>
 
+              {restaurantsList.length > 0 && (
+                <div className="mb-7 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[12px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                      Hamkor do&apos;konlar bo&apos;yicha filtrlash
+                    </p>
+                    {selectedRestaurantId !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRestaurantId(null)}
+                        className="text-[12.5px] font-semibold text-[#4B2510] hover:underline cursor-pointer"
+                      >
+                        Barcha do&apos;konlar
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRestaurantId(null)}
+                      className={`px-3.5 py-2 rounded-xl text-[13px] font-semibold border transition cursor-pointer ${
+                        selectedRestaurantId === null
+                          ? "bg-[#4B2510] text-white border-[#4B2510]"
+                          : "bg-white text-[#3B1B0B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
+                      }`}
+                    >
+                      Barchasi
+                    </button>
+                    {restaurantsList.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedRestaurantId(selectedRestaurantId === r.id ? null : r.id)
+                        }
+                        className={`px-3.5 py-2 rounded-xl text-[13px] font-semibold border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                          selectedRestaurantId === r.id
+                            ? "bg-[#4B2510] text-white border-[#4B2510]"
+                            : "bg-white text-[#3B1B0B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
+                        }`}
+                      >
+                        <span>{r.name}</span>
+                        {r.isVerified && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {isBootstrapping ? (
                 <div className="grid grid-cols-3 gap-7">
                   {[1, 2, 3, 4, 5, 6].map((n) => (
@@ -1619,6 +1687,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     type="button"
                     onClick={() => {
                       setSelectedCategory("Barchasi");
+                      setSelectedRestaurantId(null);
                       setSearchQuery("");
                       onRefreshBootstrap();
                     }}
@@ -1794,6 +1863,28 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   </div>
                 </div>
 
+                {restaurantsList.length > 0 && (
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
+                      Hamkor do&apos;kon
+                    </label>
+                    <select
+                      value={selectedRestaurantId ?? ""}
+                      onChange={(e) =>
+                        setSelectedRestaurantId(e.target.value ? Number(e.target.value) : null)
+                      }
+                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3 py-2.5 text-[13px] font-semibold text-[#23140B]"
+                    >
+                      <option value="">Barcha do&apos;konlar</option>
+                      {restaurantsList.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} {r.isVerified ? "✓" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
                     Saralash
@@ -1822,12 +1913,16 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   />
                 </label>
 
-                {(searchQuery || selectedCategory !== "Barchasi" || onlySpecialOffers) && (
+                {(searchQuery ||
+                  selectedCategory !== "Barchasi" ||
+                  selectedRestaurantId !== null ||
+                  onlySpecialOffers) && (
                   <button
                     type="button"
                     onClick={() => {
                       setSearchQuery("");
                       setSelectedCategory("Barchasi");
+                      setSelectedRestaurantId(null);
                       setOnlySpecialOffers(false);
                       setCatalogSort("default");
                     }}
@@ -2524,20 +2619,24 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       <button
                         type="button"
                         onClick={() => {
+                          setSelectedRestaurantId(rest.id);
+                          setActiveTab("search");
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13px] font-semibold transition cursor-pointer"
+                      >
+                        Do&apos;kon mahsulotlarini ko&apos;rish
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
                           setSelectedQuoteRestaurantId(rest.id);
                           setActiveTab("ai_cake");
                           showToastMsg(`${rest.name} tanlandi — AI tort dizaynini yarating!`);
                         }}
-                        className="w-full py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold transition cursor-pointer"
+                        className="w-full py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#EFE5D8] border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold transition cursor-pointer"
                       >
                         Shu restoranda AI tort buyurtma qilish
                       </button>
-                      <a
-                        href={`/${rest.slug}`}
-                        className="block w-full text-center py-2 text-[12px] font-semibold text-[#6E5647] hover:text-[#4B2510] transition"
-                      >
-                        Hamkor kabineti: /{rest.slug} →
-                      </a>
                     </div>
                   </article>
                 ))}
@@ -2708,7 +2807,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                         </div>
 
                         <div className="pt-4 border-t border-[#F1E8DC] space-y-3">
-                          <div className="flex items-center justify-between">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
                             <div>
                               <p className="text-[11.5px] text-[#8A6D5B]">
                                 {ord.paymentMethod} ·{" "}
@@ -2720,14 +2819,50 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                                 {formatPrice(ord.totalAmount)}
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleReorder(ord)}
-                              className="px-4 py-2 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Qayta buyurtma</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {!isCancelled && (
+                                <button
+                                  type="button"
+                                  disabled={downloadingReceiptOrderId === ord.id}
+                                  onClick={() => onDownloadReceipt(ord.id)}
+                                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#FAF6F0] border border-[#E0D2C1] text-[#3B1B0B] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span>{downloadingReceiptOrderId === ord.id ? "Yuklanmoqda..." : "PDF Chek"}</span>
+                                </button>
+                              )}
+                              {ord.rawStatus === "pending" && ord.paymentStatus !== "paid" && (
+                                <button
+                                  type="button"
+                                  disabled={cancellingOrderId === ord.id}
+                                  onClick={() => onCancelOrder(ord.id)}
+                                  className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[12.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-60"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>{cancellingOrderId === ord.id ? "..." : "Bekor qilish"}</span>
+                                </button>
+                              )}
+                              {(isDone || ord.paymentStatus === "paid") &&
+                                !isCancelled &&
+                                !reviewsList.some((r) => Number(r.orderId) === Number(ord.id)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenReviewModal(ord)}
+                                    className="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-300 text-[#4B2510] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                                  >
+                                    <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-600" />
+                                    <span>Baho berish</span>
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                onClick={() => handleReorder(ord)}
+                                className="px-3.5 py-2 rounded-xl bg-[#FAF6F0] hover:bg-[#4B2510] hover:text-white border border-[#E0D2C1] text-[#3B1B0B] text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Qayta buyurtma</span>
+                              </button>
+                            </div>
                           </div>
 
                           {toSafeHref(ord.tolovgoPayUrl) && ord.paymentStatus !== "paid" && (
@@ -3135,6 +3270,24 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   </button>
                 )}
 
+                {(userRole === "courier" || canAccessAdmin) && (
+                  <a
+                    href="/courier"
+                    className="w-full p-4 rounded-2xl bg-white border-2 border-emerald-200 text-emerald-950 flex items-center justify-between cursor-pointer hover:bg-emerald-50 transition"
+                  >
+                    <div className="flex items-center gap-3 text-left">
+                      <Truck className="w-5 h-5 text-emerald-700" />
+                      <div>
+                        <p className="text-[14px] font-bold">Kuryer Kabineti</p>
+                        <p className="text-[12px] text-emerald-700">
+                          Yetkazib berish buyurtmalarini boshqarish
+                        </p>
+                      </div>
+                    </div>
+                    <ExternalLink className="w-4 h-4 text-emerald-700" />
+                  </a>
+                )}
+
                 {canAccessAdmin && (
                   <button
                     type="button"
@@ -3445,6 +3598,12 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               >
                 Promokod faollashtirish
               </button>
+              <a
+                href="/hamkor-bolish"
+                className="text-amber-200 hover:text-white underline text-[12.5px]"
+              >
+                Hamkor bo&apos;ling
+              </a>
               {canAccessAdmin && (
                 <button
                   type="button"
@@ -3612,6 +3771,34 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     </div>
                   </div>
                 </div>
+
+                {(() => {
+                  const prodRevs = reviewsList.filter(
+                    (r) =>
+                      Number(r.productId) === Number(selectedProductModal.id) ||
+                      (selectedProductModal.restaurantId &&
+                        Number(r.restaurantId) === Number(selectedProductModal.restaurantId))
+                  );
+                  if (prodRevs.length === 0) return null;
+                  return (
+                    <div className="pt-3 border-t border-[#F1E8DC] space-y-2">
+                      <p className="text-[11.5px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                        Xaridorlar sharhlari ({prodRevs.length})
+                      </p>
+                      <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                        {prodRevs.slice(0, 5).map((rev) => (
+                          <div key={rev.id} className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E6DACB] text-[12px]">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-[#23140B]">{rev.authorName || "Xaridor"}</span>
+                              <span className="font-bold text-amber-600 tabular-nums">{rev.rating} ★</span>
+                            </div>
+                            {rev.comment && <p className="text-[#5D473A] mt-0.5">{rev.comment}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="pt-4 border-t border-[#F1E8DC] space-y-3">

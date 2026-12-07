@@ -57,9 +57,12 @@ import AdminPanel from "./components/AdminPanel";
 import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
+import CourierView from "./components/CourierView";
 import DesktopStorefront from "./components/DesktopStorefront";
 import OnboardingModal from "./components/OnboardingModal";
+import PartnerApplyPage from "./components/PartnerApplyPage";
 import PartnerPortal from "./components/PartnerPortal";
+import { downloadOfficialReceiptPdf } from "./lib/receiptPdf";
 import { toSafeHref } from "./lib/safeUrl";
 import {
   ALLOWED_ONLINE_PAYMENTS,
@@ -83,6 +86,7 @@ import type {
   OrderEntry,
   PartnerRestaurant,
   Product,
+  ReviewRecord,
   StoreSettingsData,
 } from "./types/storefront";
 
@@ -160,11 +164,27 @@ const RESERVED_TOP_SLUGS = new Set([
   "favicon.ico",
   "robots.txt",
   "sitemap.xml",
+  "hamkor-bolish",
+  "become-partner",
+  "courier",
+  "partner",
 ]);
+
+function isPartnerApplyLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  const p = window.location.pathname.replace(/\/+$/, "");
+  return p === "/hamkor-bolish" || p === "/become-partner";
+}
+
+function isCourierLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  const p = window.location.pathname.replace(/\/+$/, "");
+  return p === "/courier";
+}
 
 function getPartnerSlugFromLocation(): string | null {
   if (typeof window === "undefined") return null;
-  if (isAdminLocation()) return null;
+  if (isAdminLocation() || isPartnerApplyLocation() || isCourierLocation()) return null;
   const rawPath = window.location.pathname.replace(/\/+$/, "");
   if (!rawPath || rawPath === "/") return null;
 
@@ -186,6 +206,8 @@ function getPartnerSlugFromLocation(): string | null {
 export default function App() {
   const { isDesktop, isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
+  const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
+  const [isCourierRoute, setIsCourierRoute] = useState<boolean>(isCourierLocation);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
   const [activeTab, setActiveTab] = useState<string>("home");
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
@@ -233,6 +255,14 @@ export default function App() {
   const [expandedFavId, setExpandedFavId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedCategory, setSelectedCategory] = useState<string>("Barchasi");
+  const [selectedRestaurantId, setSelectedRestaurantId] = useState<number | null>(null);
+  const [reviewsList, setReviewsList] = useState<ReviewRecord[]>([]);
+  const [downloadingReceiptOrderId, setDownloadingReceiptOrderId] = useState<string | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [reviewModalOrder, setReviewModalOrder] = useState<OrderEntry | null>(null);
+  const [reviewRating, setReviewRating] = useState<number>(5);
+  const [reviewComment, setReviewComment] = useState<string>("");
+  const [isSubmittingReview, setIsSubmittingReview] = useState<boolean>(false);
   const [orderFilter, setOrderFilter] = useState<"all" | "active" | "done">("all");
   const [showAddressModal, setShowAddressModal] = useState<boolean>(false);
   const [showPromoModal, setShowPromoModal] = useState<boolean>(false);
@@ -247,6 +277,7 @@ export default function App() {
   const guestSessionPromiseRef = useRef<Promise<string | null> | null>(null);
 
   const [isTelegramVerified, setIsTelegramVerified] = useState<boolean>(false);
+  const [userRole, setUserRole] = useState<string>("customer");
   const [canAccessAdmin, setCanAccessAdmin] = useState<boolean>(false);
   const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(false);
   const [isRestaurantPartner, setIsRestaurantPartner] = useState<boolean>(false);
@@ -367,6 +398,8 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       setIsAdminMode(isAdminLocation());
+      setIsPartnerApplyRoute(isPartnerApplyLocation());
+      setIsCourierRoute(isCourierLocation());
       setPartnerSlug(getPartnerSlugFromLocation());
     };
     window.addEventListener("popstate", onPopState);
@@ -393,6 +426,16 @@ export default function App() {
     if (typeof window !== "undefined") {
       window.history.pushState({}, "", "/");
     }
+    setPartnerSlug(null);
+    fetchBootstrap(authTokenRef.current);
+  };
+
+  const exitSubPage = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/");
+    }
+    setIsPartnerApplyRoute(false);
+    setIsCourierRoute(false);
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
   };
@@ -474,6 +517,7 @@ export default function App() {
     if (!user) return;
     hasCookieSessionRef.current = true;
     setIsTelegramVerified(Boolean(user.telegramId));
+    if (typeof user.role === "string" && user.role) setUserRole(user.role);
     if (user.firstName) setUserName(user.firstName);
     if (user.phone) {
       setUserPhone(user.phone);
@@ -668,6 +712,7 @@ export default function App() {
             return {
               id: String(o.id),
               orderNumber: o.orderNumber,
+              restaurantId: o.restaurantId ? Number(o.restaurantId) : null,
               summary: parsedItems.length
                 ? parsedItems.map((i: any) => `${i.name} (${i.quantity} dona)`).join(", ")
                 : "Buyurtma",
@@ -703,6 +748,10 @@ export default function App() {
             };
           })
         );
+      }
+
+      if (Array.isArray(data.reviews)) {
+        setReviewsList(data.reviews);
       }
 
       if (Array.isArray(data.aiCakes)) {
@@ -2025,11 +2074,118 @@ export default function App() {
 
   const filteredProducts = productsList.filter((p) => {
     const matchesCat = selectedCategory === "Barchasi" || p.category === selectedCategory;
+    const matchesRest = !selectedRestaurantId || p.restaurantId === selectedRestaurantId;
     const matchesSearch =
       p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.seller.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesCat && matchesSearch;
+    return matchesCat && matchesRest && matchesSearch;
   });
+
+  const handleDownloadCustomerReceipt = async (orderId: string) => {
+    setDownloadingReceiptOrderId(orderId);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Chek yuklash uchun tizimga kiring");
+        return;
+      }
+      const res = await fetch(`/api/orders/${orderId}/receipt`, {
+        headers: buildAuthHeaders(token, false),
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.receipt) {
+        showToastMsg(data.error || "Fiskal chekni yuklab bo'lmadi");
+        return;
+      }
+      await downloadOfficialReceiptPdf(data.receipt);
+      showToastMsg("QR-kodli rasmiy PDF chek yuklab olindi!");
+    } catch {
+      showToastMsg("Chek yaratishda xatolik yuz berdi");
+    } finally {
+      setDownloadingReceiptOrderId(null);
+    }
+  };
+
+  const handleCancelOrder = async (orderId: string) => {
+    setCancellingOrderId(orderId);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Buyurtmani bekor qilish uchun tizimga kiring");
+        return;
+      }
+      const res = await fetch(`/api/orders/${orderId}/cancel`, {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToastMsg(data.error || "Buyurtmani bekor qilib bo'lmadi");
+        return;
+      }
+      setOrdersList((prev) =>
+        prev.map((o) =>
+          o.id === orderId ? { ...o, rawStatus: "cancelled", status: "Bekor qilingan" } : o
+        )
+      );
+      if (typeof data.bonusCoins === "number") {
+        setBonusCoins(data.bonusCoins);
+      }
+      showToastMsg("Buyurtma bekor qilindi!");
+    } catch {
+      showToastMsg("Buyurtmani bekor qilishda tarmoq xatosi");
+    } finally {
+      setCancellingOrderId(null);
+    }
+  };
+
+  const handleSubmitOrderReview = async () => {
+    if (!reviewModalOrder) return;
+    setIsSubmittingReview(true);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Baho berish uchun tizimga kiring");
+        return;
+      }
+      const firstItemName = reviewModalOrder.items[0]?.name;
+      const matchedProd = firstItemName
+        ? productsList.find((p) => p.name === firstItemName)
+        : undefined;
+      const res = await fetch("/api/reviews", {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify({
+          orderId: Number(reviewModalOrder.id),
+          productId: matchedProd ? Number(matchedProd.id) : null,
+          restaurantId: reviewModalOrder.restaurantId ?? matchedProd?.restaurantId ?? null,
+          rating: reviewRating,
+          comment: reviewComment.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToastMsg(data.error || "Bahoni saqlab bo'lmadi");
+        return;
+      }
+      if (data.review) {
+        setReviewsList((prev) => [{ ...data.review, authorName: userName }, ...prev]);
+      }
+      setReviewModalOrder(null);
+      setReviewRating(5);
+      setReviewComment("");
+      showToastMsg("Rahmat! Bahoingiz va sharhingiz saqlandi.");
+      fetchBootstrap(token);
+    } catch {
+      showToastMsg("Sharh yuborishda tarmoq xatosi");
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
 
   const handleAddAllFavoritesToCart = async (savedItems: Product[]) => {
     if (!savedItems.length) return;
@@ -2050,6 +2206,7 @@ export default function App() {
     hasCookieSessionRef.current = false;
     setAuthToken(null);
     setIsTelegramVerified(false);
+    setUserRole("customer");
     setCanAccessAdmin(false);
     setIsMasterAdmin(false);
     setIsRestaurantPartner(false);
@@ -2085,6 +2242,14 @@ export default function App() {
 
   if (isAdminMode) {
     return <AdminPanel onExitAdmin={exitAdminPanel} initialStorefrontToken={authToken} />;
+  }
+
+  if (isPartnerApplyRoute) {
+    return <PartnerApplyPage onBackToMarket={exitSubPage} />;
+  }
+
+  if (isCourierRoute) {
+    return <CourierView onExitCourier={exitSubPage} />;
   }
 
   if (partnerSlug) {
@@ -2680,6 +2845,34 @@ export default function App() {
                   <span>Savatga qo&apos;shish</span>
                 </button>
               </div>
+
+              {(() => {
+                const prodRevs = reviewsList.filter(
+                  (r) =>
+                    Number(r.productId) === Number(selectedMobileProduct.id) ||
+                    (selectedMobileProduct.restaurantId &&
+                      Number(r.restaurantId) === Number(selectedMobileProduct.restaurantId))
+                );
+                if (prodRevs.length === 0) return null;
+                return (
+                  <div className="pt-3 border-t border-gray-100 space-y-2">
+                    <h4 className="text-[11px] font-black text-[#5B2E10] uppercase tracking-wider">
+                      Xaridorlar sharhlari ({prodRevs.length})
+                    </h4>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                      {prodRevs.slice(0, 5).map((rev) => (
+                        <div key={rev.id} className="p-2.5 rounded-xl bg-[#FAF8F5] border border-[#EADBC9] text-[11px]">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-gray-900">{rev.authorName || "Xaridor"}</span>
+                            <span className="font-bold text-amber-600 tabular-nums">{rev.rating} ★</span>
+                          </div>
+                          {rev.comment && <p className="text-gray-600 mt-0.5">{rev.comment}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -2701,6 +2894,9 @@ export default function App() {
           setSearchQuery={setSearchQuery}
           selectedCategory={selectedCategory}
           setSelectedCategory={setSelectedCategory}
+          selectedRestaurantId={selectedRestaurantId}
+          setSelectedRestaurantId={setSelectedRestaurantId}
+          reviewsList={reviewsList}
           filteredProducts={filteredProducts}
           favorites={favorites}
           toggleFavorite={toggleFavorite}
@@ -2754,6 +2950,15 @@ export default function App() {
           orderFilter={orderFilter}
           setOrderFilter={setOrderFilter}
           handleReorder={handleReorder}
+          onDownloadReceipt={handleDownloadCustomerReceipt}
+          downloadingReceiptOrderId={downloadingReceiptOrderId}
+          onCancelOrder={handleCancelOrder}
+          cancellingOrderId={cancellingOrderId}
+          onOpenReviewModal={(ord) => {
+            setReviewRating(5);
+            setReviewComment("");
+            setReviewModalOrder(ord);
+          }}
           cakeCategory={cakeCategory}
           setCakeCategory={setCakeCategory}
           cakeFlavor={cakeFlavor}
@@ -2813,6 +3018,7 @@ export default function App() {
           isAskingGemini={isAskingGemini}
           handleAskGeminiAdvisor={handleAskGeminiAdvisor}
           isTelegramVerified={isTelegramVerified}
+          userRole={userRole}
           canAccessAdmin={canAccessAdmin}
           isMasterAdmin={isMasterAdmin}
           isRestaurantPartner={isRestaurantPartner}
@@ -3166,12 +3372,64 @@ export default function App() {
 
               {/* Featured Products Section - Live from Neon */}
               <section>
+                {restaurantsList.length > 0 && (
+                  <div className="mb-4">
+                    <div className="flex items-center justify-between mb-2 px-0.5">
+                      <h2 className="text-[14px] font-extrabold text-gray-900 tracking-tight">
+                        Hamkor do&apos;konlar
+                      </h2>
+                      {selectedRestaurantId !== null && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRestaurantId(null)}
+                          className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
+                        >
+                          Barcha do&apos;konlar
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRestaurantId(null)}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap border transition cursor-pointer ${
+                          selectedRestaurantId === null
+                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                            : "bg-white text-gray-700 border-[#E7D5C3]"
+                        }`}
+                      >
+                        Barchasi
+                      </button>
+                      {restaurantsList.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedRestaurantId(selectedRestaurantId === r.id ? null : r.id)
+                          }
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap border inline-flex items-center gap-1 transition cursor-pointer ${
+                            selectedRestaurantId === r.id
+                              ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                              : "bg-white text-gray-700 border-[#E7D5C3]"
+                          }`}
+                        >
+                          <span>{r.name}</span>
+                          {r.isVerified && <BadgeCheck className="w-3 h-3 text-sky-400 shrink-0" />}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex justify-between items-center mb-3 px-0.5">
                   <h2 className="text-[17px] font-extrabold text-gray-900 tracking-tight">Saralangan Mahsulotlar</h2>
-                  {selectedCategory !== "Barchasi" && (
+                  {(selectedCategory !== "Barchasi" || selectedRestaurantId !== null) && (
                     <button
                       type="button"
-                      onClick={() => setSelectedCategory("Barchasi")}
+                      onClick={() => {
+                        setSelectedCategory("Barchasi");
+                        setSelectedRestaurantId(null);
+                      }}
                       className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
                     >
                       Barchasi
@@ -4799,7 +5057,7 @@ export default function App() {
                             </div>
                           )}
 
-                          <div className="flex items-center justify-between pt-1 border-t border-gray-100 gap-2">
+                          <div className="flex flex-wrap items-center justify-between pt-1 border-t border-gray-100 gap-2">
                             <div>
                               <span className="text-[10px] text-gray-500 font-semibold block">
                                 {ord.paymentMethod} ·{" "}
@@ -4811,14 +5069,54 @@ export default function App() {
                                 {ord.totalAmount.toLocaleString()} so'm
                               </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleReorder(ord)}
-                              className="px-3.5 py-2 rounded-xl bg-[#FAF4EE] hover:bg-amber-100 text-[#5B2E10] border border-[#E7D5C3] text-[11px] font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Qayta buyurtma</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {!isCancelled && (
+                                <button
+                                  type="button"
+                                  disabled={downloadingReceiptOrderId === ord.id}
+                                  onClick={() => handleDownloadCustomerReceipt(ord.id)}
+                                  className="px-3 py-2 rounded-xl bg-white hover:bg-amber-50 text-[#5B2E10] border border-[#E7D5C3] text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-60"
+                                >
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span>{downloadingReceiptOrderId === ord.id ? "..." : "PDF Chek"}</span>
+                                </button>
+                              )}
+                              {ord.rawStatus === "pending" && ord.paymentStatus !== "paid" && (
+                                <button
+                                  type="button"
+                                  disabled={cancellingOrderId === ord.id}
+                                  onClick={() => handleCancelOrder(ord.id)}
+                                  className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-60"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>{cancellingOrderId === ord.id ? "..." : "Bekor qilish"}</span>
+                                </button>
+                              )}
+                              {(isDone || ord.paymentStatus === "paid") &&
+                                !isCancelled &&
+                                !reviewsList.some((r) => Number(r.orderId) === Number(ord.id)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReviewRating(5);
+                                      setReviewComment("");
+                                      setReviewModalOrder(ord);
+                                    }}
+                                    className="px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-[#5B2E10] border border-amber-300 text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer"
+                                  >
+                                    <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-600" />
+                                    <span>Baho berish</span>
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                onClick={() => handleReorder(ord)}
+                                className="px-3 py-2 rounded-xl bg-[#FAF4EE] hover:bg-amber-100 text-[#5B2E10] border border-[#E7D5C3] text-[11px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Qayta</span>
+                              </button>
+                            </div>
                           </div>
 
                           {toSafeHref(ord.tolovgoPayUrl) && ord.paymentStatus !== "paid" && (
@@ -5355,6 +5653,29 @@ export default function App() {
                 </button>
               )}
 
+              {/* Courier Workspace Link (Only for couriers & admins) */}
+              {(userRole === "courier" || canAccessAdmin) && (
+                <a
+                  href="/courier"
+                  className="w-full p-3.5 rounded-[22px] bg-white border-2 border-emerald-200 text-emerald-950 shadow-xs flex items-center justify-between gap-3 cursor-pointer hover:bg-emerald-50 transition"
+                >
+                  <div className="flex items-center gap-3 text-left min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                      <Truck className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-black truncate">Kuryer Kabineti</h4>
+                      <p className="text-[10px] text-emerald-700 truncate">
+                        Yetkazib berish buyurtmalarini boshqarish
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black bg-emerald-700 text-white px-3 py-1.5 rounded-xl shrink-0">
+                    Kirish
+                  </span>
+                </a>
+              )}
+
               {/* Admin-Only Web Brauzer CRM Launch Card (Hidden from normal customers & guests) */}
               {canAccessAdmin && (
                 <button
@@ -5745,6 +6066,16 @@ export default function App() {
                 <LogOut className="w-4 h-4" />
                 <span>Hisobdan chiqish</span>
               </button>
+
+              {/* Quiet Partner Onboarding Link at bottom */}
+              <div className="text-center pt-1">
+                <a
+                  href="/hamkor-bolish"
+                  className="text-[11px] font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2"
+                >
+                  Hamkor bo&apos;ling (Qandolatxonalar uchun)
+                </a>
+              </div>
             </div>
           )}
         </div>
@@ -5866,6 +6197,79 @@ export default function App() {
         <div className="hidden sm:block absolute bottom-1.5 left-1/2 -translate-x-1/2 w-36 h-[4.5px] bg-black/85 rounded-full z-40 pointer-events-none"></div>
       </main>
     </div>
+      )}
+
+      {/* Shared Verified Customer Order Review Modal */}
+      {reviewModalOrder && (
+        <div
+          onClick={() => setReviewModalOrder(null)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-[28px] p-5 shadow-2xl border border-[#EADBC9] space-y-4 animate-slideUp"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-gray-900">
+                  Buyurtmani baholash
+                </h3>
+                <p className="text-xs text-gray-500 font-mono">{reviewModalOrder.orderNumber}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewModalOrder(null)}
+                aria-label="Yopish"
+                className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 py-2">
+              {[1, 2, 3, 4, 5].map((starVal) => (
+                <button
+                  key={starVal}
+                  type="button"
+                  onClick={() => setReviewRating(starVal)}
+                  className="p-1.5 rounded-xl hover:bg-amber-50 cursor-pointer transition"
+                  aria-label={`${starVal} yulduz`}
+                >
+                  <Star
+                    className={`w-7 h-7 ${
+                      starVal <= reviewRating
+                        ? "text-amber-500 fill-amber-500"
+                        : "text-gray-300"
+                    }`}
+                  />
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-700 mb-1">
+                Taassurot va izohingiz (ixtiyoriy)
+              </label>
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={reviewComment}
+                onChange={(e) => setReviewComment(e.target.value)}
+                placeholder="Ta'mi, bezagi va yetkazib berish haqida yozing..."
+                className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs"
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={isSubmittingReview}
+              onClick={handleSubmitOrderReview}
+              className="w-full py-3 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-xs font-extrabold rounded-xl cursor-pointer disabled:opacity-60"
+            >
+              {isSubmittingReview ? "Saqlanmoqda..." : "Bahoni Yuborish"}
+            </button>
+          </div>
+        </div>
       )}
     </>
   );

@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { generateSecret, generateURI, verifySync } from "otplib";
@@ -8,10 +9,13 @@ import {
   aiCakes,
   auditLogs,
   banners,
+  birthdayReminders,
   cartItems,
   categories,
   mediaFiles,
   orders,
+  partnerApplications,
+  partnerPayouts,
   products,
   promoCodes,
   promoRedemptions,
@@ -40,7 +44,10 @@ import {
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured } from "../lib/blob.ts";
 import { detectImageProvider, notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
+import { decryptField, encryptField, isEncryptedField } from "../lib/cryptoField.ts";
 import { awardOrderCompletionRewards } from "../lib/orderService.ts";
+import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
+import { runBirthdayRemindersCheck } from "../lib/reminderScheduler.ts";
 import {
   createRateLimiter,
   MAX_BONUS_COINS_UZS,
@@ -49,6 +56,7 @@ import {
   parseStrictInt,
 } from "../lib/security.ts";
 import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
+import { isTolovGoConfigured } from "../lib/tolovgo.ts";
 import { sanitizeRestaurant } from "./partnerRoutes.ts";
 import {
   callTelegramBotApi,
@@ -619,6 +627,7 @@ export function createAdminRouter() {
         adminCredRows,
         allChatThreads,
         allRestaurants,
+        allApplications,
       ] = await Promise.all([
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(products).orderBy(desc(products.salesCount)),
@@ -632,12 +641,14 @@ export function createAdminRouter() {
         db.select().from(adminCredentials).limit(1),
         db.select({ unreadAdminCount: supportThreads.unreadAdminCount }).from(supportThreads),
         db.select({ brandStatus: restaurants.brandStatus }).from(restaurants),
+        db.select({ status: partnerApplications.status }).from(partnerApplications),
       ]);
       const unreadChatCount = allChatThreads.reduce(
         (s, t) => s + Number(t.unreadAdminCount || 0),
         0
       );
       const pendingBrandCount = allRestaurants.filter((r) => r.brandStatus === "pending").length;
+      const pendingApplicationsCount = allApplications.filter((a) => a.status === "pending").length;
 
       const nonCancelledOrders = allOrders.filter((o) => o.status !== "cancelled");
       const totalRevenue = nonCancelledOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
@@ -730,6 +741,7 @@ export function createAdminRouter() {
           totalOutstandingBonus,
           unreadChatCount,
           pendingBrandCount,
+          pendingApplicationsCount,
         },
         revenueSeries: Array.from(dayBuckets.entries()).map(([date, val]) => ({
           date,
@@ -921,6 +933,38 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Admin order update error:", error);
       res.status(500).json({ error: "Buyurtmani yangilab bo'lmadi." });
+    }
+  });
+
+  // Admin Official Fiscal PDF Receipt Data
+  router.get("/orders/:id/receipt", async (req, res) => {
+    try {
+      const orderId = Number(req.params.id);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const oRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!oRows.length) {
+        return res.status(404).json({ error: "Buyurtma topilmadi." });
+      }
+      const ord = oRows[0];
+      const [restRows, custRows] = await Promise.all([
+        ord.restaurantId
+          ? db.select().from(restaurants).where(eq(restaurants.id, ord.restaurantId)).limit(1)
+          : Promise.resolve([]),
+        db.select().from(users).where(eq(users.id, ord.userId)).limit(1),
+      ]);
+      const receipt = buildOfficialReceiptData({
+        order: ord,
+        restaurant: restRows[0] || null,
+        customer: custRows[0] || null,
+      });
+      res.json({ receipt });
+    } catch (error) {
+      console.error("Admin order receipt error:", error);
+      res.status(500).json({ error: "Chek ma'lumotlarini yuklab bo'lmadi." });
     }
   });
 
@@ -1568,6 +1612,30 @@ export function createAdminRouter() {
         return res.status(409).json({ error: `"${loginUsername}" logini allaqachon band.` });
       }
 
+      const ownerName =
+        typeof req.body?.ownerName === "string" && req.body.ownerName.trim()
+          ? req.body.ownerName.trim().slice(0, 120)
+          : null;
+      const ownerPhone =
+        typeof req.body?.ownerPhone === "string" && req.body.ownerPhone.trim()
+          ? encryptField(req.body.ownerPhone.trim().slice(0, 40))
+          : null;
+      const legalName =
+        typeof req.body?.legalName === "string" && req.body.legalName.trim()
+          ? encryptField(req.body.legalName.trim().slice(0, 180))
+          : null;
+      const stirInnRaw = typeof req.body?.stirInn === "string" ? req.body.stirInn.replace(/\D/g, "").slice(0, 14) : "";
+      const stirInn = stirInnRaw ? encryptField(stirInnRaw) : null;
+      const mfoRaw = typeof req.body?.mfo === "string" ? req.body.mfo.replace(/\D/g, "").slice(0, 5) : "";
+      const mfo = mfoRaw ? encryptField(mfoRaw) : null;
+      const bankAccountRaw = typeof req.body?.bankAccount === "string" ? req.body.bankAccount.replace(/\s+/g, "").slice(0, 34) : "";
+      const bankAccount = bankAccountRaw ? encryptField(bankAccountRaw) : null;
+      const fiscalTerminalId =
+        typeof req.body?.fiscalTerminalId === "string" && req.body.fiscalTerminalId.trim()
+          ? encryptField(req.body.fiscalTerminalId.trim().slice(0, 60))
+          : null;
+      const vatRate = [0, 12, 15].includes(Number(req.body?.vatRate)) ? Number(req.body.vatRate) : 0;
+
       const created = await db
         .insert(restaurants)
         .values({
@@ -1577,6 +1645,14 @@ export function createAdminRouter() {
           address,
           phone,
           specialties,
+          ownerName,
+          ownerPhone,
+          legalName,
+          stirInn,
+          mfo,
+          bankAccount,
+          fiscalTerminalId,
+          vatRate,
           ownerTelegramId,
           ownerUserId: ownerUserId && Number.isInteger(ownerUserId) ? ownerUserId : null,
           loginUsername,
@@ -1669,6 +1745,36 @@ export function createAdminRouter() {
       }
       if (typeof req.body?.isActive === "boolean") {
         patch.isActive = req.body.isActive;
+      }
+      if (typeof req.body?.ownerName === "string") {
+        patch.ownerName = req.body.ownerName.trim().slice(0, 120) || null;
+      }
+      if (typeof req.body?.ownerPhone === "string") {
+        const clean = req.body.ownerPhone.trim().slice(0, 40);
+        patch.ownerPhone = clean ? encryptField(clean) : null;
+      }
+      if (typeof req.body?.legalName === "string") {
+        const clean = req.body.legalName.trim().slice(0, 180);
+        patch.legalName = clean ? encryptField(clean) : null;
+      }
+      if (typeof req.body?.stirInn === "string") {
+        const clean = req.body.stirInn.replace(/\D/g, "").slice(0, 14);
+        patch.stirInn = clean ? encryptField(clean) : null;
+      }
+      if (typeof req.body?.mfo === "string") {
+        const clean = req.body.mfo.replace(/\D/g, "").slice(0, 5);
+        patch.mfo = clean ? encryptField(clean) : null;
+      }
+      if (typeof req.body?.bankAccount === "string") {
+        const clean = req.body.bankAccount.replace(/\s+/g, "").slice(0, 34);
+        patch.bankAccount = clean ? encryptField(clean) : null;
+      }
+      if (typeof req.body?.fiscalTerminalId === "string") {
+        const clean = req.body.fiscalTerminalId.trim().slice(0, 60);
+        patch.fiscalTerminalId = clean ? encryptField(clean) : null;
+      }
+      if (req.body?.vatRate != null && [0, 12, 15].includes(Number(req.body.vatRate))) {
+        patch.vatRate = Number(req.body.vatRate);
       }
 
       const updated = await db
@@ -2493,6 +2599,451 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Admin chat status error:", error);
       res.status(500).json({ error: "Suhbat holatini yangilab bo'lmadi." });
+    }
+  });
+
+  // Partner Financial Settlements & Payouts Ledger ("Hisob-kitoblar")
+  router.get("/payouts", async (_req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const [allRests, allOrders, allPayouts] = await Promise.all([
+        db.select().from(restaurants).orderBy(restaurants.id),
+        db.select().from(orders).orderBy(desc(orders.createdAt)),
+        db.select().from(partnerPayouts).orderBy(desc(partnerPayouts.createdAt)),
+      ]);
+
+      const restNameMap = new Map(allRests.map((r) => [r.id, r.name]));
+      const summaries = allRests.map((r) => {
+        const restOrders = allOrders.filter(
+          (o) => o.restaurantId === r.id && o.status !== "cancelled"
+        );
+        const grossSales = restOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+        const platformFees = restOrders.reduce((s, o) => s + Number(o.serviceFee || 0), 0);
+        const netOwedTotal = restOrders.reduce((s, o) => {
+          const subtotal = Number(o.subtotalAmount || 0);
+          const extras = Number(o.birthdayExtrasTotal || 0);
+          const selfDelivery = o.deliverySpeed === "scheduled" ? Number(o.deliveryFee || 0) : 0;
+          const gross = subtotal + extras + selfDelivery;
+          return (
+            s +
+            (gross > 0
+              ? Math.min(Number(o.totalAmount || 0), gross)
+              : Math.max(0, Number(o.totalAmount || 0) - Number(o.serviceFee || 0)))
+          );
+        }, 0);
+        const paidTotal = allPayouts
+          .filter((p) => p.restaurantId === r.id)
+          .reduce((s, p) => s + Number(p.amount || 0), 0);
+        return {
+          restaurantId: r.id,
+          restaurantName: r.name,
+          slug: r.slug,
+          legalName: decryptField(r.legalName) || r.name,
+          stirInn: decryptField(r.stirInn) || null,
+          ordersCount: restOrders.length,
+          grossSales,
+          platformFees,
+          netOwedTotal,
+          paidTotal,
+          balanceDue: Math.max(0, netOwedTotal - paidTotal),
+        };
+      });
+
+      const enrichedPayouts = allPayouts.map((p) => ({
+        ...p,
+        referenceNote: p.note || p.referenceNumber || null,
+        restaurantName: restNameMap.get(p.restaurantId) || `Hamkor #${p.restaurantId}`,
+      }));
+
+      res.json({ summaries, payouts: enrichedPayouts });
+    } catch (error) {
+      console.error("Admin payouts load error:", error);
+      res.status(500).json({ error: "Hisob-kitob ma'lumotlarini yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/payouts", async (req, res) => {
+    try {
+      const restaurantId = Number(req.body?.restaurantId);
+      if (!Number.isInteger(restaurantId) || restaurantId <= 0) {
+        return res.status(400).json({ error: "Hamkor restoranni tanlang." });
+      }
+      const amountCheck = parseStrictInt(req.body?.amount, {
+        min: 1000,
+        max: MAX_MONEY_UZS,
+        fieldLabel: "To'lov summasi",
+      });
+      if (!amountCheck.ok) {
+        return res.status(400).json({ error: amountCheck.error });
+      }
+      const amount = amountCheck.value;
+      const paymentMethod = String(req.body?.paymentMethod || "Bank o'tkazmasi").trim().slice(0, 60);
+      const periodLabel =
+        typeof req.body?.periodLabel === "string" && req.body.periodLabel.trim()
+          ? req.body.periodLabel.trim().slice(0, 60)
+          : new Date().toLocaleDateString("uz-UZ", { month: "long", year: "numeric" });
+      const referenceNote =
+        typeof req.body?.referenceNote === "string" && req.body.referenceNote.trim()
+          ? req.body.referenceNote.trim().slice(0, 240)
+          : null;
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restaurantId)).limit(1);
+      if (!rRows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rRows[0];
+
+      const inserted = await db
+        .insert(partnerPayouts)
+        .values({
+          restaurantId,
+          amount,
+          paymentMethod,
+          periodLabel,
+          note: referenceNote,
+        })
+        .returning();
+
+      if (rest.ownerTelegramId && isTelegramConfigured()) {
+        await sendTelegramMessage(
+          rest.ownerTelegramId,
+          `💸 <b>Hamkor Hisob-Kitob To'lovi O'tkazildi!</b>\n\n🏪 <b>${rest.name}</b>\n💰 Summa: <b>${amount.toLocaleString()} so'm</b>\n💳 Usul: ${paymentMethod}\n📅 Davr: ${periodLabel}${
+            referenceNote ? `\n📝 Izoh: ${referenceNote}` : ""
+          }`
+        ).catch(() => {});
+      }
+
+      await logAudit(
+        "Admin",
+        "partner_payout_recorded",
+        "partner_payouts",
+        inserted[0].id,
+        `${rest.name}: ${amount.toLocaleString()} so'm (${paymentMethod})`
+      );
+      res.json({ payout: { ...inserted[0], referenceNote: inserted[0].note || null, restaurantName: rest.name } });
+    } catch (error) {
+      console.error("Create partner payout error:", error);
+      res.status(500).json({ error: "To'lovni qayd qilib bo'lmadi." });
+    }
+  });
+
+  // Partner Onboarding Applications ("Hamkor bo'ling" Review + Auto-Provisioning)
+  router.get("/partner-applications", async (_req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(partnerApplications)
+        .orderBy(desc(partnerApplications.createdAt));
+
+      const decrypted = rows.map((row) => ({
+        ...row,
+        entityType: row.businessType,
+        legalName: decryptField(row.legalName) || "",
+        stirInn: decryptField(row.stirInn) || "",
+        mfo: decryptField(row.mfo) || null,
+        bankAccount: decryptField(row.bankAccount) || null,
+        phone: decryptField(row.phone) || "",
+        isEncrypted: Boolean(isEncryptedField(row.stirInn) || isEncryptedField(row.legalName)),
+      }));
+
+      res.json({ applications: decrypted });
+    } catch (error) {
+      console.error("Partner applications list error:", error);
+      res.status(500).json({ error: "Hamkorlik arizalarini yuklab bo'lmadi." });
+    }
+  });
+
+  router.patch("/partner-applications/:id", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz ariza ID." });
+      }
+      const nextStatus = ["pending", "contacted", "rejected"].includes(req.body?.status)
+        ? String(req.body.status)
+        : null;
+      const adminNote =
+        typeof req.body?.adminNote === "string" ? req.body.adminNote.trim().slice(0, 300) || null : undefined;
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const patch: Record<string, unknown> = { reviewedAt: new Date() };
+      if (nextStatus) patch.status = nextStatus;
+      if (adminNote !== undefined) patch.adminNote = adminNote;
+
+      const updated = await db
+        .update(partnerApplications)
+        .set(patch)
+        .where(eq(partnerApplications.id, id))
+        .returning();
+
+      if (!updated.length) {
+        return res.status(404).json({ error: "Ariza topilmadi." });
+      }
+      const row = updated[0];
+      await logAudit("Admin", "partner_application_updated", "partner_applications", id, `${row.applicationCode}: ${row.status}`);
+      res.json({
+        application: {
+          ...row,
+          entityType: row.businessType,
+          legalName: decryptField(row.legalName) || "",
+          stirInn: decryptField(row.stirInn) || "",
+          mfo: decryptField(row.mfo) || null,
+          bankAccount: decryptField(row.bankAccount) || null,
+          phone: decryptField(row.phone) || "",
+          isEncrypted: Boolean(isEncryptedField(row.stirInn)),
+        },
+      });
+    } catch (error) {
+      console.error("Update partner application error:", error);
+      res.status(500).json({ error: "Ariza holatini yangilab bo'lmadi." });
+    }
+  });
+
+  router.post("/partner-applications/:id/approve", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz ariza ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(partnerApplications)
+        .where(eq(partnerApplications.id, id))
+        .limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "Ariza topilmadi." });
+      }
+      const appRow = rows[0];
+      if (appRow.status === "approved" && appRow.createdRestaurantId) {
+        const existingRest = await db
+          .select()
+          .from(restaurants)
+          .where(eq(restaurants.id, appRow.createdRestaurantId))
+          .limit(1);
+        if (existingRest.length > 0) {
+          return res.status(409).json({
+            error: "Ushbu ariza allaqachon tasdiqlangan va kabinet yaratilgan.",
+          });
+        }
+      }
+
+      const existingAll = await db.select().from(restaurants);
+      const baseSlug = slugify(appRow.businessName).slice(0, 22) || "hamkor";
+      let protectedSlug = `${baseSlug}-${crypto.randomBytes(3).toString("hex")}`;
+      while (existingAll.some((r) => r.slug.toLowerCase() === protectedSlug)) {
+        protectedSlug = `${baseSlug}-${crypto.randomBytes(3).toString("hex")}`;
+      }
+
+      const baseLogin =
+        (appRow.businessName
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "")
+          .slice(0, 12) || "hamkor") +
+        "_" +
+        crypto.randomBytes(2).toString("hex");
+      let loginUsername = baseLogin;
+      while (existingAll.some((r) => (r.loginUsername || "").toLowerCase() === loginUsername)) {
+        loginUsername = `${baseLogin}_${Math.floor(Math.random() * 90 + 10)}`;
+      }
+      const initialPassword = `Sw-${crypto.randomBytes(4).toString("hex")}`;
+
+      const decryptedPhone = decryptField(appRow.phone) || "";
+      const vatRate = Number(req.body?.vatRate ?? (appRow.businessType === "MChJ" ? 12 : 0));
+
+      const createdRestRows = await db
+        .insert(restaurants)
+        .values({
+          slug: protectedSlug,
+          name: appRow.businessName,
+          description: appRow.description || `${appRow.businessType} rasmiy hamkori`,
+          address: appRow.cityAddress,
+          phone: decryptedPhone || null,
+          specialties: Array.isArray(appRow.specialties) ? appRow.specialties : ["Tortlar"],
+          ownerName: appRow.ownerName,
+          ownerPhone: appRow.phone, // already AES-256 encrypted
+          legalName: appRow.legalName, // already AES-256 encrypted
+          stirInn: appRow.stirInn, // already AES-256 encrypted
+          mfo: appRow.mfo || null, // already AES-256 encrypted
+          bankAccount: appRow.bankAccount || null, // already AES-256 encrypted
+          vatRate: [0, 12, 15].includes(vatRate) ? vatRate : 0,
+          ownerTelegramId: appRow.telegramId || null,
+          loginUsername,
+          loginPasswordHash: hashPassword(initialPassword),
+          isVerified: true,
+          brandStatus: "approved",
+          brandReviewedAt: new Date(),
+          brandReviewNote: `Ariza ${appRow.applicationCode} asosida tasdiqlandi`,
+          isActive: true,
+          isAcceptingOrders: true,
+        })
+        .returning();
+
+      const createdRest = createdRestRows[0];
+      const adminNote =
+        typeof req.body?.adminNote === "string" && req.body.adminNote.trim()
+          ? req.body.adminNote.trim().slice(0, 300)
+          : `Tasdiqlandi (${protectedSlug})`;
+
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const publicOrigin = resolvePublicHttpsOrigin(host, proto) || "";
+      const portalPath = `/partner/${protectedSlug}`;
+      const fullPortalUrl = publicOrigin ? `${publicOrigin}${portalPath}` : portalPath;
+
+      const updatedAppRows = await db
+        .update(partnerApplications)
+        .set({
+          status: "approved",
+          adminNote,
+          createdRestaurantId: createdRest.id,
+          generatedSlug: protectedSlug,
+          generatedPortalUrl: fullPortalUrl,
+          reviewedAt: new Date(),
+        })
+        .where(eq(partnerApplications.id, id))
+        .returning();
+
+      const welcomeMessage =
+        `🎉 Tabriklaymiz, ${appRow.businessName}!\n` +
+        `Sizning SweetMarket hamkorlik arizangiz (${appRow.applicationCode}) tasdiqlandi.\n\n` +
+        `🔐 Himoyalangan kabinet havolangiz:\n${fullPortalUrl}\n` +
+        `👤 Login: ${loginUsername}\n` +
+        `🔑 Vaqtinchalik parol: ${initialPassword}\n\n` +
+        `Kabinetga kirgach Profil bo'limidan Telegram Auth va 2FA OTP himoyasini yoqib oling.`;
+
+      if (appRow.telegramId && isTelegramConfigured()) {
+        await sendTelegramMessage(
+          appRow.telegramId,
+          `🎉 <b>Tabriklaymiz, ${appRow.businessName}!</b>\n\n` +
+            `Sizning SweetMarket hamkorlik arizangiz (<code>${appRow.applicationCode}</code>) tasdiqlandi!\n\n` +
+            `🔐 <b>Shaxsiy kabinet havolangiz:</b>\n${fullPortalUrl}\n` +
+            `👤 Login: <code>${loginUsername}</code>\n` +
+            `🔑 Parol: <code>${initialPassword}</code>\n\n` +
+            `Kabinetga kirib parolingizni yangilang va Telegram 2FA himoyasini faollashtiring.`
+        ).catch(() => {});
+      }
+
+      await logAudit(
+        "Admin",
+        "partner_application_approved",
+        "restaurants",
+        createdRest.id,
+        `${appRow.applicationCode} -> /partner/${protectedSlug}`
+      );
+
+      res.json({
+        restaurant: sanitizeRestaurant(createdRest),
+        application: {
+          ...updatedAppRows[0],
+          entityType: updatedAppRows[0].businessType,
+          legalName: decryptField(updatedAppRows[0].legalName) || "",
+          stirInn: decryptField(updatedAppRows[0].stirInn) || "",
+          mfo: decryptField(updatedAppRows[0].mfo) || null,
+          bankAccount: decryptField(updatedAppRows[0].bankAccount) || null,
+          phone: decryptedPhone,
+          isEncrypted: true,
+        },
+        portalUrl: portalPath,
+        fullPortalUrl,
+        loginUsername,
+        initialPassword,
+        welcomeMessage,
+      });
+    } catch (error) {
+      console.error("Approve partner application error:", error);
+      res.status(500).json({ error: "Arizani tasdiqlab bo'lmadi." });
+    }
+  });
+
+  // System Health & Integration Diagnostics + Manual Birthday Reminder Trigger
+  router.get("/diagnostics", async (_req, res) => {
+    try {
+      const dbStart = Date.now();
+      let dbOk = false;
+      let remindersCount = 0;
+      let encryptedPartnersCount = 0;
+      let totalPartnersCount = 0;
+
+      if (isDatabaseConfigured()) {
+        dbOk = await ensureDatabaseReady();
+        if (dbOk) {
+          const db = getDb();
+          const [remRows, restRows] = await Promise.all([
+            db.select({ id: birthdayReminders.id }).from(birthdayReminders),
+            db.select({ id: restaurants.id, stirInn: restaurants.stirInn, legalName: restaurants.legalName }).from(restaurants),
+          ]);
+          remindersCount = remRows.length;
+          totalPartnersCount = restRows.length;
+          encryptedPartnersCount = restRows.filter(
+            (r) => isEncryptedField(r.stirInn) || isEncryptedField(r.legalName)
+          ).length;
+        }
+      }
+      const dbLatencyMs = Date.now() - dbStart;
+      const webhookInfo = isTelegramConfigured()
+        ? await getTelegramWebhookInfo().catch(() => null)
+        : null;
+      const imageProvider = detectImageProvider();
+
+      res.json({
+        diagnostics: {
+          checkedAt: new Date().toISOString(),
+          database: { ok: dbOk, latencyMs: dbLatencyMs },
+          telegram: {
+            configured: isTelegramConfigured(),
+            botUsername: getTelegramBotUsername() || null,
+            webhookUrl: webhookInfo?.url || null,
+            pendingUpdates: webhookInfo?.pending_update_count ?? 0,
+          },
+          imageAi: {
+            configured: Boolean(imageProvider),
+            activeProvider: imageProvider,
+            runwareConfigured: Boolean((process.env.RUNWARE_API_KEY || "").trim()),
+            stabilityConfigured: Boolean((process.env.STABILITY_API_KEY || "").trim()),
+            geminiConfigured: Boolean((process.env.GEMINI_API_KEY || "").trim()),
+          },
+          tolovgo: { configured: isTolovGoConfigured() },
+          blobStorage: { configured: isBlobConfigured() },
+          encryption: {
+            aes256Active: true,
+            dedicatedKeyConfigured: Boolean((process.env.DATA_ENCRYPTION_KEY || "").trim()),
+            encryptedPartnersCount,
+            totalPartnersCount,
+          },
+          remindersCount,
+        },
+      });
+    } catch (error) {
+      console.error("Admin diagnostics error:", error);
+      res.status(500).json({ error: "Tizim diagnostikasini o'tkazib bo'lmadi." });
+    }
+  });
+
+  router.post("/reminders/run-now", async (req, res) => {
+    try {
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const origin = resolvePublicHttpsOrigin(host, proto);
+      const result = await runBirthdayRemindersCheck(origin);
+      await logAudit(
+        "Admin",
+        "birthday_reminders_triggered",
+        "birthday_reminders",
+        null,
+        `Tekshirildi: ${result.checked}, Yuborildi: ${result.sent}`
+      );
+      res.json(result);
+    } catch (error) {
+      console.error("Run reminders error:", error);
+      res.status(500).json({ error: "Eslatmalarni tekshirib bo'lmadi." });
     }
   });
 

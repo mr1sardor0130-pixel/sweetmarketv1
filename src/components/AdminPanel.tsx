@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ArrowLeft,
   BadgeCheck,
+  Banknote,
   BarChart3,
   Bot,
+  Building2,
   Check,
   CheckCircle2,
   ChefHat,
@@ -14,6 +17,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  FileCheck2,
   FileText,
   FolderOpen,
   HardDrive,
@@ -43,8 +47,10 @@ import {
   Truck,
   UserCheck,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
+import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
 import { toSafeHref } from "../lib/safeUrl";
 
 type AdminSection =
@@ -53,6 +59,7 @@ type AdminSection =
   | "products"
   | "customers"
   | "restaurants"
+  | "payouts"
   | "ai_cakes"
   | "chats"
   | "marketing"
@@ -81,12 +88,13 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   orders: "Buyurtmalar CRM",
   products: "Mahsulotlar va Kategoriyalar",
   customers: "Mijozlar CRM & Rollar",
-  restaurants: "Hamkor Restoranlar & Qandolatxonalar",
+  restaurants: "Hamkor Restoranlar & Arizalar",
+  payouts: "Hamkor Hisob-Kitoblari (Payouts)",
   ai_cakes: "AI Tort Arizalari & Narxlash",
   chats: "Mijozlar Chati (Telegram Live Support)",
   marketing: "Promokodlar, Bonuslar va Bannerlar",
   media: "Vercel Blob Media",
-  settings: "Tariflar, Xavfsizlik & Bot Sozlamalari",
+  settings: "Tariflar, Xavfsizlik & Diagnostika",
 };
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number | null | undefined)[][]) {
@@ -172,8 +180,30 @@ export default function AdminPanel({
   const [quoteRestaurantInput, setQuoteRestaurantInput] = useState<string>("");
 
   const [editingRestaurantId, setEditingRestaurantId] = useState<number | null>(null);
-  const [restaurantFilter, setRestaurantFilter] = useState<"all" | "pending_brand" | "verified">("all");
+  const [restaurantFilter, setRestaurantFilter] = useState<
+    "all" | "pending_brand" | "verified" | "applications"
+  >("all");
   const [brandRejectNotes, setBrandRejectNotes] = useState<Record<number, string>>({});
+  const [partnerApplications, setPartnerApplications] = useState<any[]>([]);
+  const [appNotes, setAppNotes] = useState<Record<number, string>>({});
+  const [approvingAppId, setApprovingAppId] = useState<number | null>(null);
+  const [approvedAppResult, setApprovedAppResult] = useState<any | null>(null);
+
+  const [payoutSummaries, setPayoutSummaries] = useState<any[]>([]);
+  const [payoutRecords, setPayoutRecords] = useState<any[]>([]);
+  const [payoutModalTarget, setPayoutModalTarget] = useState<any | null>(null);
+  const [payoutAmountInput, setPayoutAmountInput] = useState("");
+  const [payoutMethodInput, setPayoutMethodInput] = useState("Bank o'tkazmasi");
+  const [payoutPeriodInput, setPayoutPeriodInput] = useState(
+    () => new Date().toLocaleDateString("uz-UZ", { month: "long", year: "numeric" })
+  );
+  const [payoutNoteInput, setPayoutNoteInput] = useState("");
+  const [isSubmittingPayout, setIsSubmittingPayout] = useState(false);
+
+  const [diagnostics, setDiagnostics] = useState<any | null>(null);
+  const [isRunningReminders, setIsRunningReminders] = useState(false);
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState<number | null>(null);
+
   const [lastCreatedCredentials, setLastCreatedCredentials] = useState<{
     name: string;
     url: string;
@@ -191,6 +221,13 @@ export default function AdminPanel({
     ownerUserId: "",
     loginUsername: "",
     loginPassword: "",
+    legalName: "",
+    stirInn: "",
+    mfo: "",
+    bankAccount: "",
+    ownerName: "",
+    ownerPhone: "",
+    vatRate: "0",
     isVerified: false,
     prepCapacity: "12",
     rating: "4.9",
@@ -376,8 +413,16 @@ export default function AdminPanel({
         const data = await apiFetch("/api/admin/customers");
         setCustomers(data.customers || []);
       } else if (targetSection === "restaurants") {
-        const data = await apiFetch("/api/admin/restaurants");
-        setRestaurants(data.restaurants || []);
+        const [rData, aData] = await Promise.all([
+          apiFetch("/api/admin/restaurants"),
+          apiFetch("/api/admin/partner-applications").catch(() => ({ applications: [] })),
+        ]);
+        setRestaurants(rData.restaurants || []);
+        setPartnerApplications(aData.applications || []);
+      } else if (targetSection === "payouts") {
+        const pData = await apiFetch("/api/admin/payouts");
+        setPayoutSummaries(pData.summaries || []);
+        setPayoutRecords(pData.payouts || []);
       } else if (targetSection === "ai_cakes") {
         const data = await apiFetch("/api/admin/ai-cakes");
         setAiCakes(data.aiCakes || []);
@@ -397,17 +442,34 @@ export default function AdminPanel({
         const data = await apiFetch("/api/admin/media");
         setMediaFiles(data.files || []);
       } else if (targetSection === "settings") {
-        const [dData, sData] = await Promise.all([
+        const [dData, sData, diagData] = await Promise.all([
           apiFetch("/api/admin/dashboard"),
           apiFetch("/api/admin/settings"),
+          apiFetch("/api/admin/diagnostics").catch(() => ({ diagnostics: null })),
         ]);
         setDashboard(dData);
         setSettings(sData.settings);
+        setDiagnostics(diagData.diagnostics || null);
       }
     } catch (err: any) {
       showToast(err.message || "Ma'lumotlarni yuklab bo'lmadi");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleDownloadAdminReceipt = async (orderId: number) => {
+    setDownloadingReceiptId(orderId);
+    try {
+      const res = await apiFetch(`/api/admin/orders/${orderId}/receipt`);
+      if (res.receipt) {
+        await downloadOfficialReceiptPdf(res.receipt);
+        showToast("Rasmiy QR-kodli PDF chek yuklab olindi!");
+      }
+    } catch (err: any) {
+      showToast(err.message || "PDF chekni yuklab bo'lmadi");
+    } finally {
+      setDownloadingReceiptId(null);
     }
   };
 
@@ -997,9 +1059,12 @@ export default function AdminPanel({
                 label: "Hamkor Restoranlar",
                 icon: Store,
                 badge:
-                  restaurants.filter((r) => r.brandStatus === "pending").length ||
-                  Number(dashboard?.kpis?.pendingBrandCount || 0),
+                  (restaurants.filter((r) => r.brandStatus === "pending").length +
+                    partnerApplications.filter((a) => a.status === "pending").length) ||
+                  Number(dashboard?.kpis?.pendingBrandCount || 0) +
+                    Number(dashboard?.kpis?.pendingApplicationsCount || 0),
               },
+              { id: "payouts", label: "Hisob-kitoblar", icon: Banknote, badge: 0 },
               { id: "ai_cakes", label: "AI Tort Arizalari", icon: Sparkles, badge: 0 },
               {
                 id: "chats",
@@ -1531,7 +1596,16 @@ export default function AdminPanel({
                               <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 tabular-nums">
                                 {Number(ord.totalAmount).toLocaleString()} so'm
                               </td>
-                              <td className="px-4 py-3 text-right">
+                              <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                                <button
+                                  type="button"
+                                  disabled={downloadingReceiptId === ord.id}
+                                  onClick={() => handleDownloadAdminReceipt(ord.id)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  <span>{downloadingReceiptId === ord.id ? "..." : "Chek"}</span>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2002,6 +2076,13 @@ export default function AdminPanel({
                         ownerUserId: restForm.ownerUserId ? Number(restForm.ownerUserId) : null,
                         loginUsername: restForm.loginUsername.trim() || undefined,
                         loginPassword: restForm.loginPassword.trim() || undefined,
+                        legalName: restForm.legalName.trim() || undefined,
+                        stirInn: restForm.stirInn.trim() || undefined,
+                        mfo: restForm.mfo.trim() || undefined,
+                        bankAccount: restForm.bankAccount.trim() || undefined,
+                        ownerName: restForm.ownerName.trim() || undefined,
+                        ownerPhone: restForm.ownerPhone.trim() || undefined,
+                        vatRate: Number(restForm.vatRate || 0),
                         isVerified: restForm.isVerified,
                         prepCapacity: Number(restForm.prepCapacity || 10),
                         rating: restForm.rating || "4.9",
@@ -2028,7 +2109,7 @@ export default function AdminPanel({
                       if (savedRest && (restForm.loginUsername.trim() || savedRest.loginUsername)) {
                         setLastCreatedCredentials({
                           name: savedRest.name,
-                          url: `${window.location.origin}/${savedRest.slug}`,
+                          url: `${window.location.origin}/partner/${savedRest.slug}`,
                           login: savedRest.loginUsername || restForm.loginUsername.trim(),
                           password: restForm.loginPassword.trim() || undefined,
                         });
@@ -2046,6 +2127,13 @@ export default function AdminPanel({
                         ownerUserId: "",
                         loginUsername: "",
                         loginPassword: "",
+                        legalName: "",
+                        stirInn: "",
+                        mfo: "",
+                        bankAccount: "",
+                        ownerName: "",
+                        ownerPhone: "",
+                        vatRate: "0",
                         isVerified: false,
                         prepCapacity: "12",
                         rating: "4.9",
@@ -2228,6 +2316,72 @@ export default function AdminPanel({
                       />
                     </div>
                   </div>
+                  {/* Yuridik & Soliq Rekvizitlari (AES-256-GCM Shifrlangan) */}
+                  <div className="p-3 bg-emerald-50/40 border border-emerald-200 rounded-lg space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-emerald-900 inline-flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>YaTT / MChJ Rekvizitlari (AES-256)</span>
+                      </span>
+                      <span className="text-[10px] font-semibold text-emerald-700">Shifrlanadi</span>
+                    </div>
+                    <input
+                      value={restForm.legalName}
+                      onChange={(e) => setRestForm((p) => ({ ...p, legalName: e.target.value }))}
+                      placeholder='Masalan: "SweetLab" MChJ yoki YaTT Aliyev'
+                      className="w-full px-2.5 py-1.5 bg-white border border-emerald-200 rounded-md"
+                    />
+                    <div className="grid grid-cols-3 gap-2">
+                      <input
+                        value={restForm.stirInn}
+                        onChange={(e) =>
+                          setRestForm((p) => ({ ...p, stirInn: e.target.value.replace(/\D/g, "").slice(0, 14) }))
+                        }
+                        placeholder="STIR (INN)"
+                        className="px-2.5 py-1.5 bg-white border border-emerald-200 rounded-md font-mono"
+                      />
+                      <input
+                        value={restForm.mfo}
+                        onChange={(e) =>
+                          setRestForm((p) => ({ ...p, mfo: e.target.value.replace(/\D/g, "").slice(0, 8) }))
+                        }
+                        placeholder="MFO"
+                        className="px-2.5 py-1.5 bg-white border border-emerald-200 rounded-md font-mono"
+                      />
+                      <select
+                        value={restForm.vatRate}
+                        onChange={(e) => setRestForm((p) => ({ ...p, vatRate: e.target.value }))}
+                        className="px-2 py-1.5 bg-white border border-emerald-200 rounded-md"
+                      >
+                        <option value="0">QQS 0%</option>
+                        <option value="12">QQS 12%</option>
+                        <option value="15">QQS 15%</option>
+                      </select>
+                    </div>
+                    <input
+                      value={restForm.bankAccount}
+                      onChange={(e) =>
+                        setRestForm((p) => ({ ...p, bankAccount: e.target.value.replace(/\D/g, "").slice(0, 24) }))
+                      }
+                      placeholder="Hisob raqami (H/R, 20 xonali)"
+                      className="w-full px-2.5 py-1.5 bg-white border border-emerald-200 rounded-md font-mono"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        value={restForm.ownerName}
+                        onChange={(e) => setRestForm((p) => ({ ...p, ownerName: e.target.value }))}
+                        placeholder="Rahbar F.I.Sh"
+                        className="px-2.5 py-1.5 bg-white border border-emerald-200 rounded-md"
+                      />
+                      <input
+                        value={restForm.ownerPhone}
+                        onChange={(e) => setRestForm((p) => ({ ...p, ownerPhone: e.target.value }))}
+                        placeholder="Rahbar tel (+998...)"
+                        className="px-2.5 py-1.5 bg-white border border-emerald-200 rounded-md font-mono"
+                      />
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-4 pt-1">
                     <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
                       <input
@@ -2269,6 +2423,13 @@ export default function AdminPanel({
                             ownerUserId: "",
                             loginUsername: "",
                             loginPassword: "",
+                            legalName: "",
+                            stirInn: "",
+                            mfo: "",
+                            bankAccount: "",
+                            ownerName: "",
+                            ownerPhone: "",
+                            vatRate: "0",
                             isVerified: false,
                             prepCapacity: "12",
                             rating: "4.9",
@@ -2287,9 +2448,15 @@ export default function AdminPanel({
               <div className="xl:col-span-2 space-y-4">
                 {/* Filter Bar */}
                 <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
                     {[
                       { id: "all", label: `Barchasi (${restaurants.length})` },
+                      {
+                        id: "applications",
+                        label: `Hamkor bo'ling Arizalari (${
+                          partnerApplications.filter((a) => a.status === "pending").length
+                        }/${partnerApplications.length})`,
+                      },
                       {
                         id: "pending_brand",
                         label: `Brend Arizalari (${
@@ -2317,14 +2484,198 @@ export default function AdminPanel({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 content-start">
-                  {restaurants
-                    .filter((r) => {
-                      if (restaurantFilter === "pending_brand") return r.brandStatus === "pending";
-                      if (restaurantFilter === "verified") return Boolean(r.isVerified);
-                      return true;
-                    })
-                    .map((rest) => {
+                {restaurantFilter === "applications" ? (
+                  <div className="space-y-3">
+                    {partnerApplications.length === 0 ? (
+                      <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-400">
+                        Hozircha &ldquo;Hamkor bo&apos;ling&rdquo; arizalari kelib tushmagan
+                      </div>
+                    ) : (
+                      partnerApplications.map((app) => (
+                        <div
+                          key={app.id}
+                          className={`bg-white border rounded-xl p-4 space-y-3 text-xs ${
+                            app.status === "pending"
+                              ? "border-amber-300 bg-amber-50/15"
+                              : app.status === "approved"
+                              ? "border-emerald-200"
+                              : "border-slate-200"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-bold text-[#5B2E10]">
+                                  {app.applicationCode}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-semibold text-slate-700">
+                                  {app.entityType}
+                                </span>
+                                {app.isEncrypted && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">
+                                    <Lock className="w-3 h-3" /> AES-256
+                                  </span>
+                                )}
+                              </div>
+                              <h3 className="text-sm font-bold text-slate-900 mt-1">
+                                {app.businessName} —{" "}
+                                <span className="text-slate-600 font-medium">{app.legalName}</span>
+                              </h3>
+                            </div>
+                            <span
+                              className={`px-2.5 py-1 rounded border text-[11px] font-bold ${
+                                app.status === "approved"
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                  : app.status === "rejected"
+                                  ? "bg-rose-50 text-rose-700 border-rose-200"
+                                  : app.status === "contacted"
+                                  ? "bg-sky-50 text-sky-700 border-sky-200"
+                                  : "bg-amber-50 text-amber-800 border-amber-200"
+                              }`}
+                            >
+                              {app.status === "approved"
+                                ? "Tasdiqlangan"
+                                : app.status === "rejected"
+                                ? "Rad etilgan"
+                                : app.status === "contacted"
+                                ? "Bog'lanildi"
+                                : "Yangi ariza"}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-[11px]">
+                            <div>
+                              <span className="text-slate-400 block">STIR (INN):</span>
+                              <strong className="font-mono text-slate-900">{app.stirInn || "-"}</strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block">MFO / H/R:</span>
+                              <strong className="font-mono text-slate-900 truncate block">
+                                {app.mfo || "-"} {app.bankAccount ? `· ${app.bankAccount}` : ""}
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block">Rahbar & Telefon:</span>
+                              <strong className="text-slate-900">
+                                {app.ownerName} · {app.phone}
+                              </strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block">Manzil & Telegram:</span>
+                              <strong className="text-slate-900">
+                                {app.cityAddress}
+                                {app.telegramUsername ? ` · @${app.telegramUsername}` : ""}
+                              </strong>
+                            </div>
+                          </div>
+
+                          {app.description && (
+                            <p className="text-slate-600">{app.description}</p>
+                          )}
+
+                          {app.status !== "approved" && (
+                            <div className="space-y-2 pt-1">
+                              <input
+                                type="text"
+                                value={appNotes[app.id] ?? app.adminNote ?? ""}
+                                onChange={(e) =>
+                                  setAppNotes((prev) => ({ ...prev, [app.id]: e.target.value }))
+                                }
+                                placeholder="Admin izohi (masalan: qo'ng'iroq qilindi, hujjat tekshirildi)..."
+                                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg"
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={approvingAppId === app.id}
+                                  onClick={async () => {
+                                    setApprovingAppId(app.id);
+                                    try {
+                                      const res = await apiFetch(
+                                        `/api/admin/partner-applications/${app.id}/approve`,
+                                        {
+                                          method: "POST",
+                                          body: JSON.stringify({
+                                            adminNote: appNotes[app.id] || undefined,
+                                          }),
+                                        }
+                                      );
+                                      setApprovedAppResult(res);
+                                      showToast("Ariza tasdiqlandi va himoyali kabinet ochildi!");
+                                      loadAllAdminData("restaurants");
+                                    } catch (err: any) {
+                                      showToast(err.message);
+                                    } finally {
+                                      setApprovingAppId(null);
+                                    }
+                                  }}
+                                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                >
+                                  <FileCheck2 className="w-3.5 h-3.5" />
+                                  <span>
+                                    {approvingAppId === app.id
+                                      ? "Yaratilmoqda..."
+                                      : "Tasdiqlash & Kabinet ochish"}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiFetch(`/api/admin/partner-applications/${app.id}`, {
+                                        method: "PATCH",
+                                        body: JSON.stringify({
+                                          status: "contacted",
+                                          adminNote: appNotes[app.id] || undefined,
+                                        }),
+                                      });
+                                      showToast("Ariza holati 'Bog'lanildi' ga o'zgartirildi");
+                                      loadAllAdminData("restaurants");
+                                    } catch (err: any) {
+                                      showToast(err.message);
+                                    }
+                                  }}
+                                  className="px-3 py-2 bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold rounded-lg cursor-pointer"
+                                >
+                                  Bog&apos;lanildi
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiFetch(`/api/admin/partner-applications/${app.id}`, {
+                                        method: "PATCH",
+                                        body: JSON.stringify({
+                                          status: "rejected",
+                                          adminNote: appNotes[app.id] || "Ma'lumotlar to'liq emas",
+                                        }),
+                                      });
+                                      showToast("Ariza rad etildi");
+                                      loadAllAdminData("restaurants");
+                                    } catch (err: any) {
+                                      showToast(err.message);
+                                    }
+                                  }}
+                                  className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold rounded-lg cursor-pointer"
+                                >
+                                  Rad etish
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 content-start">
+                    {restaurants
+                      .filter((r) => {
+                        if (restaurantFilter === "pending_brand") return r.brandStatus === "pending";
+                        if (restaurantFilter === "verified") return Boolean(r.isVerified);
+                        return true;
+                      })
+                      .map((rest) => {
                       const hasPendingBrand = rest.brandStatus === "pending";
                       const portalUrl =
                         typeof window !== "undefined"
@@ -2602,6 +2953,13 @@ export default function AdminPanel({
                                     ownerUserId: rest.ownerUserId ? String(rest.ownerUserId) : "",
                                     loginUsername: rest.loginUsername || "",
                                     loginPassword: "",
+                                    legalName: rest.legalName || "",
+                                    stirInn: rest.stirInn || "",
+                                    mfo: rest.mfo || "",
+                                    bankAccount: rest.bankAccount || "",
+                                    ownerName: rest.ownerName || "",
+                                    ownerPhone: rest.ownerPhone || "",
+                                    vatRate: String(rest.vatRate ?? 0),
                                     isVerified: Boolean(rest.isVerified),
                                     prepCapacity: String(rest.prepCapacity || 10),
                                     rating: String(rest.rating || "4.9"),
@@ -2632,6 +2990,152 @@ export default function AdminPanel({
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 4C. PARTNER FINANCIAL SETTLEMENTS & PAYOUTS SECTION */}
+          {section === "payouts" && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Hamkorlar bilan Moliyaviy Hisob-Kitob Reestri
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Savdo aylanmasi, platforma komissiyasi va o&apos;tkazilgan to&apos;lovlar balansi
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadCsvFile(
+                      `sweetmarket-payouts-${new Date().toISOString().slice(0, 10)}.csv`,
+                      ["Hamkor", "Yuridik nomi", "STIR", "Buyurtmalar", "Jami savdo", "Komissiya", "Hamkor ulushi", "To'langan", "Qoldiq"],
+                      payoutSummaries.map((s) => [
+                        s.restaurantName,
+                        s.legalName,
+                        s.stirInn || "",
+                        s.ordersCount,
+                        s.grossSales,
+                        s.platformFees,
+                        s.netOwedTotal,
+                        s.paidTotal,
+                        s.balanceDue,
+                      ])
+                    );
+                    showToast("Hisob-kitob CSV fayliga eksport qilindi");
+                  }}
+                  className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>CSV Eksport</span>
+                </button>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <tr>
+                        <th className="px-4 py-3">Hamkor / Yuridik Shaxs</th>
+                        <th className="px-4 py-3 text-right">Buyurtmalar</th>
+                        <th className="px-4 py-3 text-right">Jami Savdo</th>
+                        <th className="px-4 py-3 text-right">Platforma haqi</th>
+                        <th className="px-4 py-3 text-right">Hamkor ulushi</th>
+                        <th className="px-4 py-3 text-right">To&apos;langan</th>
+                        <th className="px-4 py-3 text-right">Qoldiq qarzdorlik</th>
+                        <th className="px-4 py-3 text-right">Amal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {payoutSummaries.map((s) => (
+                        <tr key={s.restaurantId} className="hover:bg-slate-50">
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-slate-900">{s.restaurantName}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {s.legalName} {s.stirInn ? `· STIR: ${s.stirInn}` : ""}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">{s.ordersCount}</td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {Number(s.grossSales || 0).toLocaleString()} so&apos;m
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-500">
+                            {Number(s.platformFees || 0).toLocaleString()} so&apos;m
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums">
+                            {Number(s.netOwedTotal || 0).toLocaleString()} so&apos;m
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-emerald-700 font-semibold tabular-nums">
+                            {Number(s.paidTotal || 0).toLocaleString()} so&apos;m
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-bold text-[#5B2E10] tabular-nums">
+                            {Number(s.balanceDue || 0).toLocaleString()} so&apos;m
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayoutModalTarget(s);
+                                setPayoutAmountInput(String(Math.max(0, Number(s.balanceDue || 0))));
+                                setPayoutNoteInput("");
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-[#5B2E10] hover:bg-[#4D2409] text-white font-semibold cursor-pointer"
+                            >
+                              To&apos;lov qayd etish
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 font-bold text-xs text-slate-800">
+                  O&apos;tkazilgan To&apos;lovlar Tarixi ({payoutRecords.length})
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <tr>
+                        <th className="px-4 py-2.5">Sana</th>
+                        <th className="px-4 py-2.5">Hamkor</th>
+                        <th className="px-4 py-2.5">Davr</th>
+                        <th className="px-4 py-2.5">To&apos;lov usuli</th>
+                        <th className="px-4 py-2.5">Izoh</th>
+                        <th className="px-4 py-2.5 text-right">Summa</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {payoutRecords.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                            Hozircha to&apos;lovlar qayd etilmagan
+                          </td>
+                        </tr>
+                      ) : (
+                        payoutRecords.map((p) => (
+                          <tr key={p.id}>
+                            <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 tabular-nums">
+                              {new Date(p.createdAt).toLocaleString("uz-UZ")}
+                            </td>
+                            <td className="px-4 py-2.5 font-semibold text-slate-900">{p.restaurantName}</td>
+                            <td className="px-4 py-2.5 text-slate-600">{p.periodLabel}</td>
+                            <td className="px-4 py-2.5 text-slate-700">{p.paymentMethod}</td>
+                            <td className="px-4 py-2.5 text-slate-500">{p.referenceNote || "-"}</td>
+                            <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                              {Number(p.amount || 0).toLocaleString()} so&apos;m
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
@@ -4097,6 +4601,100 @@ export default function AdminPanel({
                     <span>{isSendingBroadcast ? "Yuborilmoqda..." : "Telegramda Tarqatish"}</span>
                   </button>
                 </div>
+
+                {/* System Health Diagnostics & Birthday Reminders Scheduler Card */}
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-emerald-600" />
+                      <h2 className="text-sm font-bold text-slate-900">
+                        Tizim Diagnostikasi &amp; Tug&apos;ilgan kun Eslatmalari
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const d = await apiFetch("/api/admin/diagnostics");
+                          setDiagnostics(d.diagnostics || null);
+                          showToast("Diagnostika yangilandi");
+                        } catch (err: any) {
+                          showToast(err.message);
+                        }
+                      }}
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Tekshirish
+                    </button>
+                  </div>
+
+                  {diagnostics && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                        <span className="text-slate-400 block">PostgreSQL DB</span>
+                        <strong className={diagnostics.database?.ok ? "text-emerald-700" : "text-rose-700"}>
+                          {diagnostics.database?.ok
+                            ? `Ulangan (${diagnostics.database?.latencyMs} ms)`
+                            : "Uzilgan"}
+                        </strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                        <span className="text-slate-400 block">AES-256 Shifrlash</span>
+                        <strong className="text-emerald-700">
+                          Faol ({diagnostics.encryption?.encryptedPartnersCount || 0}/
+                          {diagnostics.encryption?.totalPartnersCount || 0})
+                        </strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                        <span className="text-slate-400 block">Runware / Stability / Gemini</span>
+                        <strong className="text-slate-800">
+                          {[
+                            diagnostics.imageAi?.runwareConfigured ? "Runware" : null,
+                            diagnostics.imageAi?.stabilityConfigured ? "Stability" : null,
+                            diagnostics.imageAi?.geminiConfigured ? "Gemini" : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || "Yo'q"}
+                        </strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                        <span className="text-slate-400 block">TolovGo / Vercel Blob</span>
+                        <strong className="text-slate-800">
+                          {diagnostics.tolovgo?.configured ? "TolovGo ✓" : "TolovGo —"} ·{" "}
+                          {diagnostics.blobStorage?.configured ? "Blob ✓" : "Blob —"}
+                        </strong>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 col-span-2 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-slate-400 block">Tug&apos;ilgan kun eslatmalari</span>
+                          <strong className="text-slate-800 tabular-nums">
+                            {diagnostics.remindersCount || 0} ta do&apos;st ro&apos;yxatda
+                          </strong>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isRunningReminders}
+                          onClick={async () => {
+                            setIsRunningReminders(true);
+                            try {
+                              const r = await apiFetch("/api/admin/reminders/run-now", {
+                                method: "POST",
+                              });
+                              showToast(`Tekshirildi: ${r.checked}, Yuborildi: ${r.sent}`);
+                            } catch (err: any) {
+                              showToast(err.message);
+                            } finally {
+                              setIsRunningReminders(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 bg-[#5B2E10] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                        >
+                          {isRunningReminders ? "..." : "Hozir yuborish"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -4316,42 +4914,53 @@ export default function AdminPanel({
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setSelectedOrder(null)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+                disabled={downloadingReceiptId === selectedOrder.id}
+                onClick={() => handleDownloadAdminReceipt(selectedOrder.id)}
+                className="px-3.5 py-2 text-xs font-semibold text-[#5B2E10] bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
-                Bekor qilish
+                <FileText className="w-3.5 h-3.5" />
+                <span>{downloadingReceiptId === selectedOrder.id ? "Yuklanmoqda..." : "PDF Fiskal Chek"}</span>
               </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const res = await apiFetch(`/api/admin/orders/${selectedOrder.id}`, {
-                      method: "PATCH",
-                      body: JSON.stringify({
-                        status: orderEditStatus,
-                        paymentStatus: orderEditPaymentStatus,
-                        courierName: orderEditCourier,
-                        adminNote: orderEditNote,
-                      }),
-                    });
-                    setSelectedOrder(null);
-                    showToast(
-                      res.telegramNotified
-                        ? "Saqlandi va mijozga Telegramda xabar yuborildi!"
-                        : "Buyurtma holati yangilandi!"
-                    );
-                    loadAllAdminData("orders");
-                  } catch (err: any) {
-                    showToast(err.message);
-                  }
-                }}
-                className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] rounded-lg cursor-pointer"
-              >
-                Saqlash & Mijozni Xabardor Qilish
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrder(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await apiFetch(`/api/admin/orders/${selectedOrder.id}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({
+                          status: orderEditStatus,
+                          paymentStatus: orderEditPaymentStatus,
+                          courierName: orderEditCourier,
+                          adminNote: orderEditNote,
+                        }),
+                      });
+                      setSelectedOrder(null);
+                      showToast(
+                        res.telegramNotified
+                          ? "Saqlandi va mijozga Telegramda xabar yuborildi!"
+                          : "Buyurtma holati yangilandi!"
+                      );
+                      loadAllAdminData("orders");
+                    } catch (err: any) {
+                      showToast(err.message);
+                    }
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] rounded-lg cursor-pointer"
+                >
+                  Saqlash & Mijozni Xabardor Qilish
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -4861,6 +5470,167 @@ export default function AdminPanel({
                 className="px-4 py-2 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
               >
                 Narxni Tasdiqlash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* PARTNER APPLICATION APPROVED CREDENTIALS MODAL */}
+      {approvedAppResult && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                <h3 className="text-base font-bold text-slate-900">
+                  Hamkor Kabineti Yaratildi!
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApprovedAppResult(null)}
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2">
+              <div>
+                <span className="text-emerald-800 block text-[11px]">Himoyali kabinet havolasi:</span>
+                <strong className="font-mono text-slate-900 break-all">
+                  {approvedAppResult.fullPortalUrl || approvedAppResult.portalUrl}
+                </strong>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-emerald-200">
+                <div>
+                  <span className="text-emerald-800 block text-[11px]">Login:</span>
+                  <strong className="font-mono text-slate-900">{approvedAppResult.loginUsername}</strong>
+                </div>
+                <div>
+                  <span className="text-emerald-800 block text-[11px]">Vaqtinchalik parol:</span>
+                  <strong className="font-mono text-slate-900">{approvedAppResult.initialPassword}</strong>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(approvedAppResult.welcomeMessage || "");
+                showToast("Hamkor uchun tayyor taklifnoma va kirish ma'lumotlari nusxalandi!");
+              }}
+              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Copy className="w-4 h-4" />
+              <span>Taklifnomani Nusxalash</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* RECORD PARTNER PAYOUT MODAL */}
+      {payoutModalTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Hamkorga To&apos;lov Qayd Etish
+                </h3>
+                <p className="text-slate-500">{payoutModalTarget.restaurantName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPayoutModalTarget(null)}
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">To&apos;lov summasi (so&apos;m)</label>
+                <input
+                  type="number"
+                  min={1000}
+                  value={payoutAmountInput}
+                  onChange={(e) => setPayoutAmountInput(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-bold tabular-nums"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">To&apos;lov usuli</label>
+                  <select
+                    value={payoutMethodInput}
+                    onChange={(e) => setPayoutMethodInput(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                  >
+                    <option value="Bank o'tkazmasi">Bank o&apos;tkazmasi</option>
+                    <option value="Karta / P2P">Karta / P2P</option>
+                    <option value="Naqd">Naqd</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Hisob davri</label>
+                  <input
+                    type="text"
+                    value={payoutPeriodInput}
+                    onChange={(e) => setPayoutPeriodInput(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">To&apos;lov hujjati / izoh</label>
+                <input
+                  type="text"
+                  value={payoutNoteInput}
+                  onChange={(e) => setPayoutNoteInput(e.target.value)}
+                  placeholder="Masalan: To'lov topshiriqnomasi #124"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPayoutModalTarget(null)}
+                className="px-4 py-2 font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="button"
+                disabled={isSubmittingPayout}
+                onClick={async () => {
+                  setIsSubmittingPayout(true);
+                  try {
+                    await apiFetch("/api/admin/payouts", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        restaurantId: payoutModalTarget.restaurantId,
+                        amount: Number(payoutAmountInput),
+                        paymentMethod: payoutMethodInput,
+                        periodLabel: payoutPeriodInput,
+                        referenceNote: payoutNoteInput,
+                      }),
+                    });
+                    setPayoutModalTarget(null);
+                    showToast("To'lov qayd etildi va hamkorga xabar yuborildi!");
+                    loadAllAdminData("payouts");
+                  } catch (err: any) {
+                    showToast(err.message);
+                  } finally {
+                    setIsSubmittingPayout(false);
+                  }
+                }}
+                className="px-4 py-2 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                {isSubmittingPayout ? "Saqlanmoqda..." : "To'lovni Tasdiqlash"}
               </button>
             </div>
           </div>
