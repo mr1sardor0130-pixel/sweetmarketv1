@@ -1273,13 +1273,21 @@ export async function showPartnerCabinet(params: {
     ? "Barcha Hamkor Restoranlar (Admin)"
     : owned.map((r) => escapeTelegramHtml(r.name)).join(", ");
 
+  const firstPortalUrl =
+    publicOrigin && owned.length > 0
+      ? `${publicOrigin.replace(/\/+$/, "")}/partner/${owned[0].slug}`
+      : null;
+
   const caption = [
     `🏪 <b>Restoran Hamkor Kabineti</b>`,
     `📍 <b>Bo'lim:</b> ${restTitle}`,
     ``,
     `🎂 <b>Kutilayotgan AI tort arizalari:</b> ${pendingQuotes.length} ta`,
     `📦 <b>Faol buyurtmalar:</b> ${activeOrders.length} ta`,
-  ].join("\n");
+    firstPortalUrl ? `\n🌐 <b>Veb-kabinet:</b> ${firstPortalUrl}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   await editTelegramMessageCard({
     chatId,
@@ -1293,6 +1301,9 @@ export async function showPartnerCabinet(params: {
       inline_keyboard: [
         [{ text: `🎂 AI Tort Arizalari (${pendingQuotes.length})`, callback_data: "ptr:quotes:0" }],
         [{ text: `📦 Faol Buyurtmalar (${activeOrders.length})`, callback_data: "ptr:orders:0" }],
+        ...(firstPortalUrl
+          ? [[{ text: "🌐 Hamkor Veb-Kabinetini Ochish", web_app: { url: firstPortalUrl } }]]
+          : []),
         [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
       ],
     },

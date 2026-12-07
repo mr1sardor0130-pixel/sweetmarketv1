@@ -1,7 +1,7 @@
 import crypto from "crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
-import { telegramAuthSessions, users } from "../db/schema.ts";
+import { partnerTelegramSessions, restaurants, telegramAuthSessions, users } from "../db/schema.ts";
 import { isEnvAdminTelegramId } from "./auth.ts";
 import {
   clearBotState,
@@ -265,6 +265,115 @@ export async function verifyCodeSessionFromBot(
   return { session, user };
 }
 
+export async function verifyPartnerSessionFromBot(
+  codeOrToken: string,
+  tgUser: VerifiedTelegramUser,
+  expectedPurpose?: "login" | "link" | "recover"
+): Promise<
+  | { ok: true; purpose: string; restaurant: typeof restaurants.$inferSelect }
+  | { ok: false; reason: "not_found" | "expired" | "mismatch" | "inactive" }
+> {
+  if (!isDatabaseConfigured()) return { ok: false, reason: "not_found" };
+  await ensureDatabaseReady();
+  const db = getDb();
+
+  const clean = codeOrToken.trim();
+  const matched = await db
+    .select()
+    .from(partnerTelegramSessions)
+    .where(
+      /^\d{6}$/.test(clean)
+        ? eq(partnerTelegramSessions.code, clean)
+        : eq(partnerTelegramSessions.sessionToken, clean)
+    )
+    .limit(1);
+
+  if (!matched.length) return { ok: false, reason: "not_found" };
+  const session = matched[0];
+  if (expectedPurpose && session.purpose !== expectedPurpose) {
+    return { ok: false, reason: "not_found" };
+  }
+  if (session.status !== "pending" || new Date(session.expiresAt) < new Date()) {
+    return { ok: false, reason: "expired" };
+  }
+
+  const rRows = await db
+    .select()
+    .from(restaurants)
+    .where(eq(restaurants.id, session.restaurantId))
+    .limit(1);
+  if (!rRows.length) return { ok: false, reason: "not_found" };
+  const rest = rRows[0];
+  if (!rest.isActive) return { ok: false, reason: "inactive" };
+
+  const user = await upsertTelegramUser(tgUser);
+  if (user.isBlocked) {
+    return { ok: false, reason: "mismatch" };
+  }
+
+  if (session.purpose === "link") {
+    const updatedRest = await db
+      .update(restaurants)
+      .set({
+        ownerTelegramId: tgUser.id,
+        partnerTelegramUsername: tgUser.username ?? null,
+        ownerUserId: rest.ownerUserId || user.id,
+        updatedAt: new Date(),
+      })
+      .where(eq(restaurants.id, rest.id))
+      .returning();
+
+    await db
+      .update(partnerTelegramSessions)
+      .set({
+        status: "verified",
+        telegramId: tgUser.id,
+        telegramUsername: tgUser.username ?? null,
+        firstName: tgUser.firstName,
+      })
+      .where(eq(partnerTelegramSessions.id, session.id));
+
+    return { ok: true, purpose: "link", restaurant: updatedRest[0] || rest };
+  }
+
+  // For login or recover, verify caller is the linked ownerTelegramId (or ENV admin if explicitly allowed? No, strict ownerTelegramId match!)
+  if (!rest.ownerTelegramId || rest.ownerTelegramId.trim() !== tgUser.id) {
+    await db
+      .update(partnerTelegramSessions)
+      .set({
+        status: "mismatch",
+        telegramId: tgUser.id,
+        telegramUsername: tgUser.username ?? null,
+        firstName: tgUser.firstName,
+      })
+      .where(eq(partnerTelegramSessions.id, session.id));
+    return { ok: false, reason: "mismatch" };
+  }
+
+  // Keep username fresh on verified owner check
+  if ((tgUser.username ?? null) !== rest.partnerTelegramUsername) {
+    await db
+      .update(restaurants)
+      .set({
+        partnerTelegramUsername: tgUser.username ?? null,
+        updatedAt: new Date(),
+      })
+      .where(eq(restaurants.id, rest.id));
+  }
+
+  await db
+    .update(partnerTelegramSessions)
+    .set({
+      status: "verified",
+      telegramId: tgUser.id,
+      telegramUsername: tgUser.username ?? null,
+      firstName: tgUser.firstName,
+    })
+    .where(and(eq(partnerTelegramSessions.id, session.id), eq(partnerTelegramSessions.status, "pending")));
+
+  return { ok: true, purpose: session.purpose, restaurant: rest };
+}
+
 export async function handleTelegramUpdate(update: any, publicOrigin: string | null) {
   // 1. Inline callback queries
   if (update?.callback_query) {
@@ -379,6 +488,50 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
       );
       return { handled: true, action: "contact_link_prompt" };
     }
+    if (arg.startsWith("partner_link_") || arg.startsWith("partner_auth_") || arg.startsWith("partner_recover_")) {
+      const expectedPurpose = arg.startsWith("partner_link_")
+        ? "link"
+        : arg.startsWith("partner_auth_")
+        ? "login"
+        : "recover";
+      const code = arg
+        .replace(/^partner_(link|auth|recover)_/, "")
+        .trim();
+      const result = await verifyPartnerSessionFromBot(code, tgUser, expectedPurpose);
+      if (result.ok) {
+        const rest = result.restaurant;
+        const portalUrl = publicOrigin ? `${publicOrigin.replace(/\/+$/, "")}/partner/${rest.slug}` : null;
+        if (result.purpose === "link") {
+          await sendTelegramMessage(
+            chatId,
+            `✅ <b>Telegram hisobingiz Hamkor Kabinetiga ulandi!</b>\n\n🏪 Restoran: <b>${escapeTelegramHtml(rest.name)}</b> (/${escapeTelegramHtml(rest.slug)})\n🔐 Endi parolsiz Telegram Auth orqali kirish, OTP himoya kodlarini olish va login/parolni tiklash ishlaydi.${portalUrl ? `\n\n🔗 Kabinet: ${portalUrl}` : ""}`,
+            { reply_markup: webAppMarkup }
+          );
+        } else if (result.purpose === "login") {
+          await sendTelegramMessage(
+            chatId,
+            `🔓 <b>Hamkor kabinetiga kirish tasdiqlandi!</b>\n\n🏪 <b>${escapeTelegramHtml(rest.name)}</b>\nBrauzer sahifasiga qayting — kabinetingiz avtomatik ochiladi.`,
+            { reply_markup: webAppMarkup }
+          );
+        } else {
+          await sendTelegramMessage(
+            chatId,
+            `🔑 <b>Kabinetni tiklash tasdiqlandi!</b>\n\n🏪 <b>${escapeTelegramHtml(rest.name)}</b>\n👤 Hamkor loginingiz: <code>${escapeTelegramHtml(rest.loginUsername || "hali yaratilmagan")}</code>\n\nEndi brauzer sahifasida yangi parol (va xohlasangiz yangi login) o'rnatishingiz mumkin.`,
+            { reply_markup: webAppMarkup }
+          );
+        }
+        return { handled: true, action: `partner_${expectedPurpose}_verified` };
+      }
+
+      const reasonMsg =
+        result.reason === "mismatch"
+          ? "⛔ Bu Telegram hisobi ushbu restoran kabinetiga ulanmagan. Faqat ulangan hamkor Telegram akkaunti orqali tasdiqlash mumkin."
+          : result.reason === "inactive"
+          ? "⛔ Ushbu restoran kabineti vaqtincha faol emas."
+          : "⚠️ Ushbu tasdiqlash havolasi eskirgan yoki allaqachon ishlatilgan. Sahifadan yangi so'rov yuboring.";
+      await sendTelegramMessage(chatId, reasonMsg, { reply_markup: webAppMarkup });
+      return { handled: true, action: `partner_${expectedPurpose}_${result.reason}` };
+    }
     if (arg.startsWith("auth_")) {
       const code = arg.slice(5).trim();
       const verified = await verifyCodeSessionFromBot(code, tgUser);
@@ -435,7 +588,7 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     return flowResult;
   }
 
-  // 2e. 6-digit login code sent directly when user is idle
+  // 2e. 6-digit login/partner code sent directly when user is idle
   if (/^\d{6}$/.test(text)) {
     const verified = await verifyCodeSessionFromBot(text, tgUser);
     if (verified) {
@@ -446,6 +599,29 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
       );
       return { handled: true, action: "code_verified" };
     }
+
+    const partnerResult = await verifyPartnerSessionFromBot(text, tgUser);
+    if (partnerResult.ok) {
+      const rest = partnerResult.restaurant;
+      await sendTelegramMessage(
+        chatId,
+        `✅ <b>Hamkor kodi (${text}) tasdiqlandi!</b>\n\n🏪 <b>${escapeTelegramHtml(rest.name)}</b>\n${
+          partnerResult.purpose === "recover" && rest.loginUsername
+            ? `👤 Hamkor loginingiz: <code>${escapeTelegramHtml(rest.loginUsername)}</code>\n`
+            : ""
+        }Brauzer sahifasiga qayting — jarayon avtomatik davom etadi.`,
+        { reply_markup: webAppMarkup }
+      );
+      return { handled: true, action: "partner_code_verified" };
+    }
+    if (partnerResult.reason === "mismatch") {
+      await sendTelegramMessage(
+        chatId,
+        "⛔ Bu 6 xonali hamkor kodi faqat ushbu restoranga ulangan Telegram egasi tomonidan tasdiqlanishi mumkin."
+      );
+      return { handled: true, action: "partner_code_mismatch" };
+    }
+
     await sendTelegramMessage(
       chatId,
       "❌ Bu 6 xonali kod topilmadi yoki muddati tugagan. Iltimos, ilovadan yangi kod oling."

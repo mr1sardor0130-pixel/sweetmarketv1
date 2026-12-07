@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   Edit3,
   ExternalLink,
   FileText,
@@ -15,6 +16,7 @@ import {
   LayoutDashboard,
   LayoutGrid,
   List,
+  Lock,
   LogOut,
   MapPin,
   Menu,
@@ -24,17 +26,23 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Send,
   Settings,
+  Shield,
+  ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   Store,
   Trash2,
   Truck,
+  UserCheck,
   X,
 } from "lucide-react";
 import { toSafeHref, toSafeTelHref } from "../lib/safeUrl";
+import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
 
-type PartnerSection = "overview" | "products" | "quotes" | "orders" | "systems";
+type PartnerSection = "overview" | "products" | "quotes" | "orders" | "systems" | "profile";
 
 interface PartnerPortalProps {
   slug: string;
@@ -57,6 +65,7 @@ const SECTION_TITLES: Record<PartnerSection, string> = {
   quotes: "AI Tort Arizalari",
   orders: "Buyurtmalar (Zakazlar)",
   systems: "Tizimlar va Yetkazish",
+  profile: "Profil va Xavfsizlik",
 };
 
 const ORDER_STATUS_META: Record<string, { label: string; colorClass: string }> = {
@@ -92,18 +101,59 @@ const DEFAULT_ADMIN_STANDARD: AdminDeliveryStandard = {
 };
 
 export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps) {
+  const [activeSlug, setActiveSlug] = useState<string>(slug);
+  useEffect(() => {
+    setActiveSlug(slug);
+  }, [slug]);
+
   const [partnerToken, setPartnerToken] = useState<string | null>(null);
   const [authenticated, setAuthenticated] = useState<boolean>(false);
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
 
+  const [directoryRestaurants, setDirectoryRestaurants] = useState<any[]>([]);
   const [publicInfo, setPublicInfo] = useState<any | null>(null);
   const [notFoundError, setNotFoundError] = useState<string | null>(null);
 
-  // Login form state
+  // Login / OTP / Telegram Auth / Recovery state
+  const [authTab, setAuthTab] = useState<"password" | "telegram" | "recovery">("password");
   const [loginInput, setLoginInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  // OTP Step 2 state
+  const [otpChallenge, setOtpChallenge] = useState<{
+    challengeToken: string;
+    otpMethod: string;
+    telegramSent: boolean;
+  } | null>(null);
+  const [otpCodeInput, setOtpCodeInput] = useState("");
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+
+  // Telegram Auth Login polling state
+  const [tgLoginSession, setTgLoginSession] = useState<{
+    code: string;
+    sessionToken: string;
+    deepLink: string | null;
+    botUsername: string | null;
+  } | null>(null);
+  const [isCreatingTgLogin, setIsCreatingTgLogin] = useState(false);
+
+  // Password / Login Recovery state
+  const [recoveryCodeSent, setRecoveryCodeSent] = useState(false);
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState("");
+  const [recoveryTgSession, setRecoveryTgSession] = useState<{
+    code: string;
+    sessionToken: string;
+    deepLink: string | null;
+  } | null>(null);
+  const [recoveryVerified, setRecoveryVerified] = useState<{
+    recoveryToken: string;
+    revealedUsername: string | null;
+  } | null>(null);
+  const [recoveryNewUsername, setRecoveryNewUsername] = useState("");
+  const [recoveryNewPassword, setRecoveryNewPassword] = useState("");
+  const [isRecovering, setIsRecovering] = useState(false);
 
   // Workspace data
   const [section, setSection] = useState<PartnerSection>("overview");
@@ -183,6 +233,48 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     specialtiesText: "",
   });
 
+  // Partner Profile, Legal/Tax Details, Telegram Link & OTP Security State
+  const [profileForm, setProfileForm] = useState({
+    ownerName: "",
+    ownerPhone: "",
+    legalName: "",
+    stirInn: "",
+    mfo: "",
+    bankAccount: "",
+    vatRate: "0",
+    fiscalTerminalId: "",
+    address: "",
+    phone: "",
+  });
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+
+  const [credForm, setCredForm] = useState({
+    loginUsername: "",
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+  });
+  const [isSavingCreds, setIsSavingCreds] = useState(false);
+
+  const [tgLinkSession, setTgLinkSession] = useState<{
+    code: string;
+    sessionToken: string;
+    deepLink: string | null;
+    botUsername: string | null;
+  } | null>(null);
+  const [isCreatingTgLink, setIsCreatingTgLink] = useState(false);
+
+  const [totpSetupData, setTotpSetupData] = useState<{
+    secret: string;
+    qrDataUrl: string;
+    telegramSent: boolean;
+  } | null>(null);
+  const [totpVerifyCode, setTotpVerifyCode] = useState("");
+  const [isSettingUpTotp, setIsSettingUpTotp] = useState(false);
+  const [otpDisablePassword, setOtpDisablePassword] = useState("");
+  const [isUpdatingOtpConfig, setIsUpdatingOtpConfig] = useState(false);
+  const [downloadingPdfOrderId, setDownloadingPdfOrderId] = useState<number | null>(null);
+
   const logoFileRef = useRef<HTMLInputElement | null>(null);
   const bannerFileRef = useRef<HTMLInputElement | null>(null);
   const productFileRef = useRef<HTMLInputElement | null>(null);
@@ -241,6 +333,22 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
           ? data.restaurant.specialties.join(", ")
           : "",
       });
+      setProfileForm({
+        ownerName: data.restaurant.ownerName || "",
+        ownerPhone: data.restaurant.ownerPhone || "",
+        legalName: data.restaurant.legalName || data.restaurant.name || "",
+        stirInn: data.restaurant.stirInn || "",
+        mfo: data.restaurant.mfo || "",
+        bankAccount: data.restaurant.bankAccount || "",
+        vatRate: String(data.restaurant.vatRate ?? 0),
+        fiscalTerminalId: data.restaurant.fiscalTerminalId || "",
+        address: data.restaurant.address || "",
+        phone: data.restaurant.phone || "",
+      });
+      setCredForm((prev) => ({
+        ...prev,
+        loginUsername: data.restaurant.loginUsername || "",
+      }));
     }
     if (data.adminDeliveryStandard) {
       setAdminStandard(data.adminDeliveryStandard);
@@ -256,7 +364,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     if (!silent) setLoading(true);
     try {
       const data = await partnerFetch("/api/partner/portal/me");
-      if (data.restaurant?.slug && data.restaurant.slug.toLowerCase() !== slug.toLowerCase()) {
+      if (data.restaurant?.slug && data.restaurant.slug.toLowerCase() !== activeSlug.toLowerCase()) {
         setAuthenticated(false);
         return;
       }
@@ -274,8 +382,21 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     const boot = async () => {
       setCheckingSession(true);
       setNotFoundError(null);
+      setAuthenticated(false);
+      setOtpChallenge(null);
+      setTgLoginSession(null);
+      setRecoveryVerified(null);
       try {
-        const pubRes = await fetch(`/api/partner/portal/public/${encodeURIComponent(slug)}`, {
+        if (activeSlug === "partner") {
+          const dirRes = await fetch("/api/partner/portal/directory", { credentials: "include" });
+          const dirData = await dirRes.json().catch(() => ({}));
+          if (!cancelled) {
+            setDirectoryRestaurants(Array.isArray(dirData.restaurants) ? dirData.restaurants : []);
+          }
+          return;
+        }
+
+        const pubRes = await fetch(`/api/partner/portal/public/${encodeURIComponent(activeSlug)}`, {
           credentials: "include",
         });
         const pubData = await pubRes.json().catch(() => ({}));
@@ -291,7 +412,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
         });
         if (meRes.ok) {
           const meData = await meRes.json();
-          if (meData.restaurant?.slug?.toLowerCase() === slug.toLowerCase()) {
+          if (meData.restaurant?.slug?.toLowerCase() === activeSlug.toLowerCase()) {
             if (!cancelled) {
               applyWorkspaceData(meData);
               setAuthenticated(true);
@@ -308,7 +429,140 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [activeSlug]);
+
+  // Poll Telegram Auth login session when active
+  useEffect(() => {
+    if (!tgLoginSession || authenticated) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/partner/portal/auth/telegram/status?sessionToken=${encodeURIComponent(
+            tgLoginSession.sessionToken
+          )}`,
+          { credentials: "include" }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (data.status === "verified" && data.token) {
+          setPartnerToken(data.token);
+          setTgLoginSession(null);
+          const meRes = await fetch("/api/partner/portal/me", {
+            headers: {
+              "X-Requested-With": "XMLHttpRequest",
+              Authorization: `Bearer ${data.token}`,
+            },
+            credentials: "include",
+          });
+          if (meRes.ok) {
+            applyWorkspaceData(await meRes.json());
+          }
+          setAuthenticated(true);
+          showToast("Telegram Auth orqali muvaffaqiyatli kirdingiz!");
+        } else if (data.status === "mismatch") {
+          setTgLoginSession(null);
+          setLoginError(
+            data.error || "Bu Telegram akkaunti ushbu restoran egasiga tegishli emas."
+          );
+        } else if (data.status === "expired") {
+          setTgLoginSession(null);
+          setLoginError("Telegram tasdiqlash kodi muddati tugadi. Qayta urining.");
+        }
+      } catch {
+        // Retry on next tick
+      }
+    }, 2200);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [tgLoginSession, authenticated]);
+
+  // Poll Recovery Telegram Auth session when active
+  useEffect(() => {
+    if (!recoveryTgSession || recoveryVerified || authenticated) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/partner/portal/recovery/poll?sessionToken=${encodeURIComponent(
+            recoveryTgSession.sessionToken
+          )}`,
+          { credentials: "include" }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (data.status === "verified" && data.recoveryToken) {
+          setRecoveryTgSession(null);
+          setRecoveryVerified({
+            recoveryToken: data.recoveryToken,
+            revealedUsername: data.revealedUsername || null,
+          });
+          setRecoveryNewUsername(data.revealedUsername || "");
+          showToast("Telegram tasdiqlandi! Endi yangi parol o'rnating.");
+        } else if (data.status === "mismatch" || data.status === "expired") {
+          setRecoveryTgSession(null);
+          setLoginError(data.error || "Tiklash so'rovi muddati tugadi yoki rad etildi.");
+        }
+      } catch {
+        // Retry
+      }
+    }, 2200);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [recoveryTgSession, recoveryVerified, authenticated]);
+
+  // Poll Telegram Linking session from inside Partner Profile
+  useEffect(() => {
+    if (!tgLinkSession || !authenticated) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const data = await partnerFetch(
+          `/api/partner/portal/security/telegram/link/status?sessionToken=${encodeURIComponent(
+            tgLinkSession.sessionToken
+          )}`
+        );
+        if (cancelled) return;
+        if (data.status === "verified" && data.restaurant) {
+          setTgLinkSession(null);
+          setRestaurant(data.restaurant);
+          showToast("Telegram hisobingiz kabinetga muvaffaqiyatli ulandi!");
+        } else if (data.status === "expired") {
+          setTgLinkSession(null);
+          showToast("Telegram ulash havolasi muddati tugadi.");
+        }
+      } catch {
+        // Retry
+      }
+    }, 2200);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [tgLinkSession, authenticated]);
+
+  const completeLoginWithToken = async (token: string, toastMsg: string) => {
+    setPartnerToken(token);
+    setPasswordInput("");
+    setOtpCodeInput("");
+    setOtpChallenge(null);
+    const meRes = await fetch("/api/partner/portal/me", {
+      headers: {
+        "X-Requested-With": "XMLHttpRequest",
+        Authorization: `Bearer ${token}`,
+      },
+      credentials: "include",
+    });
+    if (meRes.ok) {
+      applyWorkspaceData(await meRes.json());
+    }
+    setAuthenticated(true);
+    showToast(toastMsg);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -323,7 +577,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
         },
         credentials: "include",
         body: JSON.stringify({
-          slug,
+          slug: activeSlug,
           login: loginInput.trim(),
           password: passwordInput,
         }),
@@ -333,24 +587,188 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
         setLoginError(data.error || "Login yoki parol noto'g'ri.");
         return;
       }
-      setPartnerToken(data.token);
-      setPasswordInput("");
-      const meRes = await fetch("/api/partner/portal/me", {
-        headers: {
-          "X-Requested-With": "XMLHttpRequest",
-          Authorization: `Bearer ${data.token}`,
-        },
-        credentials: "include",
-      });
-      if (meRes.ok) {
-        applyWorkspaceData(await meRes.json());
+      if (data.requiresOtp && data.challengeToken) {
+        setOtpChallenge({
+          challengeToken: data.challengeToken,
+          otpMethod: data.otpMethod || "telegram",
+          telegramSent: Boolean(data.telegramSent),
+        });
+        setOtpCodeInput("");
+        return;
       }
-      setAuthenticated(true);
-      showToast("Do'kon kabinetiga xush kelibsiz!");
+      await completeLoginWithToken(data.token, "Do'kon kabinetiga xush kelibsiz!");
     } catch {
       setLoginError("Serverga ulanib bo'lmadi.");
     } finally {
       setIsLoggingIn(false);
+    }
+  };
+
+  const handleVerifyOtpLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otpChallenge) return;
+    setLoginError(null);
+    setIsVerifyingOtp(true);
+    try {
+      const res = await fetch("/api/partner/portal/login/verify-otp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          challengeToken: otpChallenge.challengeToken,
+          otpCode: otpCodeInput.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoginError(data.error || "OTP kodi noto'g'ri.");
+        return;
+      }
+      await completeLoginWithToken(data.token, "2FA OTP tasdiqlandi! Kabinet ochildi.");
+    } catch {
+      setLoginError("OTP tasdiqlashda xatolik yuz berdi.");
+    } finally {
+      setIsVerifyingOtp(false);
+    }
+  };
+
+  const startPartnerTelegramLogin = async () => {
+    setLoginError(null);
+    setIsCreatingTgLogin(true);
+    try {
+      const res = await fetch("/api/partner/portal/auth/telegram/create", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({ slug: activeSlug }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoginError(data.error || "Telegram Auth boshlab bo'lmadi.");
+        return;
+      }
+      setTgLoginSession(data);
+    } catch {
+      setLoginError("Serverga ulanib bo'lmadi.");
+    } finally {
+      setIsCreatingTgLogin(false);
+    }
+  };
+
+  const handleStartRecovery = async (mode: "telegram_code" | "telegram_auth") => {
+    setLoginError(null);
+    setIsRecovering(true);
+    try {
+      const res = await fetch("/api/partner/portal/recovery/start", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({ slug: activeSlug, mode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoginError(data.error || "Tiklash so'rovini yuborib bo'lmadi.");
+        return;
+      }
+      if (mode === "telegram_auth") {
+        setRecoveryTgSession(data);
+        setRecoveryCodeSent(false);
+      } else {
+        setRecoveryCodeSent(true);
+        setRecoveryTgSession(null);
+      }
+    } catch {
+      setLoginError("Serverga ulanib bo'lmadi.");
+    } finally {
+      setIsRecovering(false);
+    }
+  };
+
+  const handleConfirmRecoveryCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    setIsRecovering(true);
+    try {
+      const res = await fetch("/api/partner/portal/recovery/confirm-code", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({ slug: activeSlug, code: recoveryCodeInput.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoginError(data.error || "Tiklash kodi noto'g'ri.");
+        return;
+      }
+      setRecoveryVerified({
+        recoveryToken: data.recoveryToken,
+        revealedUsername: data.revealedUsername || null,
+      });
+      setRecoveryNewUsername(data.revealedUsername || "");
+    } catch {
+      setLoginError("Tiklash kodini tekshirib bo'lmadi.");
+    } finally {
+      setIsRecovering(false);
+    }
+  };
+
+  const handleCompleteRecoveryReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recoveryVerified) return;
+    setLoginError(null);
+    setIsRecovering(true);
+    try {
+      const res = await fetch("/api/partner/portal/recovery/reset", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          slug: activeSlug,
+          recoveryToken: recoveryVerified.recoveryToken,
+          newUsername: recoveryNewUsername.trim() || undefined,
+          newPassword: recoveryNewPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoginError(data.error || "Parolni yangilab bo'lmadi.");
+        return;
+      }
+      setRecoveryVerified(null);
+      setRecoveryNewPassword("");
+      await completeLoginWithToken(data.token, "Login va parol tiklandi! Kabinetga kirdingiz.");
+    } catch {
+      setLoginError("Serverga ulanib bo'lmadi.");
+    } finally {
+      setIsRecovering(false);
+    }
+  };
+
+  const handleDownloadOrderPdfReceipt = async (orderId: number) => {
+    setDownloadingPdfOrderId(orderId);
+    try {
+      const data = await partnerFetch(`/api/partner/portal/orders/${orderId}/receipt`);
+      await downloadOfficialReceiptPdf(data.receipt);
+      showToast(`Rasmiy fiskal chek (${data.receipt.receiptNumber}.pdf) yuklab olindi!`);
+    } catch (err: any) {
+      showToast(err.message || "PDF chekni yuklab bo'lmadi.");
+    } finally {
+      setDownloadingPdfOrderId(null);
     }
   };
 
@@ -363,6 +781,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     setPartnerToken(null);
     setAuthenticated(false);
     setRestaurant(null);
+    setOtpChallenge(null);
   };
 
   const uploadImage = async (
@@ -582,7 +1001,69 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     );
   }
 
-  // Partner Login Gate
+  // Partner Directory selector when visiting /partner without a store slug
+  if (activeSlug === "partner") {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] flex flex-col justify-center items-center p-4 sm:p-8">
+        <div className="w-full max-w-2xl bg-white border border-[#E6DFD6] rounded-2xl p-6 sm:p-8 space-y-6">
+          <div className="flex items-center justify-between gap-4 border-b border-[#F0EAE2] pb-4">
+            <div>
+              <h1 className="text-lg font-bold text-[#23140B]">Hamkor Do&apos;konlar Kabineti</h1>
+              <p className="text-xs text-[#6E5647] mt-0.5">
+                Kirish uchun o&apos;zingizning restoran yoki qandolatxonangizni tanlang
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onExitPortal}
+              className="px-3 py-1.5 rounded-lg border border-[#E6DFD6] text-xs font-semibold text-[#5D473A] hover:bg-[#FAF6F0] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Asosiy do&apos;kon</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {directoryRestaurants.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.history.pushState({}, "", `/partner/${r.slug}`);
+                  }
+                  setActiveSlug(r.slug);
+                }}
+                className="p-4 rounded-xl border border-[#E6DFD6] bg-[#FAF8F5] hover:bg-[#F4ECE2] text-left flex items-center gap-3 transition cursor-pointer"
+              >
+                {r.logoUrl ? (
+                  <img
+                    src={r.logoUrl}
+                    alt={r.name}
+                    referrerPolicy="no-referrer"
+                    className="w-11 h-11 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-lg bg-[#4B2510] text-white flex items-center justify-center font-bold text-xs shrink-0">
+                    {String(r.name || "R").slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1">
+                    <span className="font-bold text-sm text-[#23140B] truncate">{r.name}</span>
+                    {r.isVerified && <BadgeCheck className="w-4 h-4 text-sky-600 shrink-0" />}
+                  </div>
+                  <div className="text-[11px] font-mono text-[#8A6D5B] truncate">/{r.slug}</div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Partner Login Gate (Admin passcode-free, supports OTP 2FA, Telegram Auth, and Self-Service Recovery)
   if (!authenticated || !restaurant) {
     return (
       <div className="min-h-screen bg-[#FAF8F5] flex flex-col justify-center items-center p-4 sm:p-6">
@@ -597,7 +1078,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               />
             </div>
           )}
-          <div className="p-6 sm:p-8 space-y-6">
+          <div className="p-6 sm:p-8 space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 {publicInfo?.logoUrl ? (
@@ -609,19 +1090,19 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                   />
                 ) : (
                   <div className="w-12 h-12 rounded-xl bg-[#4B2510] text-white flex items-center justify-center font-bold shrink-0">
-                    {String(publicInfo?.name || slug).slice(0, 2).toUpperCase()}
+                    {String(publicInfo?.name || activeSlug).slice(0, 2).toUpperCase()}
                   </div>
                 )}
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <h1 className="text-lg font-bold text-[#23140B] truncate">
-                      {publicInfo?.name || slug}
+                      {publicInfo?.name || activeSlug}
                     </h1>
                     {publicInfo?.isVerified && (
                       <BadgeCheck className="w-4 h-4 text-sky-600 shrink-0" />
                     )}
                   </div>
-                  <p className="text-xs text-[#8A6D5B] font-mono truncate">/{slug}</p>
+                  <p className="text-xs text-[#8A6D5B] font-mono truncate">/{activeSlug}</p>
                 </div>
               </div>
               <button
@@ -634,60 +1115,441 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               </button>
             </div>
 
-            <div className="border-t border-[#F0EAE2] pt-4 space-y-1">
-              <h2 className="text-sm font-bold text-[#23140B]">Do&apos;kon Hamkor Kabinetiga Kirish</h2>
-              <p className="text-xs text-[#6E5647]">
-                Admin tomonidan berilgan login va parolni kiriting. Sessiya xavfsiz cookie orqali saqlanadi.
-              </p>
-            </div>
-
-            {!publicInfo?.hasLoginConfigured && (
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
-                Bu restoran uchun hali Admin paneldan login va parol yaratilmagan. Administratorga murojaat qiling.
+            {!otpChallenge && (
+              <div className="grid grid-cols-3 gap-1 p-1 bg-[#FAF8F5] border border-[#E6DFD6] rounded-xl text-[11.5px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab("password");
+                    setLoginError(null);
+                  }}
+                  className={`py-2 rounded-lg transition cursor-pointer whitespace-nowrap ${
+                    authTab === "password"
+                      ? "bg-[#4B2510] text-white"
+                      : "text-[#5D473A] hover:text-[#23140B]"
+                  }`}
+                >
+                  Login / Parol
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab("telegram");
+                    setLoginError(null);
+                  }}
+                  className={`py-2 rounded-lg transition cursor-pointer whitespace-nowrap ${
+                    authTab === "telegram"
+                      ? "bg-[#4B2510] text-white"
+                      : "text-[#5D473A] hover:text-[#23140B]"
+                  }`}
+                >
+                  Telegram Auth
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab("recovery");
+                    setLoginError(null);
+                  }}
+                  className={`py-2 rounded-lg transition cursor-pointer whitespace-nowrap ${
+                    authTab === "recovery"
+                      ? "bg-[#4B2510] text-white"
+                      : "text-[#5D473A] hover:text-[#23140B]"
+                  }`}
+                >
+                  Tiklash
+                </button>
               </div>
             )}
 
-            <form onSubmit={handleLogin} className="space-y-4 text-xs">
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1.5">Hamkor Login</label>
-                <input
-                  required
-                  value={loginInput}
-                  onChange={(e) => setLoginInput(e.target.value)}
-                  placeholder="Masalan: zira_admin"
-                  className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4B2510] font-mono"
-                />
-              </div>
+            {/* OTP 2FA Step 2 */}
+            {otpChallenge ? (
+              <form onSubmit={handleVerifyOtpLogin} className="space-y-4 text-xs">
+                <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>Ikki bosqichli OTP tasdiqlash</span>
+                  </div>
+                  <p className="text-[11px]">
+                    {otpChallenge.otpMethod === "totp"
+                      ? "Google Authenticator / Authy ilovasidagi 6 xonali kodni kiriting."
+                      : otpChallenge.otpMethod === "both"
+                      ? "Telegram botga yuborilgan yoki Authenticator ilovasidagi 6 xonali kodni kiriting."
+                      : "Telegram botingizga yuborilgan 6 xonali bir martalik OTP kodini kiriting."}
+                  </p>
+                </div>
 
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1.5">Parol</label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2" />
+                <div>
+                  <label className="block font-semibold text-[#3B1B0B] mb-1.5">
+                    6 xonali OTP kodi
+                  </label>
                   <input
                     required
-                    type="password"
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pl-9 pr-3.5 py-2.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4B2510]"
+                    autoFocus
+                    maxLength={6}
+                    inputMode="numeric"
+                    value={otpCodeInput}
+                    onChange={(e) => setOtpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full px-4 py-3 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono text-center text-lg tracking-[0.4em] font-bold focus:outline-none focus:ring-2 focus:ring-[#4B2510]"
                   />
                 </div>
-              </div>
 
-              {loginError && (
-                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-medium">
-                  {loginError}
+                {loginError && (
+                  <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-medium">
+                    {loginError}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtpChallenge(null);
+                      setOtpCodeInput("");
+                      setLoginError(null);
+                    }}
+                    className="px-3.5 py-2.5 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] font-semibold text-[#5D473A] cursor-pointer"
+                  >
+                    Orqaga
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isVerifyingOtp || otpCodeInput.length < 6}
+                    className="flex-1 py-2.5 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {isVerifyingOtp ? "Tekshirilmoqda..." : "Tasdiqlash va Kirish"}
+                  </button>
                 </div>
-              )}
 
-              <button
-                type="submit"
-                disabled={isLoggingIn}
-                className="w-full py-2.5 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg transition cursor-pointer disabled:opacity-50"
-              >
-                {isLoggingIn ? "Tekshirilmoqda..." : "Kabinetni Ochish"}
-              </button>
-            </form>
+                {(otpChallenge.otpMethod === "telegram" || otpChallenge.otpMethod === "both") && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await fetch("/api/partner/portal/login/resend-otp", {
+                          method: "POST",
+                          headers: {
+                            "Content-Type": "application/json",
+                            "X-Requested-With": "XMLHttpRequest",
+                          },
+                          body: JSON.stringify({ challengeToken: otpChallenge.challengeToken }),
+                        });
+                        if (res.ok) showToast("Yangi OTP kodi Telegram botga yuborildi!");
+                      } catch {
+                        showToast("Kod yuborib bo'lmadi");
+                      }
+                    }}
+                    className="w-full text-center text-[11px] font-semibold text-[#4B2510] hover:underline cursor-pointer"
+                  >
+                    Telegram botga yangi OTP kod yuborish
+                  </button>
+                )}
+              </form>
+            ) : authTab === "password" ? (
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-bold text-[#23140B]">
+                    Hamkor Kabinetiga Kirish
+                  </h2>
+                  <p className="text-xs text-[#6E5647]">
+                    Admin parolisiz — o&apos;z shaxsiy hamkor login va parolingiz bilan kiring.
+                    {publicInfo?.partnerOtpEnabled ? " (OTP himoyasi faol)" : ""}
+                  </p>
+                </div>
+
+                {!publicInfo?.hasLoginConfigured && (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+                    {publicInfo?.hasTelegramLinked
+                      ? "Login/parol hali o'rnatilmagan. Telegram Auth orqali kirib profilingizda o'zingiz o'rnating."
+                      : "Ushbu restoran uchun hali login yaratilmagan. Admin yoki Telegram ulash orqali faollashtiring."}
+                  </div>
+                )}
+
+                <form onSubmit={handleLogin} className="space-y-3.5 text-xs">
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1.5">Hamkor Login</label>
+                    <input
+                      required
+                      value={loginInput}
+                      onChange={(e) => setLoginInput(e.target.value)}
+                      placeholder="Masalan: zira_admin"
+                      className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4B2510] font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="font-semibold text-[#3B1B0B]">Parol</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthTab("recovery");
+                          setLoginError(null);
+                        }}
+                        className="text-[11px] font-semibold text-[#4B2510] hover:underline cursor-pointer"
+                      >
+                        Login yoki parolni unutdingizmi?
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        required
+                        type="password"
+                        value={passwordInput}
+                        onChange={(e) => setPasswordInput(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full pl-9 pr-3.5 py-2.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4B2510]"
+                      />
+                    </div>
+                  </div>
+
+                  {loginError && (
+                    <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-medium">
+                      {loginError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isLoggingIn}
+                    className="w-full py-2.5 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg transition cursor-pointer disabled:opacity-50"
+                  >
+                    {isLoggingIn ? "Tekshirilmoqda..." : "Kabinetni Ochish"}
+                  </button>
+                </form>
+              </div>
+            ) : authTab === "telegram" ? (
+              <div className="space-y-4 text-xs">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-bold text-[#23140B]">
+                    Telegram Auth orqali tezkor kirish
+                  </h2>
+                  <p className="text-[#6E5647]">
+                    Kabinetga ulangan Telegram hisobingiz bilan parolsiz va xavfsiz kiring.
+                  </p>
+                </div>
+
+                {!publicInfo?.hasTelegramLinked ? (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1.5">
+                    <p className="font-semibold">Telegram hali ulanmagan</p>
+                    <p className="text-[11px]">
+                      Avval Login/Parol bilan kabinetga kirib, <b>Profil va Xavfsizlik</b> bo&apos;limidan
+                      Telegram hisobingizni bog&apos;lab qo&apos;ying — shundan keyin istalgan vaqt 1 bosishda
+                      kirishingiz mumkin.
+                    </p>
+                  </div>
+                ) : tgLoginSession ? (
+                  <div className="p-4 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] space-y-3 text-center">
+                    <div className="text-[11px] font-semibold text-[#6E5647]">
+                      Tasdiqlash kodi (yoki quyidagi tugmani bosing):
+                    </div>
+                    <div className="font-mono text-2xl font-bold tracking-[0.25em] text-[#4B2510]">
+                      {tgLoginSession.code}
+                    </div>
+                    {tgLoginSession.deepLink && (
+                      <a
+                        href={tgLoginSession.deepLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2.5 px-4 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Telegram Botda Tasdiqlash</span>
+                      </a>
+                    )}
+                    <p className="text-[11px] text-[#8A6D5B]">
+                      Telegram botda tasdiqlashingiz bilan ushbu sahifa avtomatik ochiladi...
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setTgLoginSession(null)}
+                      className="text-[11px] font-semibold text-[#5D473A] hover:underline cursor-pointer"
+                    >
+                      Bekor qilish
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isCreatingTgLogin}
+                    onClick={startPartnerTelegramLogin}
+                    className="w-full py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>
+                      {isCreatingTgLogin ? "Kod yaratilmoqda..." : "Telegram orqali kirish"}
+                    </span>
+                  </button>
+                )}
+
+                {loginError && (
+                  <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-medium">
+                    {loginError}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4 text-xs">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-bold text-[#23140B]">
+                    Login va Parolni Qayta Tiklash
+                  </h2>
+                  <p className="text-[#6E5647]">
+                    Unutilgan loginni ko&apos;rish va yangi parol o&apos;rnatish uchun ulangan Telegram
+                    hisobingiz orqali tasdiqlang.
+                  </p>
+                </div>
+
+                {!publicInfo?.hasTelegramLinked ? (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
+                    Ushbu restoranga Telegram hisobi bog&apos;lanmagan. Administrator bilan bog&apos;lanib
+                    Telegram ID biriktiring.
+                  </div>
+                ) : recoveryVerified ? (
+                  <form onSubmit={handleCompleteRecoveryReset} className="space-y-3">
+                    <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1">
+                      <div className="font-bold">Tasdiqlash muvaffaqiyatli!</div>
+                      {recoveryVerified.revealedUsername && (
+                        <div>
+                          Sizning amaldagi loginingiz:{" "}
+                          <span className="font-mono font-bold">
+                            {recoveryVerified.revealedUsername}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">
+                        Hamkor Login (o&apos;zgartirish ixtiyoriy)
+                      </label>
+                      <input
+                        required
+                        value={recoveryNewUsername}
+                        onChange={(e) =>
+                          setRecoveryNewUsername(
+                            e.target.value.toLowerCase().replace(/[^a-z0-9_.-]/g, "")
+                          )
+                        }
+                        placeholder="yangi_login"
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">
+                        Yangi parol (kamida 6 belgi)
+                      </label>
+                      <input
+                        required
+                        type="password"
+                        minLength={6}
+                        value={recoveryNewPassword}
+                        onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                        placeholder="••••••"
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isRecovering}
+                      className="w-full py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      {isRecovering ? "Saqlanmoqda..." : "Saqlash va Kabinetga Kirish"}
+                    </button>
+                  </form>
+                ) : recoveryCodeSent ? (
+                  <form onSubmit={handleConfirmRecoveryCode} className="space-y-3">
+                    <div className="p-3 rounded-lg bg-sky-50 border border-sky-200 text-sky-900">
+                      Loginingiz va 6 xonali tiklash kodi ulangan Telegram hisobingizga yuborildi!
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">
+                        Telegramdan kelgan 6 xonali kod
+                      </label>
+                      <input
+                        required
+                        maxLength={6}
+                        inputMode="numeric"
+                        value={recoveryCodeInput}
+                        onChange={(e) =>
+                          setRecoveryCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))
+                        }
+                        placeholder="000000"
+                        className="w-full px-4 py-2.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono text-center text-base tracking-[0.3em] font-bold"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRecoveryCodeSent(false)}
+                        className="px-3 py-2 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] font-semibold cursor-pointer"
+                      >
+                        Orqaga
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isRecovering || recoveryCodeInput.length < 6}
+                        className="flex-1 py-2.5 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+                      >
+                        Kodni Tasdiqlash
+                      </button>
+                    </div>
+                  </form>
+                ) : recoveryTgSession ? (
+                  <div className="p-4 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] space-y-3 text-center">
+                    <div className="font-mono text-2xl font-bold tracking-[0.25em] text-[#4B2510]">
+                      {recoveryTgSession.code}
+                    </div>
+                    {recoveryTgSession.deepLink && (
+                      <a
+                        href={recoveryTgSession.deepLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2.5 px-4 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Botda Tiklashni Tasdiqlash</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setRecoveryTgSession(null)}
+                      className="text-[11px] font-semibold text-[#5D473A] hover:underline cursor-pointer"
+                    >
+                      Bekor qilish
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      disabled={isRecovering}
+                      onClick={() => handleStartRecovery("telegram_code")}
+                      className="w-full py-2.5 px-4 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Telegramga Tiklash OTP Kodini Yuborish</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRecovering}
+                      onClick={() => handleStartRecovery("telegram_auth")}
+                      className="w-full py-2.5 px-4 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#3B1B0B] font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>Telegram Bot Havola bilan Tasdiqlash</span>
+                    </button>
+                  </div>
+                )}
+
+                {loginError && (
+                  <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-medium">
+                    {loginError}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -814,6 +1676,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 badge: Number(stats.activeOrders || 0),
               },
               { id: "systems", label: "Tizimlar", icon: Settings, badge: 0 },
+              { id: "profile", label: "Profil & Xavfsizlik", icon: ShieldCheck, badge: 0 },
             ].map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -931,6 +1794,21 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </button>
             <button
               type="button"
+              onClick={() => setSection("profile")}
+              className={`hidden md:inline-flex px-3 py-2 text-xs font-semibold rounded-lg border items-center gap-1.5 cursor-pointer whitespace-nowrap transition ${
+                section === "profile"
+                  ? "bg-[#4B2510] text-white border-[#4B2510]"
+                  : "bg-[#FAF8F5] text-[#3B1B0B] border-[#E6DFD6] hover:bg-[#F4ECE2]"
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{restaurant.ownerName || restaurant.loginUsername || "Profil"}</span>
+              {restaurant.partnerOtpEnabled && (
+                <span className="w-2 h-2 rounded-full bg-emerald-500" title="2FA OTP faol" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={openNewProductModal}
               className="px-4 py-2 text-xs font-semibold text-white bg-[#4B2510] hover:bg-[#3B1B0B] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
@@ -1025,15 +1903,50 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 </div>
               </div>
 
+              {/* Completeness & Security Readiness Callout */}
+              {(!restaurant.stirInn || !restaurant.hasTelegramLinked || !restaurant.partnerOtpEnabled) && (
+                <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <Shield className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-[#23140B]">
+                        Rasmiy cheklar va xavfsizlikni to&apos;liq yoqing
+                      </div>
+                      <p className="text-[#5D473A]">
+                        {!restaurant.stirInn
+                          ? "PDF cheklarda yuridik nom va STIR chiqishi uchun rekvizitlarni to'ldiring. "
+                          : ""}
+                        {!restaurant.hasTelegramLinked
+                          ? "Login/parolni tiklash va tezkor kirish uchun Telegram hisobingizni ulang. "
+                          : ""}
+                        {!restaurant.partnerOtpEnabled
+                          ? "Kabinetni 2FA OTP bilan himoyalang."
+                          : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection("profile")}
+                    className="px-3.5 py-2 rounded-lg bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Profil &amp; Xavfsizlikka o&apos;tish
+                  </button>
+                </div>
+              )}
+
               {/* 4 KPI Cards (Strictly Real Data) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {[
                   {
                     label: "Jami Savdo",
                     val: `${Number(stats.totalRevenue || 0).toLocaleString()} so'm`,
-                    sub: avgOrderAmount > 0
-                      ? `O'rtacha chek: ${avgOrderAmount.toLocaleString()} so'm`
-                      : `${stats.totalOrders || 0} ta buyurtma`,
+                    sub:
+                      Number(stats.totalNetPayout || 0) > 0
+                        ? `Sof hamkor ulushi: ${Number(stats.totalNetPayout || 0).toLocaleString()} so'm`
+                        : avgOrderAmount > 0
+                        ? `O'rtacha chek: ${avgOrderAmount.toLocaleString()} so'm`
+                        : `${stats.totalOrders || 0} ta buyurtma`,
                   },
                   {
                     label: "Faol Zakazlar",
@@ -2083,6 +2996,16 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                               <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
                                 <button
                                   type="button"
+                                  disabled={downloadingPdfOrderId === ord.id}
+                                  onClick={() => handleDownloadOrderPdfReceipt(ord.id)}
+                                  title="Rasmiy fiskal chek (PDF)"
+                                  className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>{downloadingPdfOrderId === ord.id ? "PDF..." : "PDF Chek"}</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => copyCourierDispatch(ord)}
                                   title="Kuryer uchun nusxalash"
                                   className="p-1.5 rounded-lg border border-[#E6DFD6] text-[#5D473A] hover:bg-[#F4ECE2] cursor-pointer inline-flex items-center"
@@ -2380,6 +3303,712 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               </div>
             </div>
           )}
+
+          {/* 6. PARTNER PROFILE, LEGAL/TAX REQUISITES, TELEGRAM AUTH & 2FA OTP SECURITY */}
+          {section === "profile" && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
+              {/* Card 1: Owner & Official Legal / Tax Details (for PDF Receipts) */}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setIsSavingProfile(true);
+                  try {
+                    const res = await partnerFetch("/api/partner/portal/profile", {
+                      method: "PATCH",
+                      body: JSON.stringify({
+                        ...profileForm,
+                        vatRate: Number(profileForm.vatRate || 0),
+                      }),
+                    });
+                    if (res.restaurant) setRestaurant(res.restaurant);
+                    showToast("Hamkor profili va yuridik rekvizitlar saqlandi!");
+                  } catch (err: any) {
+                    showToast(err.message);
+                  } finally {
+                    setIsSavingProfile(false);
+                  }
+                }}
+                className="bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-4"
+              >
+                <div className="flex items-start justify-between gap-3 border-b border-[#F0EAE2] pb-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#23140B] flex items-center gap-2">
+                      <UserCheck className="w-4 h-4 text-[#4B2510]" />
+                      <span>Shaxsiy Profil va Yuridik Rekvizitlar</span>
+                    </h2>
+                    <p className="text-[11px] text-[#6E5647] mt-0.5">
+                      Ushbu ma&apos;lumotlar qonuniy PDF fiskal cheklarda avtomatik chop etiladi.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold shrink-0 ${
+                      restaurant.stirInn && restaurant.legalName
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-amber-50 text-amber-800 border-amber-200"
+                    }`}
+                  >
+                    {restaurant.stirInn && restaurant.legalName ? "Chek uchun tayyor ✓" : "STIR kiritilmagan"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">
+                      Rahbar / Mas&apos;ul F.I.Sh.
+                    </label>
+                    <input
+                      value={profileForm.ownerName}
+                      onChange={(e) => setProfileForm((p) => ({ ...p, ownerName: e.target.value }))}
+                      placeholder="Masalan: Karimov Dilshod"
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">Shaxsiy telefon</label>
+                    <input
+                      value={profileForm.ownerPhone}
+                      onChange={(e) => setProfileForm((p) => ({ ...p, ownerPhone: e.target.value }))}
+                      placeholder="+998 90 123 45 67"
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#3B1B0B] mb-1">
+                    Yuridik shaxs nomi (MChJ / YaTT)
+                  </label>
+                  <input
+                    value={profileForm.legalName}
+                    onChange={(e) => setProfileForm((p) => ({ ...p, legalName: e.target.value }))}
+                    placeholder='Masalan: "Zira Qandolat" MChJ yoki YaTT Aliyev'
+                    className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">
+                      STIR (INN) / JSHSHIR
+                    </label>
+                    <input
+                      value={profileForm.stirInn}
+                      onChange={(e) =>
+                        setProfileForm((p) => ({
+                          ...p,
+                          stirInn: e.target.value.replace(/\D/g, "").slice(0, 14),
+                        }))
+                      }
+                      placeholder="305123456"
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">Bank MFO (5 raqam)</label>
+                    <input
+                      value={profileForm.mfo}
+                      onChange={(e) =>
+                        setProfileForm((p) => ({
+                          ...p,
+                          mfo: e.target.value.replace(/\D/g, "").slice(0, 5),
+                        }))
+                      }
+                      placeholder="00421"
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">QQS Stavkasi</label>
+                    <select
+                      value={profileForm.vatRate}
+                      onChange={(e) => setProfileForm((p) => ({ ...p, vatRate: e.target.value }))}
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-medium"
+                    >
+                      <option value="0">0% (QQSsiz / YaTT)</option>
+                      <option value="12">12% (QQS to&apos;lovchi)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">
+                      Hisob raqami (H/R)
+                    </label>
+                    <input
+                      value={profileForm.bankAccount}
+                      onChange={(e) =>
+                        setProfileForm((p) => ({
+                          ...p,
+                          bankAccount: e.target.value.replace(/\s+/g, "").slice(0, 28),
+                        }))
+                      }
+                      placeholder="20208000..."
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">
+                      Fiskal Kassa / Terminal ID
+                    </label>
+                    <input
+                      value={profileForm.fiscalTerminalId}
+                      onChange={(e) =>
+                        setProfileForm((p) => ({ ...p, fiscalTerminalId: e.target.value }))
+                      }
+                      placeholder="UZ-OFD-00124"
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">Do&apos;kon telefoni</label>
+                    <input
+                      value={profileForm.phone}
+                      onChange={(e) => setProfileForm((p) => ({ ...p, phone: e.target.value }))}
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">Yuridik manzil</label>
+                    <input
+                      value={profileForm.address}
+                      onChange={(e) => setProfileForm((p) => ({ ...p, address: e.target.value }))}
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className="px-5 py-2.5 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingProfile ? "Saqlanmoqda..." : "Profil va Rekvizitlarni Saqlash"}
+                </button>
+              </form>
+
+              {/* Card 2: Login & Password Management */}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (credForm.newPassword && credForm.newPassword !== credForm.confirmPassword) {
+                    showToast("Yangi parol va tasdiqlash bir xil emas!");
+                    return;
+                  }
+                  setIsSavingCreds(true);
+                  try {
+                    const res = await partnerFetch("/api/partner/portal/security/credentials", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        loginUsername: credForm.loginUsername.trim(),
+                        currentPassword: credForm.currentPassword || undefined,
+                        newPassword: credForm.newPassword || undefined,
+                      }),
+                    });
+                    if (res.restaurant) setRestaurant(res.restaurant);
+                    setCredForm((p) => ({
+                      ...p,
+                      currentPassword: "",
+                      newPassword: "",
+                      confirmPassword: "",
+                    }));
+                    showToast("Hamkor login va paroli yangilandi!");
+                  } catch (err: any) {
+                    showToast(err.message);
+                  } finally {
+                    setIsSavingCreds(false);
+                  }
+                }}
+                className="bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-4"
+              >
+                <div className="border-b border-[#F0EAE2] pb-3">
+                  <h2 className="text-sm font-bold text-[#23140B] flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[#4B2510]" />
+                    <span>Login va Parolni Boshqarish</span>
+                  </h2>
+                  <p className="text-[11px] text-[#6E5647] mt-0.5">
+                    Admin parolisiz o&apos;zingizning shaxsiy loginingiz va parolingizni o&apos;rnating yoki yangilang.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#3B1B0B] mb-1">Hamkor Login</label>
+                  <input
+                    required
+                    minLength={3}
+                    value={credForm.loginUsername}
+                    onChange={(e) =>
+                      setCredForm((p) => ({
+                        ...p,
+                        loginUsername: e.target.value.toLowerCase().replace(/[^a-z0-9_.-]/g, ""),
+                      }))
+                    }
+                    placeholder="masalan: zira_qandolat"
+                    className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono"
+                  />
+                </div>
+
+                {restaurant.hasLoginCredentials && (
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">
+                      Amaldagi parol (tasdiqlash uchun)
+                    </label>
+                    <input
+                      required
+                      type="password"
+                      value={credForm.currentPassword}
+                      onChange={(e) =>
+                        setCredForm((p) => ({ ...p, currentPassword: e.target.value }))
+                      }
+                      placeholder="••••••••"
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">
+                      Yangi parol {!restaurant.hasLoginCredentials ? "(majburiy)" : "(ixtiyoriy)"}
+                    </label>
+                    <input
+                      type="password"
+                      minLength={6}
+                      required={!restaurant.hasLoginCredentials}
+                      value={credForm.newPassword}
+                      onChange={(e) => setCredForm((p) => ({ ...p, newPassword: e.target.value }))}
+                      placeholder="Kamida 6 ta belgi"
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">
+                      Yangi parolni tasdiqlang
+                    </label>
+                    <input
+                      type="password"
+                      minLength={6}
+                      required={Boolean(credForm.newPassword)}
+                      value={credForm.confirmPassword}
+                      onChange={(e) =>
+                        setCredForm((p) => ({ ...p, confirmPassword: e.target.value }))
+                      }
+                      placeholder="Parolni qayta kiriting"
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-3 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg text-[11px] text-[#5D473A] flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-[#4B2510] shrink-0" />
+                  <span>
+                    Parol serverda xavfsiz tuzlangan xesh ko&apos;rinishida saqlanadi. 5 marta xato kiritilsa,
+                    hisob 15 daqiqa bloklanadi.
+                  </span>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSavingCreds}
+                  className="px-5 py-2.5 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingCreds ? "Yangilanmoqda..." : "Login va Parolni Saqlash"}
+                </button>
+              </form>
+
+              {/* Card 3: Telegram Bot & Telegram Auth Linking */}
+              <div className="bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-[#F0EAE2] pb-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#23140B] flex items-center gap-2">
+                      <Send className="w-4 h-4 text-sky-600" />
+                      <span>Telegram Bot va Telegram Auth</span>
+                    </h2>
+                    <p className="text-[11px] text-[#6E5647] mt-0.5">
+                      Login esdan chiqsa tiklash, kirish OTP kodlari va parolsiz tezkor kirish uchun bog&apos;lang.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold shrink-0 ${
+                      restaurant.hasTelegramLinked
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-amber-50 text-amber-800 border-amber-200"
+                    }`}
+                  >
+                    {restaurant.hasTelegramLinked ? "Ulangan ✓" : "Ulanmagan"}
+                  </span>
+                </div>
+
+                {restaurant.hasTelegramLinked && !tgLinkSession && (
+                  <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-emerald-900">
+                        Telegram hisob bog&apos;langan
+                      </div>
+                      <span className="font-mono text-[11px] text-emerald-800">
+                        {restaurant.partnerTelegramUsername
+                          ? `@${restaurant.partnerTelegramUsername}`
+                          : `ID: ${restaurant.ownerTelegramId}`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-emerald-800">
+                      Endi kirishda <b>Telegram Auth</b> orqali 1 bosishda kirishingiz, login/parolni
+                      tiklashingiz va kirish OTP kodlarini botda olishingiz mumkin.
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isCreatingTgLink}
+                        onClick={async () => {
+                          setIsCreatingTgLink(true);
+                          try {
+                            const res = await partnerFetch(
+                              "/api/partner/portal/security/telegram/link/create",
+                              { method: "POST" }
+                            );
+                            setTgLinkSession(res);
+                          } catch (err: any) {
+                            showToast(err.message);
+                          } finally {
+                            setIsCreatingTgLink(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-900 font-semibold hover:bg-emerald-100 cursor-pointer"
+                      >
+                        Boshqa Telegramga o&apos;zgartirish
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await partnerFetch(
+                              "/api/partner/portal/security/telegram/unlink",
+                              { method: "POST" }
+                            );
+                            if (res.restaurant) setRestaurant(res.restaurant);
+                            showToast("Telegram hisobi kabinetdan uzildi.");
+                          } catch (err: any) {
+                            showToast(err.message);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer"
+                      >
+                        Telegram&apos;ni uzish
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {tgLinkSession ? (
+                  <div className="p-4 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] space-y-3 text-center">
+                    <div className="text-[11px] font-semibold text-[#5D473A]">
+                      Quyidagi tugma orqali botga kiring yoki kodni botga yuboring:
+                    </div>
+                    <div className="font-mono text-2xl font-bold tracking-[0.25em] text-[#4B2510]">
+                      {tgLinkSession.code}
+                    </div>
+                    {tgLinkSession.deepLink && (
+                      <a
+                        href={tgLinkSession.deepLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full py-2.5 px-4 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Telegram Botda Bog&apos;lash</span>
+                      </a>
+                    )}
+                    <p className="text-[11px] text-[#8A6D5B]">
+                      Botda tasdiqlashingiz bilan avtomatik ulanadi...
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setTgLinkSession(null)}
+                      className="text-[11px] font-semibold text-[#5D473A] hover:underline cursor-pointer"
+                    >
+                      Bekor qilish
+                    </button>
+                  </div>
+                ) : (
+                  !restaurant.hasTelegramLinked && (
+                    <button
+                      type="button"
+                      disabled={isCreatingTgLink}
+                      onClick={async () => {
+                        setIsCreatingTgLink(true);
+                        try {
+                          const res = await partnerFetch(
+                            "/api/partner/portal/security/telegram/link/create",
+                            { method: "POST" }
+                          );
+                          setTgLinkSession(res);
+                        } catch (err: any) {
+                          showToast(err.message);
+                        } finally {
+                          setIsCreatingTgLink(false);
+                        }
+                      }}
+                      className="w-full py-2.5 px-4 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>
+                        {isCreatingTgLink ? "Havola tayyorlanmoqda..." : "Telegram Hisobni Ulash"}
+                      </span>
+                    </button>
+                  )
+                )}
+              </div>
+
+              {/* Card 4: 2FA OTP Protection (Telegram Bot OTP & Authenticator TOTP) */}
+              <div className="bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-[#F0EAE2] pb-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#23140B] flex items-center gap-2">
+                      <Smartphone className="w-4 h-4 text-[#4B2510]" />
+                      <span>2FA / OTP Himoya Sozlamalari</span>
+                    </h2>
+                    <p className="text-[11px] text-[#6E5647] mt-0.5">
+                      Login va parol terilgandan keyin Telegram bot yoki Authenticator ilovadan 6 xonali kod so&apos;raladi.
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold shrink-0 ${
+                      restaurant.partnerOtpEnabled
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-[#FAF8F5] text-[#6E5647] border-[#E6DFD6]"
+                    }`}
+                  >
+                    {restaurant.partnerOtpEnabled
+                      ? `Faol (${restaurant.partnerOtpMethod || "telegram"})`
+                      : "O'chirilgan"}
+                  </span>
+                </div>
+
+                {/* OTP Method Controls */}
+                <div className="space-y-2.5">
+                  <div className="text-[11px] font-semibold text-[#3B1B0B]">
+                    Tezkor OTP usulini tanlang:
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      {
+                        id: "telegram",
+                        title: "Telegram Bot OTP",
+                        desc: "Kirishda botga kod boradi",
+                        disabled: !restaurant.hasTelegramLinked,
+                      },
+                      {
+                        id: "totp",
+                        title: "Authenticator",
+                        desc: "Google Auth / Authy",
+                        disabled: !restaurant.hasTotpConfigured,
+                      },
+                      {
+                        id: "both",
+                        title: "Ikkalasi ham",
+                        desc: "Telegram yoki Ilova",
+                        disabled: !restaurant.hasTelegramLinked || !restaurant.hasTotpConfigured,
+                      },
+                    ].map((opt) => {
+                      const active =
+                        restaurant.partnerOtpEnabled && restaurant.partnerOtpMethod === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isUpdatingOtpConfig || opt.disabled}
+                          onClick={async () => {
+                            setIsUpdatingOtpConfig(true);
+                            try {
+                              const res = await partnerFetch("/api/partner/portal/security/otp/config", {
+                                method: "POST",
+                                body: JSON.stringify({ enabled: true, method: opt.id }),
+                              });
+                              if (res.restaurant) setRestaurant(res.restaurant);
+                              showToast(`2FA OTP (${opt.title}) yoqildi!`);
+                            } catch (err: any) {
+                              showToast(err.message);
+                            } finally {
+                              setIsUpdatingOtpConfig(false);
+                            }
+                          }}
+                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                            active
+                              ? "bg-[#4B2510] text-white border-[#4B2510]"
+                              : "bg-[#FAF8F5] text-[#23140B] border-[#E6DFD6] hover:bg-[#F4ECE2]"
+                          }`}
+                        >
+                          <div className="font-bold">{opt.title}</div>
+                          <div className={`text-[10px] ${active ? "text-amber-100" : "text-[#8A6D5B]"}`}>
+                            {opt.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Authenticator TOTP QR Setup */}
+                <div className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-[#23140B]">
+                        Google Authenticator / Authy (TOTP)
+                      </div>
+                      <div className="text-[11px] text-[#6E5647]">
+                        {restaurant.hasTotpConfigured
+                          ? "Authenticator kaliti ulangan ✓"
+                          : "QR kodni skanerlab ilova orqali himoya qo'shing."}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSettingUpTotp}
+                      onClick={async () => {
+                        setIsSettingUpTotp(true);
+                        try {
+                          const res = await partnerFetch(
+                            "/api/partner/portal/security/otp/totp/setup",
+                            {
+                              method: "POST",
+                              body: JSON.stringify({
+                                sendToTelegram: Boolean(restaurant.hasTelegramLinked),
+                              }),
+                            }
+                          );
+                          setTotpSetupData(res);
+                          setTotpVerifyCode("");
+                          if (res.telegramSent) {
+                            showToast("Maxfiy TOTP kaliti Telegram botga ham yuborildi!");
+                          }
+                        } catch (err: any) {
+                          showToast(err.message);
+                        } finally {
+                          setIsSettingUpTotp(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-[#E6DFD6] hover:bg-[#F4ECE2] font-semibold text-[#3B1B0B] cursor-pointer whitespace-nowrap"
+                    >
+                      {isSettingUpTotp
+                        ? "..."
+                        : restaurant.hasTotpConfigured
+                        ? "QR Qayta Yaratish"
+                        : "QR Kod Yaratish"}
+                    </button>
+                  </div>
+
+                  {totpSetupData && (
+                    <div className="pt-2 border-t border-[#E6DFD6] flex flex-col sm:flex-row gap-4 items-center">
+                      <img
+                        src={totpSetupData.qrDataUrl}
+                        alt="TOTP QR"
+                        className="w-28 h-28 rounded-lg border border-[#E6DFD6] bg-white p-1 shrink-0"
+                      />
+                      <div className="flex-1 space-y-2 w-full">
+                        <div className="text-[11px] text-[#5D473A]">
+                          Ilovada QR skanerlang yoki maxfiy kalitni kiriting:
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <code className="flex-1 px-2 py-1 bg-white border border-[#E6DFD6] rounded font-mono text-[10.5px] break-all">
+                            {totpSetupData.secret}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(totpSetupData.secret);
+                              showToast("Maxfiy kalit nusxalandi!");
+                            }}
+                            className="p-1.5 rounded border border-[#E6DFD6] bg-white cursor-pointer"
+                            aria-label="Nusxa"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            maxLength={6}
+                            inputMode="numeric"
+                            value={totpVerifyCode}
+                            onChange={(e) =>
+                              setTotpVerifyCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                            }
+                            placeholder="6 xonali kod"
+                            className="flex-1 px-3 py-1.5 bg-white border border-[#E6DFD6] rounded-lg font-mono text-center font-bold tracking-widest"
+                          />
+                          <button
+                            type="button"
+                            disabled={totpVerifyCode.length < 6}
+                            onClick={async () => {
+                              try {
+                                const res = await partnerFetch(
+                                  "/api/partner/portal/security/otp/totp/verify-enable",
+                                  {
+                                    method: "POST",
+                                    body: JSON.stringify({ code: totpVerifyCode }),
+                                  }
+                                );
+                                if (res.restaurant) setRestaurant(res.restaurant);
+                                setTotpSetupData(null);
+                                setTotpVerifyCode("");
+                                showToast("Authenticator 2FA muvaffaqiyatli yoqildi!");
+                              } catch (err: any) {
+                                showToast(err.message);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            Tasdiqlash
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {restaurant.partnerOtpEnabled && (
+                  <div className="pt-2 border-t border-[#F0EAE2] flex flex-wrap items-center gap-2">
+                    <input
+                      type="password"
+                      value={otpDisablePassword}
+                      onChange={(e) => setOtpDisablePassword(e.target.value)}
+                      placeholder="O'chirish uchun amaldagi parol"
+                      className="flex-1 min-w-[180px] px-3 py-1.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={isUpdatingOtpConfig}
+                      onClick={async () => {
+                        setIsUpdatingOtpConfig(true);
+                        try {
+                          const res = await partnerFetch("/api/partner/portal/security/otp/config", {
+                            method: "POST",
+                            body: JSON.stringify({
+                              enabled: false,
+                              method: restaurant.partnerOtpMethod || "telegram",
+                              currentPassword: otpDisablePassword,
+                            }),
+                          });
+                          if (res.restaurant) setRestaurant(res.restaurant);
+                          setOtpDisablePassword("");
+                          showToast("2FA OTP himoyasi o'chirildi.");
+                        } catch (err: any) {
+                          showToast(err.message);
+                        } finally {
+                          setIsUpdatingOtpConfig(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer whitespace-nowrap"
+                    >
+                      OTP Himoyani O&apos;chirish
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </main>
       </div>
 
@@ -2409,8 +4038,21 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={downloadingPdfOrderId === selectedOrder.id}
+                  onClick={() => handleDownloadOrderPdfReceipt(selectedOrder.id)}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {downloadingPdfOrderId === selectedOrder.id
+                      ? "PDF yuklanmoqda..."
+                      : "Rasmiy Chek (PDF)"}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => copyCourierDispatch(selectedOrder)}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F5] border border-[#E6DFD6] hover:bg-[#F4ECE2] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F5] border border-[#E6DFD6] hover:bg-[#F4ECE2] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
                   <Copy className="w-3.5 h-3.5" />
                   <span>Kuryer matni</span>
@@ -2432,7 +4074,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                   {DELIVERY_SPEED_LABELS[selectedOrder.deliverySpeed] || "Standart yetkazish"}
                 </span>
                 <span className="font-mono font-bold tabular-nums">
-                  {selectedOrder.paymentMethod || "Payme"}
+                  {selectedOrder.paymentMethod || "Payme"} ·{" "}
+                  {selectedOrder.paymentStatus === "paid" ? "To'langan ✓" : "Kutilmoqda"}
                 </span>
               </div>
               {selectedOrder.scheduledDeliveryAt && (
@@ -2462,7 +4105,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </div>
 
             <div className="space-y-1.5">
-              <p className="font-semibold text-[#3B1B0B]">Buyurtma tarkibi:</p>
+              <p className="font-semibold text-[#3B1B0B]">Buyurtma tarkibi va Fiskal Hisob-kitob:</p>
               <div className="bg-[#FAF8F5] border border-[#E6DFD6] rounded-xl p-3 space-y-1.5">
                 {(selectedOrder.itemsJson || []).map((it: any, idx: number) => (
                   <div key={idx} className="flex justify-between">
@@ -2474,10 +4117,62 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                     </span>
                   </div>
                 ))}
+                {Number(selectedOrder.birthdayExtrasTotal || 0) > 0 && (
+                  <div className="flex justify-between text-[#5D473A]">
+                    <span>Bayram qo&apos;shimchalari</span>
+                    <span className="font-mono tabular-nums">
+                      {Number(selectedOrder.birthdayExtrasTotal).toLocaleString()} so&apos;m
+                    </span>
+                  </div>
+                )}
+                {Number(selectedOrder.deliveryFee || 0) > 0 && (
+                  <div className="flex justify-between text-[#5D473A]">
+                    <span>Yetkazib berish xizmati</span>
+                    <span className="font-mono tabular-nums">
+                      {Number(selectedOrder.deliveryFee).toLocaleString()} so&apos;m
+                    </span>
+                  </div>
+                )}
+                {Number(selectedOrder.serviceFee || 0) > 0 && (
+                  <div className="flex justify-between text-[#5D473A]">
+                    <span>Platforma xizmat haqi</span>
+                    <span className="font-mono tabular-nums">
+                      {Number(selectedOrder.serviceFee).toLocaleString()} so&apos;m
+                    </span>
+                  </div>
+                )}
+                {(Number(selectedOrder.promoDiscount || 0) > 0 ||
+                  Number(selectedOrder.bonusUsed || 0) > 0) && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Chegirma / Bonus</span>
+                    <span className="font-mono tabular-nums">
+                      -
+                      {(
+                        Number(selectedOrder.promoDiscount || 0) +
+                        Number(selectedOrder.bonusUsed || 0)
+                      ).toLocaleString()}{" "}
+                      so&apos;m
+                    </span>
+                  </div>
+                )}
                 <div className="border-t border-[#E6DFD6] pt-2 flex justify-between font-bold text-[#23140B] text-sm">
-                  <span>Jami</span>
+                  <span>Jami mijoz cheki (QQS: {Number(restaurant?.vatRate || 0)}%)</span>
                   <span className="font-mono tabular-nums">
                     {Number(selectedOrder.totalAmount).toLocaleString()} so&apos;m
+                  </span>
+                </div>
+                <div className="pt-1 flex justify-between text-[11px] font-semibold text-emerald-800">
+                  <span>Adolatli hamkor tushumi (xizmat haqisiz):</span>
+                  <span className="font-mono tabular-nums">
+                    {Math.max(
+                      0,
+                      Number(selectedOrder.subtotalAmount || selectedOrder.totalAmount || 0) +
+                        Number(selectedOrder.birthdayExtrasTotal || 0) +
+                        (selectedOrder.deliverySpeed === "scheduled"
+                          ? Number(selectedOrder.deliveryFee || 0)
+                          : 0)
+                    ).toLocaleString()}{" "}
+                    so&apos;m
                   </span>
                 </div>
               </div>

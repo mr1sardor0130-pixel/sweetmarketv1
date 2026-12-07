@@ -1,5 +1,8 @@
+import crypto from "crypto";
 import { Router } from "express";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, lt, ne } from "drizzle-orm";
+import { generateSecret, generateURI, verifySync } from "otplib";
+import QRCode from "qrcode";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   aiCakes,
@@ -8,9 +11,11 @@ import {
   categories,
   mediaFiles,
   orders,
+  partnerTelegramSessions,
   products,
   restaurants,
   storeSettings,
+  telegramAuthSessions,
   users,
 } from "../db/schema.ts";
 import {
@@ -18,10 +23,13 @@ import {
   clearSessionCookie,
   createSessionToken,
   getEnvAdminTelegramIds,
+  hashPassword,
   PARTNER_COOKIE_NAME,
   requirePartnerAuth,
   setSessionCookie,
+  timingSafeStringMatch,
   verifyPassword,
+  verifySessionToken,
 } from "../lib/auth.ts";
 import { isBlobConfigured, isValidBinarySignature, uploadImageToBlob } from "../lib/blob.ts";
 import { notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
@@ -32,6 +40,8 @@ import {
   parseStrictInt,
 } from "../lib/security.ts";
 import {
+  generateSpecialNumericCode,
+  getTelegramBotUsername,
   isTelegramConfigured,
   resolvePublicHttpsOrigin,
   sendTelegramMessage,
@@ -49,10 +59,25 @@ function slugifyText(input: string): string {
 
 export function sanitizeRestaurant(rest: any) {
   if (!rest) return null;
-  const { loginPasswordHash: _hash, ...safe } = rest;
+  const {
+    loginPasswordHash: _hash,
+    partnerTotpSecret: _totpSecret,
+    partnerOtpCodeHash: _otpHash,
+    partnerOtpExpiresAt: _otpExp,
+    partnerOtpPurpose: _otpPurpose,
+    partnerOtpAttempts: _otpAttempts,
+    failedLoginAttempts: _failedAttempts,
+    lockedUntil: _lockedUntil,
+    ...safe
+  } = rest;
   return {
     ...safe,
+    vatRate: Number(rest.vatRate || 0),
+    partnerOtpEnabled: Boolean(rest.partnerOtpEnabled),
+    partnerOtpMethod: rest.partnerOtpMethod || "telegram",
     hasLoginCredentials: Boolean(rest.loginUsername && rest.loginPasswordHash),
+    hasTelegramLinked: Boolean(rest.ownerTelegramId),
+    hasTotpConfigured: Boolean(rest.partnerTotpSecret),
   };
 }
 
@@ -65,19 +90,214 @@ function isSafeImageRef(url: string): boolean {
   return false;
 }
 
+function hashOtpCode(code: string): string {
+  return crypto.createHash("sha256").update(code.trim()).digest("hex");
+}
+
+function verifyOtpCodeHash(code: string, storedHash?: string | null): boolean {
+  if (!storedHash) return false;
+  return timingSafeStringMatch(hashOtpCode(code), storedHash);
+}
+
+function getFiscalSignSecret(): string {
+  return (
+    process.env.SESSION_SECRET ||
+    process.env.DATABASE_URL ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    "sweetmarket-fiscal-receipt-seal-v1"
+  );
+}
+
+async function generateUniqueSixDigitCode(db: ReturnType<typeof getDb>): Promise<string> {
+  await db
+    .delete(partnerTelegramSessions)
+    .where(lt(partnerTelegramSessions.expiresAt, new Date()))
+    .catch(() => {});
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const candidate = generateSpecialNumericCode();
+    const [pCol, uCol] = await Promise.all([
+      db
+        .select({ id: partnerTelegramSessions.id })
+        .from(partnerTelegramSessions)
+        .where(
+          and(
+            eq(partnerTelegramSessions.code, candidate),
+            eq(partnerTelegramSessions.status, "pending")
+          )
+        )
+        .limit(1),
+      db
+        .select({ id: telegramAuthSessions.id })
+        .from(telegramAuthSessions)
+        .where(
+          and(
+            eq(telegramAuthSessions.code, candidate),
+            eq(telegramAuthSessions.status, "pending")
+          )
+        )
+        .limit(1),
+    ]);
+    if (!pCol.length && !uCol.length) {
+      return candidate;
+    }
+  }
+  return generateSpecialNumericCode();
+}
+
+async function verifyPartnerOtpAgainstRecord(
+  rest: typeof restaurants.$inferSelect,
+  otpCode: string,
+  expectedPurpose: "login" | "recovery" | "security"
+): Promise<boolean> {
+  const clean = otpCode.replace(/\s+/g, "").trim();
+  if (!/^\d{6}$/.test(clean)) return false;
+
+  // 1. Check Authenticator TOTP if configured
+  if (
+    rest.partnerTotpSecret &&
+    (rest.partnerOtpMethod === "totp" || rest.partnerOtpMethod === "both" || expectedPurpose === "security")
+  ) {
+    const check = verifySync({
+      secret: rest.partnerTotpSecret,
+      token: clean,
+      epochTolerance: 30,
+    });
+    if (check.valid) return true;
+  }
+
+  // 2. Check Telegram Bot OTP if present and unexpired
+  if (
+    rest.partnerOtpCodeHash &&
+    rest.partnerOtpExpiresAt &&
+    new Date(rest.partnerOtpExpiresAt) > new Date() &&
+    (!rest.partnerOtpPurpose || rest.partnerOtpPurpose === expectedPurpose) &&
+    verifyOtpCodeHash(clean, rest.partnerOtpCodeHash)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function createPartnerRouter(): Router {
   const router = Router();
   const partnerLoginLimiter = createRateLimiter({
     name: "partner_login",
     windowMs: 10 * 60 * 1000,
-    maxRequests: 15,
+    maxRequests: 20,
     message: "Juda ko'p kirish urinishi. 10 daqiqadan so'ng qayta urinib ko'ring.",
+  });
+  const partnerOtpLimiter = createRateLimiter({
+    name: "partner_otp",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 20,
+    message: "Juda ko'p OTP tekshiruv urinishi. Birozdan so'ng qayta urining.",
   });
   const partnerUploadLimiter = createRateLimiter({
     name: "partner_upload",
     windowMs: 10 * 60 * 1000,
     maxRequests: 30,
     message: "Rasm yuklash limiti to'ldi. Birozdan so'ng qayta urinib ko'ring.",
+  });
+
+  async function issuePartnerSession(params: {
+    req: any;
+    res: any;
+    db: ReturnType<typeof getDb>;
+    rest: typeof restaurants.$inferSelect;
+    methodLabel: string;
+    sendAlert?: boolean;
+  }) {
+    const { req, res, db, rest, methodLabel, sendAlert = true } = params;
+    const now = new Date();
+    const updatedRows = await db
+      .update(restaurants)
+      .set({
+        lastLoginAt: now,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+        partnerOtpCodeHash: null,
+        partnerOtpExpiresAt: null,
+        partnerOtpPurpose: null,
+        partnerOtpAttempts: 0,
+        updatedAt: now,
+      })
+      .where(eq(restaurants.id, rest.id))
+      .returning();
+    const freshRest = updatedRows[0] || rest;
+
+    const token = createSessionToken(
+      {
+        userId: freshRest.ownerUserId || 0,
+        telegramId: freshRest.ownerTelegramId || null,
+        role: "partner",
+        restaurantId: freshRest.id,
+        restaurantSlug: freshRest.slug,
+      },
+      60 * 60 * 24 * 14
+    );
+
+    setSessionCookie(res, PARTNER_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
+
+    await db.insert(auditLogs).values({
+      actor: `Hamkor: ${freshRest.name}`,
+      action: "partner_login",
+      entityType: "restaurants",
+      entityId: String(freshRest.id),
+      details: `/${freshRest.slug} kabinetiga kirdi (${methodLabel})`,
+    });
+
+    if (sendAlert && freshRest.ownerTelegramId && isTelegramConfigured()) {
+      const timeText = now.toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" });
+      await sendTelegramMessage(
+        freshRest.ownerTelegramId,
+        `🔓 <b>Hamkor kabinetiga kirildi</b>\n\n🏪 <b>${escapeTelegramHtml(
+          freshRest.name
+        )}</b>\n🔑 Usul: ${escapeTelegramHtml(methodLabel)}\n🕒 Vaqt: ${escapeTelegramHtml(
+          timeText
+        )}\n\nAgar bu siz bo'lmasangiz, kabinetda parol va OTP himoyasini darhol yangilang.`
+      ).catch(() => {});
+    }
+
+    return {
+      token,
+      restaurant: sanitizeRestaurant(freshRest),
+    };
+  }
+
+  // Public Partner Directory (for /partner landing selector)
+  router.get("/directory", async (_req, res) => {
+    try {
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.isActive, true))
+        .orderBy(restaurants.id);
+
+      res.json({
+        restaurants: rows.map((r) => ({
+          id: r.id,
+          slug: r.slug,
+          name: r.name,
+          address: r.address,
+          logoUrl: r.logoUrl,
+          isVerified: r.isVerified,
+          isAcceptingOrders: r.isAcceptingOrders,
+          workingHours: r.workingHours,
+          hasLoginConfigured: Boolean(r.loginUsername && r.loginPasswordHash),
+          hasTelegramLinked: Boolean(r.ownerTelegramId),
+        })),
+      });
+    } catch (error) {
+      console.error("Partner directory error:", error);
+      res.status(500).json({ error: "Hamkorlar ro'yxatini yuklab bo'lmadi." });
+    }
   });
 
   // Public info for restaurant slug landing/login page (no sensitive fields)
@@ -120,6 +340,10 @@ export function createPartnerRouter(): Router {
           rating: r.rating,
           isActive: r.isActive,
           hasLoginConfigured: Boolean(r.loginUsername && r.loginPasswordHash),
+          hasTelegramLinked: Boolean(r.ownerTelegramId),
+          partnerOtpEnabled: Boolean(r.partnerOtpEnabled),
+          partnerOtpMethod: r.partnerOtpMethod || "telegram",
+          telegramBotUsername: getTelegramBotUsername() || null,
         },
       });
     } catch (error) {
@@ -128,7 +352,7 @@ export function createPartnerRouter(): Router {
     }
   });
 
-  // Partner Restaurant Login (sets HttpOnly sw_partner_session cookie + returns memory token)
+  // Partner Restaurant Login (independent of Admin passcode; supports OTP 2FA)
   router.post("/login", partnerLoginLimiter, async (req, res) => {
     try {
       const slug = String(req.body?.slug || "").trim().toLowerCase();
@@ -157,49 +381,700 @@ export function createPartnerRouter(): Router {
       if (!rest.isActive) {
         return res.status(403).json({ error: "Ushbu restoran kabineti vaqtincha faol emas." });
       }
-      if (!rest.loginUsername || !rest.loginPasswordHash) {
-        return res.status(403).json({
-          error: "Bu restoran uchun hali admin tomonidan login va parol yaratilmagan.",
+
+      // Brute-force lockout check
+      if (rest.lockedUntil && new Date(rest.lockedUntil) > new Date()) {
+        const minsLeft = Math.max(
+          1,
+          Math.ceil((new Date(rest.lockedUntil).getTime() - Date.now()) / 60000)
+        );
+        return res.status(429).json({
+          error: `Xavfsizlik himoyasi: juda ko'p noto'g'ri urinish. ${minsLeft} daqiqadan so'ng urinib ko'ring yoki Telegram Auth orqali kiring.`,
         });
       }
 
-      if (rest.loginUsername.trim().toLowerCase() !== login || !verifyPassword(password, rest.loginPasswordHash)) {
-        return res.status(401).json({ error: "Login yoki parol noto'g'ri." });
+      if (!rest.loginUsername || !rest.loginPasswordHash) {
+        return res.status(403).json({
+          error: rest.ownerTelegramId
+            ? "Login va parol hali o'rnatilmagan. Telegram Auth orqali kirib profilingizda o'rnating."
+            : "Bu restoran uchun hali login va parol o'rnatilmagan.",
+        });
       }
 
-      const now = new Date();
-      const updatedRows = await db
-        .update(restaurants)
-        .set({ lastLoginAt: now, updatedAt: now })
-        .where(eq(restaurants.id, rest.id))
-        .returning();
-      const freshRest = updatedRows[0] || rest;
+      const usernameOk = rest.loginUsername.trim().toLowerCase() === login;
+      const passwordOk = verifyPassword(password, rest.loginPasswordHash);
 
-      const token = createSessionToken({
-        userId: freshRest.ownerUserId || 0,
-        telegramId: freshRest.ownerTelegramId || null,
-        role: "partner",
-        restaurantId: freshRest.id,
-        restaurantSlug: freshRest.slug,
+      if (!usernameOk || !passwordOk) {
+        const nextFails = Number(rest.failedLoginAttempts || 0) + 1;
+        const shouldLock = nextFails >= 5;
+        await db
+          .update(restaurants)
+          .set({
+            failedLoginAttempts: nextFails,
+            lockedUntil: shouldLock ? new Date(Date.now() + 15 * 60 * 1000) : null,
+            updatedAt: new Date(),
+          })
+          .where(eq(restaurants.id, rest.id));
+
+        return res.status(401).json({
+          error: shouldLock
+            ? "5 marta noto'g'ri urinish sababli login 15 daqiqaga vaqtincha bloklandi."
+            : "Login yoki parol noto'g'ri.",
+        });
+      }
+
+      // Check if OTP 2FA protection is active
+      if (rest.partnerOtpEnabled) {
+        const method = rest.partnerOtpMethod || "telegram";
+        const canTelegramOtp =
+          Boolean(rest.ownerTelegramId) &&
+          (method === "telegram" || method === "both") &&
+          isTelegramConfigured();
+        const canTotp = Boolean(rest.partnerTotpSecret) && (method === "totp" || method === "both");
+
+        if (canTelegramOtp || canTotp) {
+          let telegramSent = false;
+          if (canTelegramOtp && rest.ownerTelegramId) {
+            const otp = generateSpecialNumericCode();
+            await db
+              .update(restaurants)
+              .set({
+                failedLoginAttempts: 0,
+                lockedUntil: null,
+                partnerOtpCodeHash: hashOtpCode(otp),
+                partnerOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000),
+                partnerOtpPurpose: "login",
+                partnerOtpAttempts: 0,
+                updatedAt: new Date(),
+              })
+              .where(eq(restaurants.id, rest.id));
+
+            const sent = await sendTelegramMessage(
+              rest.ownerTelegramId,
+              `🔐 <b>Hamkor Kabineti — Kirish OTP Kodi</b>\n\n🏪 <b>${escapeTelegramHtml(
+                rest.name
+              )}</b>\n🔢 Tasdiqlash kodi: <code>${otp}</code>\n⏳ Amal qilish muddati: 5 daqiqa\n\n⚠️ Bu kodni hech kimga bermang!`
+            ).catch(() => null);
+            telegramSent = Boolean(sent);
+          } else {
+            await db
+              .update(restaurants)
+              .set({
+                failedLoginAttempts: 0,
+                lockedUntil: null,
+                partnerOtpAttempts: 0,
+                updatedAt: new Date(),
+              })
+              .where(eq(restaurants.id, rest.id));
+          }
+
+          const challengeToken = createSessionToken(
+            {
+              userId: rest.ownerUserId || 0,
+              telegramId: rest.ownerTelegramId || null,
+              role: "partner_otp_pending",
+              restaurantId: rest.id,
+              restaurantSlug: rest.slug,
+            },
+            300
+          );
+
+          return res.json({
+            requiresOtp: true,
+            challengeToken,
+            otpMethod: canTelegramOtp && canTotp ? "both" : canTotp ? "totp" : "telegram",
+            telegramSent,
+          });
+        }
+      }
+
+      const issued = await issuePartnerSession({
+        req,
+        res,
+        db,
+        rest,
+        methodLabel: "Login va parol",
       });
-
-      setSessionCookie(res, PARTNER_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
-
-      await db.insert(auditLogs).values({
-        actor: `Hamkor: ${freshRest.name}`,
-        action: "partner_login",
-        entityType: "restaurants",
-        entityId: String(freshRest.id),
-        details: `/${freshRest.slug} kabinetiga kirdi`,
-      });
-
-      res.json({
-        token,
-        restaurant: sanitizeRestaurant(freshRest),
-      });
+      res.json(issued);
     } catch (error) {
       console.error("Partner login error:", error);
       res.status(500).json({ error: "Kabinetga kirishda xatolik yuz berdi." });
+    }
+  });
+
+  // Step 2: Verify 6-digit OTP (Telegram Bot OTP or Authenticator TOTP)
+  router.post("/login/verify-otp", partnerOtpLimiter, async (req, res) => {
+    try {
+      const challengeToken = String(req.body?.challengeToken || "").trim();
+      const otpCode = String(req.body?.otpCode || "").replace(/\s+/g, "").trim();
+
+      if (!challengeToken || !/^\d{6}$/.test(otpCode)) {
+        return res.status(400).json({ error: "6 xonali tasdiqlash kodini kiriting." });
+      }
+      const challenge = verifySessionToken(challengeToken);
+      if (!challenge || challenge.role !== "partner_otp_pending" || !challenge.restaurantId) {
+        return res.status(401).json({
+          error: "OTP sessiyasi muddati tugagan. Login va parolni qaytadan kiriting.",
+        });
+      }
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.id, challenge.restaurantId))
+        .limit(1);
+
+      if (!rows.length || !rows[0].isActive) {
+        return res.status(403).json({ error: "Restoran topilmadi yoki faol emas." });
+      }
+      const rest = rows[0];
+      const attempts = Number(rest.partnerOtpAttempts || 0);
+      if (attempts >= 5) {
+        await db
+          .update(restaurants)
+          .set({
+            partnerOtpCodeHash: null,
+            partnerOtpExpiresAt: null,
+            partnerOtpPurpose: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(restaurants.id, rest.id));
+        return res.status(429).json({
+          error: "OTP kodi 5 marta xato kiritildi. Qaytadan login qiling.",
+        });
+      }
+
+      const isValid = await verifyPartnerOtpAgainstRecord(rest, otpCode, "login");
+      if (!isValid) {
+        await db
+          .update(restaurants)
+          .set({ partnerOtpAttempts: attempts + 1, updatedAt: new Date() })
+          .where(eq(restaurants.id, rest.id));
+        return res.status(401).json({ error: "6 xonali OTP kodi noto'g'ri yoki muddati o'tgan." });
+      }
+
+      const issued = await issuePartnerSession({
+        req,
+        res,
+        db,
+        rest,
+        methodLabel: "Login + 2FA OTP",
+      });
+      res.json(issued);
+    } catch (error) {
+      console.error("Partner OTP verify error:", error);
+      res.status(500).json({ error: "OTP kodini tekshirib bo'lmadi." });
+    }
+  });
+
+  // Resend Telegram Login OTP using valid challengeToken
+  router.post("/login/resend-otp", partnerOtpLimiter, async (req, res) => {
+    try {
+      const challengeToken = String(req.body?.challengeToken || "").trim();
+      const challenge = verifySessionToken(challengeToken);
+      if (!challenge || challenge.role !== "partner_otp_pending" || !challenge.restaurantId) {
+        return res.status(401).json({ error: "OTP sessiyasi muddati tugagan." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.id, challenge.restaurantId))
+        .limit(1);
+      if (!rows.length || !rows[0].ownerTelegramId) {
+        return res.status(400).json({ error: "Telegram hisobi ulanmagan." });
+      }
+      const rest = rows[0];
+      const ownerTgId = rest.ownerTelegramId;
+      if (!ownerTgId) {
+        return res.status(400).json({ error: "Telegram hisobi ulanmagan." });
+      }
+      if (!isTelegramConfigured()) {
+        return res.status(503).json({ error: "Telegram bot ulanmagan." });
+      }
+      const otp = generateSpecialNumericCode();
+      await db
+        .update(restaurants)
+        .set({
+          partnerOtpCodeHash: hashOtpCode(otp),
+          partnerOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000),
+          partnerOtpPurpose: "login",
+          partnerOtpAttempts: 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(restaurants.id, rest.id));
+
+      await sendTelegramMessage(
+        ownerTgId,
+        `🔐 <b>Yangi kirish OTP kodi</b>\n\n🏪 <b>${escapeTelegramHtml(
+          rest.name
+        )}</b>\n🔢 Kod: <code>${otp}</code>\n⏳ 5 daqiqa amal qiladi.`
+      );
+      res.json({ sent: true });
+    } catch (error) {
+      console.error("Resend partner OTP error:", error);
+      res.status(500).json({ error: "Yangi OTP yuborib bo'lmadi." });
+    }
+  });
+
+  // Partner Telegram Auth Login (for linked Telegram owner accounts)
+  router.post("/auth/telegram/create", partnerLoginLimiter, async (req, res) => {
+    try {
+      const slug = String(req.body?.slug || "").trim().toLowerCase();
+      if (!slug || !isDatabaseConfigured()) {
+        return res.status(400).json({ error: "Restoran havolasi kerak." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.slug, slug))
+        .limit(1);
+      if (!rows.length || !rows[0].isActive) {
+        return res.status(404).json({ error: "Restoran topilmadi yoki faol emas." });
+      }
+      const rest = rows[0];
+      if (!rest.ownerTelegramId) {
+        return res.status(400).json({
+          error:
+            "Bu restoranga hali Telegram hisob ulanmagan. Avval login/parol bilan kirib Profil bo'limida Telegram'ni ulang.",
+        });
+      }
+
+      const code = await generateUniqueSixDigitCode(db);
+      const sessionToken = crypto.randomBytes(24).toString("hex");
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+      await db.insert(partnerTelegramSessions).values({
+        restaurantId: rest.id,
+        purpose: "login",
+        code,
+        sessionToken,
+        status: "pending",
+        expiresAt,
+      });
+
+      const botUsername = getTelegramBotUsername();
+      const deepLink = botUsername
+        ? `https://t.me/${botUsername}?start=partner_auth_${code}`
+        : null;
+
+      res.json({
+        code,
+        sessionToken,
+        deepLink,
+        botUsername: botUsername || null,
+        expiresAt: expiresAt.toISOString(),
+      });
+    } catch (error) {
+      console.error("Partner Telegram auth create error:", error);
+      res.status(500).json({ error: "Telegram kirish kodini yaratib bo'lmadi." });
+    }
+  });
+
+  router.get("/auth/telegram/status", partnerOtpLimiter, async (req, res) => {
+    try {
+      const sessionToken = String(req.query.sessionToken || "").trim();
+      if (!sessionToken) {
+        return res.status(400).json({ error: "sessionToken talab qilinadi." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(partnerTelegramSessions)
+        .where(eq(partnerTelegramSessions.sessionToken, sessionToken))
+        .limit(1);
+
+      if (!rows.length) {
+        return res.status(404).json({ status: "expired" });
+      }
+      const sess = rows[0];
+      if (sess.purpose !== "login") {
+        return res.status(400).json({ status: "expired" });
+      }
+      if (sess.status === "pending" && new Date(sess.expiresAt) < new Date()) {
+        return res.json({ status: "expired" });
+      }
+      if (sess.status === "mismatch") {
+        return res.json({
+          status: "mismatch",
+          error: "Bu Telegram akkaunti ushbu restoran egasiga tegishli emas.",
+        });
+      }
+      if (sess.status === "verified" && sess.telegramId) {
+        const rRows = await db
+          .select()
+          .from(restaurants)
+          .where(eq(restaurants.id, sess.restaurantId))
+          .limit(1);
+        const rest = rRows[0];
+        if (!rest || !rest.isActive || rest.ownerTelegramId !== sess.telegramId) {
+          return res.status(403).json({ status: "mismatch", error: "Ruxsat berilmadi." });
+        }
+
+        await db
+          .update(partnerTelegramSessions)
+          .set({ status: "consumed" })
+          .where(eq(partnerTelegramSessions.id, sess.id));
+
+        const issued = await issuePartnerSession({
+          req,
+          res,
+          db,
+          rest,
+          methodLabel: "Telegram Auth",
+          sendAlert: false,
+        });
+        return res.json({ status: "verified", ...issued });
+      }
+
+      res.json({ status: sess.status });
+    } catch (error) {
+      console.error("Partner Telegram auth status error:", error);
+      res.status(500).json({ error: "Holatni tekshirib bo'lmadi." });
+    }
+  });
+
+  // Self-service Forgot Login / Password Recovery
+  router.post("/recovery/start", partnerLoginLimiter, async (req, res) => {
+    try {
+      const slug = String(req.body?.slug || "").trim().toLowerCase();
+      const mode = req.body?.mode === "telegram_auth" ? "telegram_auth" : "telegram_code";
+
+      if (!slug || !isDatabaseConfigured()) {
+        return res.status(400).json({ error: "Restoran havolasi kerak." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.slug, slug))
+        .limit(1);
+      if (!rows.length || !rows[0].isActive) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rows[0];
+      if (!rest.ownerTelegramId) {
+        return res.status(400).json({
+          error:
+            "Bu restoranga Telegram hisobi bog'lanmagan. Tiklash uchun admin orqali Telegram ID biriktirilishi kerak.",
+        });
+      }
+
+      if (mode === "telegram_auth") {
+        const code = await generateUniqueSixDigitCode(db);
+        const sessionToken = crypto.randomBytes(24).toString("hex");
+        const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+        await db.insert(partnerTelegramSessions).values({
+          restaurantId: rest.id,
+          purpose: "recover",
+          code,
+          sessionToken,
+          status: "pending",
+          expiresAt,
+        });
+
+        const botUsername = getTelegramBotUsername();
+        const deepLink = botUsername
+          ? `https://t.me/${botUsername}?start=partner_recover_${code}`
+          : null;
+
+        return res.json({
+          mode: "telegram_auth",
+          code,
+          sessionToken,
+          deepLink,
+          botUsername: botUsername || null,
+          expiresAt: expiresAt.toISOString(),
+        });
+      }
+
+      if (!isTelegramConfigured()) {
+        return res.status(503).json({ error: "Telegram bot hozircha sozlanmagan." });
+      }
+
+      const otp = generateSpecialNumericCode();
+      await db
+        .update(restaurants)
+        .set({
+          partnerOtpCodeHash: hashOtpCode(otp),
+          partnerOtpExpiresAt: new Date(Date.now() + 10 * 60 * 1000),
+          partnerOtpPurpose: "recovery",
+          partnerOtpAttempts: 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(restaurants.id, rest.id));
+
+      await sendTelegramMessage(
+        rest.ownerTelegramId,
+        `🔑 <b>Login va Parolni Tiklash Kodi</b>\n\n🏪 <b>${escapeTelegramHtml(
+          rest.name
+        )}</b>\n👤 Sizning loginingiz: <code>${escapeTelegramHtml(
+          rest.loginUsername || "hali o'rnatilmagan"
+        )}</code>\n🔢 Tiklash OTP kodi: <code>${otp}</code>\n⏳ 10 daqiqa amal qiladi.\n\n⚠️ Agar bu so'rovni siz yubormagan bo'lsangiz, e'tibor bermang.`
+      );
+
+      res.json({
+        mode: "telegram_code",
+        sent: true,
+        message: "6 xonali tiklash kodi va loginingiz ulangan Telegram hisobingizga yuborildi!",
+      });
+    } catch (error) {
+      console.error("Partner recovery start error:", error);
+      res.status(500).json({ error: "Tiklash jarayonini boshlab bo'lmadi." });
+    }
+  });
+
+  router.get("/recovery/poll", partnerOtpLimiter, async (req, res) => {
+    try {
+      const sessionToken = String(req.query.sessionToken || "").trim();
+      if (!sessionToken) {
+        return res.status(400).json({ error: "sessionToken talab qilinadi." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(partnerTelegramSessions)
+        .where(eq(partnerTelegramSessions.sessionToken, sessionToken))
+        .limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ status: "expired" });
+      }
+      const sess = rows[0];
+      if (sess.purpose !== "recover") {
+        return res.status(400).json({ status: "expired" });
+      }
+      if (sess.status === "pending" && new Date(sess.expiresAt) < new Date()) {
+        return res.json({ status: "expired" });
+      }
+      if (sess.status === "mismatch") {
+        return res.json({
+          status: "mismatch",
+          error: "Bu Telegram akkaunti ushbu restoran egasi emas.",
+        });
+      }
+      if (sess.status === "verified" && sess.telegramId) {
+        const rRows = await db
+          .select()
+          .from(restaurants)
+          .where(eq(restaurants.id, sess.restaurantId))
+          .limit(1);
+        const rest = rRows[0];
+        if (!rest || rest.ownerTelegramId !== sess.telegramId) {
+          return res.status(403).json({ status: "mismatch", error: "Ruxsat berilmadi." });
+        }
+        await db
+          .update(partnerTelegramSessions)
+          .set({ status: "consumed" })
+          .where(eq(partnerTelegramSessions.id, sess.id));
+
+        const recoveryToken = createSessionToken(
+          {
+            userId: rest.ownerUserId || 0,
+            telegramId: rest.ownerTelegramId,
+            role: "partner_recovery",
+            restaurantId: rest.id,
+            restaurantSlug: rest.slug,
+          },
+          600
+        );
+        return res.json({
+          status: "verified",
+          recoveryToken,
+          revealedUsername: rest.loginUsername || null,
+        });
+      }
+
+      res.json({ status: sess.status });
+    } catch (error) {
+      console.error("Partner recovery poll error:", error);
+      res.status(500).json({ error: "Holatni tekshirib bo'lmadi." });
+    }
+  });
+
+  router.post("/recovery/confirm-code", partnerOtpLimiter, async (req, res) => {
+    try {
+      const slug = String(req.body?.slug || "").trim().toLowerCase();
+      const code = String(req.body?.code || "").replace(/\s+/g, "").trim();
+      if (!slug || !/^\d{6}$/.test(code)) {
+        return res.status(400).json({ error: "6 xonali tiklash kodini kiriting." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.slug, slug))
+        .limit(1);
+      if (!rows.length || !rows[0].isActive) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rows[0];
+      const attempts = Number(rest.partnerOtpAttempts || 0);
+      if (attempts >= 5) {
+        await db
+          .update(restaurants)
+          .set({
+            partnerOtpCodeHash: null,
+            partnerOtpExpiresAt: null,
+            partnerOtpPurpose: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(restaurants.id, rest.id));
+        return res.status(429).json({
+          error: "Kod 5 marta xato kiritildi. Yangi tiklash kodini so'rang.",
+        });
+      }
+
+      const valid =
+        rest.partnerOtpPurpose === "recovery" &&
+        rest.partnerOtpExpiresAt &&
+        new Date(rest.partnerOtpExpiresAt) > new Date() &&
+        verifyOtpCodeHash(code, rest.partnerOtpCodeHash);
+
+      if (!valid) {
+        await db
+          .update(restaurants)
+          .set({ partnerOtpAttempts: attempts + 1, updatedAt: new Date() })
+          .where(eq(restaurants.id, rest.id));
+        return res.status(401).json({ error: "Tiklash kodi noto'g'ri yoki muddati tugagan." });
+      }
+
+      await db
+        .update(restaurants)
+        .set({
+          partnerOtpCodeHash: null,
+          partnerOtpExpiresAt: null,
+          partnerOtpPurpose: null,
+          partnerOtpAttempts: 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(restaurants.id, rest.id));
+
+      const recoveryToken = createSessionToken(
+        {
+          userId: rest.ownerUserId || 0,
+          telegramId: rest.ownerTelegramId,
+          role: "partner_recovery",
+          restaurantId: rest.id,
+          restaurantSlug: rest.slug,
+        },
+        600
+      );
+
+      res.json({
+        recoveryToken,
+        revealedUsername: rest.loginUsername || null,
+      });
+    } catch (error) {
+      console.error("Partner recovery confirm error:", error);
+      res.status(500).json({ error: "Tiklash kodini tasdiqlab bo'lmadi." });
+    }
+  });
+
+  router.post("/recovery/reset", partnerLoginLimiter, async (req, res) => {
+    try {
+      const recoveryToken = String(req.body?.recoveryToken || "").trim();
+      const newPassword = String(req.body?.newPassword || "");
+      const rawNewUsername =
+        typeof req.body?.newUsername === "string"
+          ? req.body.newUsername
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9_.-]/g, "")
+              .slice(0, 50)
+          : "";
+
+      const payload = verifySessionToken(recoveryToken);
+      if (!payload || payload.role !== "partner_recovery" || !payload.restaurantId) {
+        return res.status(401).json({
+          error: "Tiklash sessiyasi yaroqsiz yoki muddati tugagan. Qaytadan tasdiqlang.",
+        });
+      }
+      if (newPassword.length < 6) {
+        return res.status(400).json({
+          error: "Yangi parol kamida 6 ta belgidan iborat bo'lishi kerak.",
+        });
+      }
+      if (rawNewUsername && rawNewUsername.length < 3) {
+        return res.status(400).json({
+          error: "Login kamida 3 ta belgidan iborat bo'lishi kerak.",
+        });
+      }
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const allRests = await db.select().from(restaurants);
+      const rest = allRests.find((r) => r.id === payload.restaurantId);
+      if (!rest || !rest.isActive) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+
+      const finalUsername = rawNewUsername || rest.loginUsername;
+      if (!finalUsername) {
+        return res.status(400).json({ error: "Hamkor loginini kiriting." });
+      }
+      if (
+        allRests.some(
+          (r) =>
+            r.id !== rest.id &&
+            (r.loginUsername || "").trim().toLowerCase() === finalUsername.toLowerCase()
+        )
+      ) {
+        return res.status(409).json({ error: `"${finalUsername}" logini allaqachon band.` });
+      }
+
+      const updatedRows = await db
+        .update(restaurants)
+        .set({
+          loginUsername: finalUsername,
+          loginPasswordHash: hashPassword(newPassword),
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(restaurants.id, rest.id))
+        .returning();
+
+      const fresh = updatedRows[0] || rest;
+
+      await db.insert(auditLogs).values({
+        actor: `Hamkor: ${fresh.name}`,
+        action: "partner_password_recovered",
+        entityType: "restaurants",
+        entityId: String(fresh.id),
+        details: `Login: ${finalUsername} (Telegram tiklash orqali)`,
+      });
+
+      if (fresh.ownerTelegramId && isTelegramConfigured()) {
+        await sendTelegramMessage(
+          fresh.ownerTelegramId,
+          `✅ <b>Hamkor login va paroli yangilandi!</b>\n\n🏪 <b>${escapeTelegramHtml(
+            fresh.name
+          )}</b>\n👤 Login: <code>${escapeTelegramHtml(finalUsername)}</code>`
+        ).catch(() => {});
+      }
+
+      const issued = await issuePartnerSession({
+        req,
+        res,
+        db,
+        rest: fresh,
+        methodLabel: "Login/Parol tiklash",
+        sendAlert: false,
+      });
+      res.json({ ok: true, ...issued });
+    } catch (error) {
+      console.error("Partner recovery reset error:", error);
+      res.status(500).json({ error: "Parolni yangilab bo'lmadi." });
     }
   });
 
@@ -234,7 +1109,7 @@ export function createPartnerRouter(): Router {
           .from(aiCakes)
           .where(and(eq(aiCakes.matchedRestaurantId, rest.id), ne(aiCakes.quoteStatus, "generated")))
           .orderBy(desc(aiCakes.createdAt)),
-        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(100),
+        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(150),
         db.select().from(users),
         db.select().from(storeSettings).limit(1),
       ]);
@@ -272,9 +1147,15 @@ export function createPartnerRouter(): Router {
         };
       });
 
-      const totalRevenue = restOrders
-        .filter((o) => o.status !== "cancelled")
-        .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+      const validOrders = restOrders.filter((o) => o.status !== "cancelled");
+      const totalRevenue = validOrders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+      const totalNetPayout = validOrders.reduce((sum, o) => {
+        const subtotal = Number(o.subtotalAmount || 0);
+        const extras = Number(o.birthdayExtrasTotal || 0);
+        const delivery = o.deliverySpeed === "scheduled" ? Number(o.deliveryFee || 0) : 0;
+        const gross = subtotal + extras + delivery;
+        return sum + (gross > 0 ? gross : Math.max(0, Number(o.totalAmount || 0) - Number(o.serviceFee || 0)));
+      }, 0);
 
       const st = settingsRows[0];
 
@@ -284,6 +1165,7 @@ export function createPartnerRouter(): Router {
         categories: allCategories,
         quotes: enrichedQuotes,
         orders: restOrders,
+        telegramBotUsername: getTelegramBotUsername() || null,
         adminDeliveryStandard: {
           pickupBonusAmount: Number(st?.pickupBonusAmount ?? 3400),
           scheduledDeliveryFee: Number(st?.scheduledDeliveryFee ?? 12000),
@@ -302,11 +1184,647 @@ export function createPartnerRouter(): Router {
           activeOrders: restOrders.filter((o) => !["completed", "cancelled"].includes(o.status)).length,
           totalOrders: restOrders.length,
           totalRevenue,
+          totalNetPayout,
         },
       });
     } catch (error) {
       console.error("Partner /me error:", error);
       res.status(500).json({ error: "Hamkor ma'lumotlarini yuklab bo'lmadi." });
+    }
+  });
+
+  // Update Partner Profile & Legal / Tax Details (for official fiscal receipts)
+  router.patch("/profile", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+
+      if (typeof req.body?.ownerName === "string") {
+        patch.ownerName = req.body.ownerName.trim().slice(0, 120) || null;
+      }
+      if (typeof req.body?.ownerPhone === "string") {
+        patch.ownerPhone = req.body.ownerPhone.trim().slice(0, 40) || null;
+      }
+      if (typeof req.body?.legalName === "string") {
+        patch.legalName = req.body.legalName.trim().slice(0, 180) || null;
+      }
+      if (typeof req.body?.stirInn === "string") {
+        const cleanedStir = req.body.stirInn.replace(/\D/g, "").slice(0, 14);
+        if (cleanedStir && cleanedStir.length !== 9 && cleanedStir.length !== 14) {
+          return res.status(400).json({
+            error: "STIR (INN) 9 ta raqamdan (yoki JSHSHIR 14 ta raqamdan) iborat bo'lishi kerak.",
+          });
+        }
+        patch.stirInn = cleanedStir || null;
+      }
+      if (typeof req.body?.mfo === "string") {
+        const cleanedMfo = req.body.mfo.replace(/\D/g, "").slice(0, 5);
+        if (cleanedMfo && cleanedMfo.length !== 5) {
+          return res.status(400).json({ error: "Bank MFO kodi 5 ta raqamdan iborat bo'lishi kerak." });
+        }
+        patch.mfo = cleanedMfo || null;
+      }
+      if (typeof req.body?.bankAccount === "string") {
+        const cleanedAcc = req.body.bankAccount.replace(/\s+/g, "").slice(0, 34);
+        patch.bankAccount = cleanedAcc || null;
+      }
+      if (req.body?.vatRate != null) {
+        const vat = Number(req.body.vatRate);
+        if (![0, 12, 15].includes(vat)) {
+          return res.status(400).json({ error: "QQS stavkasi 0% yoki 12% bo'lishi kerak." });
+        }
+        patch.vatRate = vat;
+      }
+      if (typeof req.body?.fiscalTerminalId === "string") {
+        patch.fiscalTerminalId = req.body.fiscalTerminalId.trim().slice(0, 60) || null;
+      }
+      if (typeof req.body?.phone === "string") {
+        patch.phone = req.body.phone.trim().slice(0, 40) || null;
+      }
+      if (typeof req.body?.address === "string" && req.body.address.trim()) {
+        patch.address = req.body.address.trim().slice(0, 200);
+      }
+
+      const updated = await db
+        .update(restaurants)
+        .set(patch)
+        .where(eq(restaurants.id, restaurantId))
+        .returning();
+
+      if (!updated.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+
+      await db.insert(auditLogs).values({
+        actor: `Hamkor: ${updated[0].name}`,
+        action: "partner_profile_updated",
+        entityType: "restaurants",
+        entityId: String(restaurantId),
+        details: `Yuridik profil/STIR yangilandi`,
+      });
+
+      res.json({ restaurant: sanitizeRestaurant(updated[0]) });
+    } catch (error) {
+      console.error("Partner profile update error:", error);
+      res.status(500).json({ error: "Profil ma'lumotlarini saqlab bo'lmadi." });
+    }
+  });
+
+  // Self-service Partner Credentials Update (Login & Password inside Dashboard)
+  router.post("/security/credentials", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      const currentPassword = String(req.body?.currentPassword || "");
+      const otpCode = String(req.body?.otpCode || "").replace(/\s+/g, "").trim();
+      const rawUsername =
+        typeof req.body?.loginUsername === "string"
+          ? req.body.loginUsername
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9_.-]/g, "")
+              .slice(0, 50)
+          : "";
+      const newPassword = String(req.body?.newPassword || "");
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const allRests = await db.select().from(restaurants);
+      const rest = allRests.find((r) => r.id === restaurantId);
+      if (!rest) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+
+      // If password already exists, require currentPassword OR valid 6-digit OTP
+      if (rest.loginPasswordHash) {
+        const passOk = currentPassword && verifyPassword(currentPassword, rest.loginPasswordHash);
+        const otpOk = otpCode ? await verifyPartnerOtpAgainstRecord(rest, otpCode, "security") : false;
+        if (!passOk && !otpOk) {
+          return res.status(403).json({
+            error: "O'zgartirishni tasdiqlash uchun amaldagi parolni (yoki OTP kodni) kiriting.",
+          });
+        }
+      }
+
+      const nextUsername = rawUsername || rest.loginUsername;
+      if (!nextUsername || nextUsername.length < 3) {
+        return res.status(400).json({ error: "Login kamida 3 ta belgidan iborat bo'lishi kerak." });
+      }
+      if (
+        allRests.some(
+          (r) =>
+            r.id !== rest.id &&
+            (r.loginUsername || "").trim().toLowerCase() === nextUsername.toLowerCase()
+        )
+      ) {
+        return res.status(409).json({ error: `"${nextUsername}" logini allaqachon band.` });
+      }
+
+      const patch: Record<string, unknown> = {
+        loginUsername: nextUsername,
+        updatedAt: new Date(),
+      };
+      if (newPassword) {
+        if (newPassword.length < 6) {
+          return res.status(400).json({ error: "Yangi parol kamida 6 ta belgidan iborat bo'lishi kerak." });
+        }
+        patch.loginPasswordHash = hashPassword(newPassword);
+      } else if (!rest.loginPasswordHash) {
+        return res.status(400).json({ error: "Birinchi marta sozlashda kamida 6 belgili parol kiriting." });
+      }
+
+      const updated = await db
+        .update(restaurants)
+        .set(patch)
+        .where(eq(restaurants.id, rest.id))
+        .returning();
+
+      await db.insert(auditLogs).values({
+        actor: `Hamkor: ${rest.name}`,
+        action: "partner_credentials_updated",
+        entityType: "restaurants",
+        entityId: String(rest.id),
+        details: `Login: ${nextUsername}${newPassword ? " (parol yangilandi)" : ""}`,
+      });
+
+      if (rest.ownerTelegramId && isTelegramConfigured()) {
+        await sendTelegramMessage(
+          rest.ownerTelegramId,
+          `🔐 <b>Kabinet login/paroli yangilandi</b>\n\n🏪 <b>${escapeTelegramHtml(
+            rest.name
+          )}</b>\n👤 Login: <code>${escapeTelegramHtml(nextUsername)}</code>`
+        ).catch(() => {});
+      }
+
+      res.json({ restaurant: sanitizeRestaurant(updated[0]) });
+    } catch (error) {
+      console.error("Partner credentials update error:", error);
+      res.status(500).json({ error: "Login va parolni yangilab bo'lmadi." });
+    }
+  });
+
+  // Link Telegram Account from inside Partner Profile
+  router.post("/security/telegram/link/create", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const code = await generateUniqueSixDigitCode(db);
+      const sessionToken = crypto.randomBytes(24).toString("hex");
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+      await db.insert(partnerTelegramSessions).values({
+        restaurantId,
+        purpose: "link",
+        code,
+        sessionToken,
+        status: "pending",
+        expiresAt,
+      });
+
+      const botUsername = getTelegramBotUsername();
+      const deepLink = botUsername
+        ? `https://t.me/${botUsername}?start=partner_link_${code}`
+        : null;
+
+      res.json({
+        code,
+        sessionToken,
+        deepLink,
+        botUsername: botUsername || null,
+        expiresAt: expiresAt.toISOString(),
+      });
+    } catch (error) {
+      console.error("Partner Telegram link create error:", error);
+      res.status(500).json({ error: "Telegram ulash havolasini yaratib bo'lmadi." });
+    }
+  });
+
+  router.get("/security/telegram/link/status", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      const sessionToken = String(req.query.sessionToken || "").trim();
+      if (!sessionToken) {
+        return res.status(400).json({ error: "sessionToken talab qilinadi." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(partnerTelegramSessions)
+        .where(
+          and(
+            eq(partnerTelegramSessions.sessionToken, sessionToken),
+            eq(partnerTelegramSessions.restaurantId, restaurantId)
+          )
+        )
+        .limit(1);
+
+      if (!rows.length) {
+        return res.status(404).json({ status: "expired" });
+      }
+      const sess = rows[0];
+      if (sess.status === "pending" && new Date(sess.expiresAt) < new Date()) {
+        return res.json({ status: "expired" });
+      }
+      if (sess.status === "verified") {
+        const rRows = await db
+          .select()
+          .from(restaurants)
+          .where(eq(restaurants.id, restaurantId))
+          .limit(1);
+        await db
+          .update(partnerTelegramSessions)
+          .set({ status: "consumed" })
+          .where(eq(partnerTelegramSessions.id, sess.id));
+        return res.json({
+          status: "verified",
+          restaurant: sanitizeRestaurant(rRows[0]),
+        });
+      }
+      res.json({ status: sess.status });
+    } catch (error) {
+      console.error("Partner Telegram link poll error:", error);
+      res.status(500).json({ error: "Holatni tekshirib bo'lmadi." });
+    }
+  });
+
+  router.post("/security/telegram/unlink", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rRows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.id, restaurantId))
+        .limit(1);
+      if (!rRows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rRows[0];
+      if (!rest.loginUsername || !rest.loginPasswordHash) {
+        return res.status(400).json({
+          error: "Telegram'ni uzishdan oldin login va parol o'rnating — aks holda kabinetga kira olmaysiz.",
+        });
+      }
+
+      const nextOtpMethod = rest.partnerTotpSecret ? "totp" : "telegram";
+      const nextOtpEnabled = rest.partnerOtpEnabled && Boolean(rest.partnerTotpSecret);
+
+      const updated = await db
+        .update(restaurants)
+        .set({
+          ownerTelegramId: null,
+          partnerTelegramUsername: null,
+          partnerOtpMethod: nextOtpMethod,
+          partnerOtpEnabled: nextOtpEnabled,
+          updatedAt: new Date(),
+        })
+        .where(eq(restaurants.id, restaurantId))
+        .returning();
+
+      res.json({ restaurant: sanitizeRestaurant(updated[0]) });
+    } catch (error) {
+      console.error("Partner Telegram unlink error:", error);
+      res.status(500).json({ error: "Telegram hisobini uzib bo'lmadi." });
+    }
+  });
+
+  // Partner Authenticator TOTP 2FA Setup
+  router.post("/security/otp/totp/setup", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rRows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.id, restaurantId))
+        .limit(1);
+      if (!rRows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rRows[0];
+      const secret = generateSecret();
+      const otpauthUrl = generateURI({
+        strategy: "totp",
+        issuer: "SweetMarket Hamkor",
+        label: rest.loginUsername || rest.slug,
+        secret,
+      });
+      const qrDataUrl = await QRCode.toDataURL(otpauthUrl);
+
+      await db
+        .update(restaurants)
+        .set({ partnerTotpSecret: secret, updatedAt: new Date() })
+        .where(eq(restaurants.id, restaurantId));
+
+      let telegramSent = false;
+      if (req.body?.sendToTelegram && rest.ownerTelegramId && isTelegramConfigured()) {
+        const sent = await sendTelegramMessage(
+          rest.ownerTelegramId,
+          `🛡️ <b>Hamkor 2FA Authenticator Kaliti</b>\n\n🏪 <b>${escapeTelegramHtml(
+            rest.name
+          )}</b>\nGoogle Authenticator / Authy ilovasiga kiritish uchun maxfiy kalit:\n\n<code>${secret}</code>\n\nSo'ngra Profil & Xavfsizlik bo'limida 6 xonali kodni tasdiqlang.`
+        ).catch(() => null);
+        telegramSent = Boolean(sent);
+      }
+
+      res.json({ secret, otpauthUrl, qrDataUrl, telegramSent });
+    } catch (error) {
+      console.error("Partner TOTP setup error:", error);
+      res.status(500).json({ error: "Authenticator QR kodini yaratib bo'lmadi." });
+    }
+  });
+
+  router.post("/security/otp/totp/verify-enable", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      const code = String(req.body?.code || "").replace(/\s+/g, "").trim();
+      if (!/^\d{6}$/.test(code)) {
+        return res.status(400).json({ error: "6 xonali Authenticator kodini kiriting." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rRows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.id, restaurantId))
+        .limit(1);
+      if (!rRows.length || !rRows[0].partnerTotpSecret) {
+        return res.status(400).json({ error: "Avval Authenticator QR kodini yarating." });
+      }
+      const rest = rRows[0];
+      const check = verifySync({
+        secret: rest.partnerTotpSecret!,
+        token: code,
+        epochTolerance: 30,
+      });
+      if (!check.valid) {
+        return res.status(400).json({ error: "6 xonali Authenticator kodi noto'g'ri." });
+      }
+
+      const nextMethod =
+        rest.partnerOtpEnabled && rest.ownerTelegramId && rest.partnerOtpMethod === "telegram"
+          ? "both"
+          : rest.partnerOtpMethod === "both" && rest.ownerTelegramId
+          ? "both"
+          : "totp";
+
+      const updated = await db
+        .update(restaurants)
+        .set({
+          partnerOtpEnabled: true,
+          partnerOtpMethod: nextMethod,
+          updatedAt: new Date(),
+        })
+        .where(eq(restaurants.id, restaurantId))
+        .returning();
+
+      res.json({ restaurant: sanitizeRestaurant(updated[0]) });
+    } catch (error) {
+      console.error("Partner TOTP verify error:", error);
+      res.status(500).json({ error: "Authenticator 2FA ni yoqib bo'lmadi." });
+    }
+  });
+
+  // Configure OTP protection method & enabled flag (Telegram Bot OTP / TOTP / Both / Off)
+  router.post("/security/otp/config", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      const enabled = Boolean(req.body?.enabled);
+      const requestedMethod = String(req.body?.method || "telegram");
+      const currentPassword = String(req.body?.currentPassword || "");
+
+      if (!["telegram", "totp", "both"].includes(requestedMethod)) {
+        return res.status(400).json({ error: "Yaroqsiz OTP usuli tanlandi." });
+      }
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rRows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.id, restaurantId))
+        .limit(1);
+      if (!rRows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rRows[0];
+
+      // Require password verification when disabling active OTP protection
+      if (!enabled && rest.partnerOtpEnabled && rest.loginPasswordHash) {
+        if (!currentPassword || !verifyPassword(currentPassword, rest.loginPasswordHash)) {
+          return res.status(403).json({
+            error: "OTP himoyasini o'chirish uchun amaldagi parolni kiriting.",
+          });
+        }
+      }
+
+      if (enabled) {
+        if ((requestedMethod === "telegram" || requestedMethod === "both") && !rest.ownerTelegramId) {
+          return res.status(400).json({
+            error: "Telegram OTP yoqish uchun avval Telegram hisobingizni ulang.",
+          });
+        }
+        if ((requestedMethod === "totp" || requestedMethod === "both") && !rest.partnerTotpSecret) {
+          return res.status(400).json({
+            error: "Authenticator OTP yoqish uchun avval TOTP QR kodini tasdiqlang.",
+          });
+        }
+      }
+
+      const updated = await db
+        .update(restaurants)
+        .set({
+          partnerOtpEnabled: enabled,
+          partnerOtpMethod: requestedMethod,
+          ...(!enabled && requestedMethod === "totp" ? {} : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(restaurants.id, restaurantId))
+        .returning();
+
+      if (rest.ownerTelegramId && isTelegramConfigured()) {
+        await sendTelegramMessage(
+          rest.ownerTelegramId,
+          `🛡️ <b>2FA / OTP Xavfsizlik Sozlamasi Yangilandi</b>\n\n🏪 <b>${escapeTelegramHtml(
+            rest.name
+          )}</b>\nHolat: <b>${enabled ? "Yoqildi ✓" : "O'chirildi"}</b>${
+            enabled ? `\nUsul: <b>${escapeTelegramHtml(requestedMethod.toUpperCase())}</b>` : ""
+          }`
+        ).catch(() => {});
+      }
+
+      res.json({ restaurant: sanitizeRestaurant(updated[0]) });
+    } catch (error) {
+      console.error("Partner OTP config error:", error);
+      res.status(500).json({ error: "OTP sozlamasini saqlab bo'lmadi." });
+    }
+  });
+
+  // Authoritative Official Legal / Fiscal Order Receipt Data (for PDF generation)
+  router.get("/orders/:id/receipt", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const orderId = Number(req.params.id);
+      const restaurantId = req.auth!.restaurantId!;
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const [rRows, oRows, restProducts] = await Promise.all([
+        db.select().from(restaurants).where(eq(restaurants.id, restaurantId)).limit(1),
+        db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
+        db.select().from(products).where(eq(products.restaurantId, restaurantId)),
+      ]);
+      if (!rRows.length || !oRows.length) {
+        return res.status(404).json({ error: "Buyurtma topilmadi." });
+      }
+      const rest = rRows[0];
+      const ord = oRows[0];
+      const productIdSet = new Set(restProducts.map((p) => p.id));
+      const productNameSet = new Set(restProducts.map((p) => p.name));
+      const itemsMatch =
+        ord.restaurantId == null &&
+        (Array.isArray(ord.itemsJson) ? ord.itemsJson : []).some(
+          (it) => (it.productId && productIdSet.has(it.productId)) || productNameSet.has(it.name)
+        );
+
+      if (ord.restaurantId !== rest.id && !itemsMatch) {
+        return res.status(403).json({ error: "Bu buyurtma chekini ko'rishga ruxsat yo'q." });
+      }
+
+      const custRows = await db.select().from(users).where(eq(users.id, ord.userId)).limit(1);
+      const cust = custRows[0];
+
+      const items = (Array.isArray(ord.itemsJson) ? ord.itemsJson : []).map((it, idx) => {
+        const qty = Math.max(1, Number(it.quantity || 1));
+        const unitPrice = Number(it.unitPrice || 0);
+        return {
+          index: idx + 1,
+          name: String(it.name || "Mahsulot"),
+          quantity: qty,
+          unitPrice,
+          lineTotal: qty * unitPrice,
+        };
+      });
+
+      const computedItemsSum = items.reduce((s, it) => s + it.lineTotal, 0);
+      const subtotalAmount = Number(ord.subtotalAmount || computedItemsSum);
+      const birthdayExtrasTotal = Number(ord.birthdayExtrasTotal || 0);
+      const deliveryFee = Number(ord.deliveryFee || 0);
+      const serviceFee = Number(ord.serviceFee || 0);
+      const promoDiscount = Number(ord.promoDiscount || 0);
+      const bonusUsed = Number(ord.bonusUsed || 0);
+      const totalAmount = Number(ord.totalAmount || 0);
+      const pickupBonusAwarded = Number(ord.pickupBonusAwarded || 0);
+      const vatRate = Number(rest.vatRate || 0);
+      const vatAmount =
+        vatRate > 0 ? Math.round((totalAmount * vatRate) / (100 + vatRate)) : 0;
+
+      // Transparent Partner Settlement Breakdown
+      const partnerSelfDelivery = ord.deliverySpeed === "scheduled" ? deliveryFee : 0;
+      const partnerGrossShare = subtotalAmount + birthdayExtrasTotal + partnerSelfDelivery;
+      const netPartnerPayout = Math.max(
+        0,
+        Math.min(totalAmount, partnerGrossShare) - (ord.status === "cancelled" ? totalAmount : 0)
+      );
+
+      const issuedDate = new Date(ord.createdAt || Date.now());
+      const issuedAt = issuedDate.toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" });
+      const fiscalSign = crypto
+        .createHmac("sha256", getFiscalSignSecret())
+        .update(`${ord.orderNumber}|${rest.id}|${totalAmount}|${issuedDate.toISOString()}`)
+        .digest("hex")
+        .slice(0, 14)
+        .toUpperCase();
+
+      const deliveryMethodLabels: Record<string, string> = {
+        fast: "Tez yetkazish (Ekspress)",
+        medium: "Standart yetkazish",
+        slow: "Rejali yetkazish",
+        scheduled: "Hamkor tomonidan vaqtli yetkazish",
+        pickup: "O'zim olib ketaman (Sovg'a bonusi bilan)",
+      };
+
+      const qrPayload = [
+        `SWEETMARKET-OFD`,
+        `CHEK:${ord.orderNumber}`,
+        `STIR:${rest.stirInn || "KIRITILMAGAN"}`,
+        `SUMMA:${totalAmount} UZS`,
+        `QQS:${vatAmount}`,
+        `VAQT:${issuedDate.toISOString()}`,
+        `IMZO:SW-${fiscalSign}`,
+      ].join("|");
+
+      res.json({
+        receipt: {
+          orderId: ord.id,
+          receiptNumber: ord.orderNumber,
+          fiscalSign: `SW-${fiscalSign}`,
+          issuedAt,
+          issuedIso: issuedDate.toISOString(),
+          seller: {
+            brandName: rest.name,
+            legalName: rest.legalName || rest.name,
+            stirInn: rest.stirInn || null,
+            mfo: rest.mfo || null,
+            bankAccount: rest.bankAccount || null,
+            fiscalTerminalId: rest.fiscalTerminalId || `UZ-SW-${String(rest.id).padStart(5, "0")}`,
+            address: rest.address || "Toshkent sh.",
+            phone: rest.phone || rest.ownerPhone || "-",
+            cashierName: rest.ownerName || rest.name,
+            isVerified: Boolean(rest.isVerified),
+          },
+          customer: {
+            name: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
+            phone: ord.phone || cust?.phone || "-",
+            address:
+              ord.deliverySpeed === "pickup"
+                ? rest.pickupAddressNote || rest.address || "Do'kondan olib ketish"
+                : ord.deliveryAddress,
+            deliveryMethod: ord.deliverySpeed,
+            deliveryMethodLabel: deliveryMethodLabels[ord.deliverySpeed] || "Standart yetkazish",
+            scheduledDeliveryAt: ord.scheduledDeliveryAt || null,
+            courierName: ord.courierName || null,
+          },
+          items,
+          totals: {
+            subtotalAmount,
+            birthdayExtrasTotal,
+            birthdayExtras: Array.isArray(ord.birthdayExtrasJson) ? ord.birthdayExtrasJson : [],
+            cakeInscription: ord.cakeInscription || null,
+            deliveryFee,
+            serviceFee,
+            promoCode: ord.promoCode || null,
+            promoDiscount,
+            bonusUsed,
+            totalAmount,
+            vatRate,
+            vatAmount,
+            pickupBonusAwarded,
+            paymentMethod: ord.paymentMethod || "TolovGo",
+            paymentStatus: ord.paymentStatus || "pending",
+            status: ord.status,
+          },
+          settlement: {
+            partnerGrossShare,
+            platformServiceFee: serviceFee,
+            courierDeliveryFee: ord.deliverySpeed === "scheduled" ? 0 : deliveryFee,
+            netPartnerPayout,
+          },
+          qrPayload,
+        },
+      });
+    } catch (error) {
+      console.error("Partner order receipt error:", error);
+      res.status(500).json({ error: "Chek ma'lumotlarini tayyorlab bo'lmadi." });
     }
   });
 

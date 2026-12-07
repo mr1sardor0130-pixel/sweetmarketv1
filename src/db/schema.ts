@@ -115,8 +115,26 @@ export const restaurants = pgTable("restaurants", {
     onDelete: "set null",
   }),
   ownerTelegramId: text("owner_telegram_id"),
+  partnerTelegramUsername: text("partner_telegram_username"),
+  ownerName: text("owner_name"),
+  ownerPhone: text("owner_phone"),
+  legalName: text("legal_name"),
+  stirInn: text("stir_inn"),
+  mfo: text("mfo"),
+  bankAccount: text("bank_account"),
+  vatRate: integer("vat_rate").notNull().default(0),
+  fiscalTerminalId: text("fiscal_terminal_id"),
   loginUsername: text("login_username").unique(),
   loginPasswordHash: text("login_password_hash"),
+  partnerOtpEnabled: boolean("partner_otp_enabled").notNull().default(false),
+  partnerOtpMethod: text("partner_otp_method").notNull().default("telegram"), // telegram | totp | both
+  partnerTotpSecret: text("partner_totp_secret"),
+  partnerOtpCodeHash: text("partner_otp_code_hash"),
+  partnerOtpExpiresAt: timestamp("partner_otp_expires_at"),
+  partnerOtpPurpose: text("partner_otp_purpose"), // login | recovery
+  partnerOtpAttempts: integer("partner_otp_attempts").notNull().default(0),
+  failedLoginAttempts: integer("failed_login_attempts").notNull().default(0),
+  lockedUntil: timestamp("locked_until"),
   lastLoginAt: timestamp("last_login_at"),
   logoUrl: text("logo_url"),
   pendingBrandName: text("pending_brand_name"),
@@ -139,6 +157,22 @@ export const restaurants = pgTable("restaurants", {
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const partnerTelegramSessions = pgTable("partner_telegram_sessions", {
+  id: serial("id").primaryKey(),
+  restaurantId: integer("restaurant_id")
+    .references(() => restaurants.id, { onDelete: "cascade" })
+    .notNull(),
+  purpose: text("purpose").notNull(), // login | link | recover
+  code: text("code").notNull().unique(),
+  sessionToken: text("session_token").notNull().unique(),
+  telegramId: text("telegram_id"),
+  telegramUsername: text("telegram_username"),
+  firstName: text("first_name"),
+  status: text("status").notNull().default("pending"), // pending | verified | consumed | expired | mismatch
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
 export const cartItems = pgTable("cart_items", {

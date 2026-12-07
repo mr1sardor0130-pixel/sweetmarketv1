@@ -257,7 +257,41 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS pickup_address_note TEXT`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS self_delivery_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_delivery_hours_min INTEGER NOT NULL DEFAULT 3`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_telegram_username TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS owner_name TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS owner_phone TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS legal_name TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS stir_inn TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS mfo TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS bank_account TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS vat_rate INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS fiscal_terminal_id TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_method TEXT NOT NULL DEFAULT 'telegram'`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_totp_secret TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_code_hash TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_expires_at TIMESTAMP`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_purpose TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_attempts INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurants_login_username ON restaurants (login_username) WHERE login_username IS NOT NULL`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS partner_telegram_sessions (
+        id SERIAL PRIMARY KEY,
+        restaurant_id INTEGER NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE,
+        purpose TEXT NOT NULL,
+        code TEXT NOT NULL UNIQUE,
+        session_token TEXT NOT NULL UNIQUE,
+        telegram_id TEXT,
+        telegram_username TEXT,
+        first_name TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        expires_at TIMESTAMP NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
 
     await sql`
       CREATE TABLE IF NOT EXISTS cart_items (
