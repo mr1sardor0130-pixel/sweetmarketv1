@@ -1,12 +1,15 @@
 import crypto from "crypto";
 import express from "express";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
+  aiCakeDrafts,
+  AiCakeDraftPayload,
   aiCakes,
   auditLogs,
   banners,
+  birthdayReminders,
   cartItems,
   categories,
   favorites,
@@ -29,8 +32,10 @@ import {
   getEnvAdminTelegramIds,
   isEnvAdminTelegramId,
   optionalAuth,
+  requireAdmin,
   requireAuth,
   setSessionCookie,
+  timingSafeStringMatch,
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
 import {
@@ -50,10 +55,20 @@ import {
   normalizeOnlinePaymentMethod,
   validateConfectioneryPrompt,
 } from "../lib/cakeRules.ts";
-import { createAuthoritativeOrderForUser } from "../lib/orderService.ts";
+import {
+  awardOrderCompletionRewards,
+  createAuthoritativeOrderForUser,
+} from "../lib/orderService.ts";
+import {
+  applySecurityHeaders,
+  createRateLimiter,
+  MAX_MONEY_UZS,
+  parseStrictInt,
+} from "../lib/security.ts";
 import { checkTolovGoPaymentStatus, isTolovGoConfigured } from "../lib/tolovgo.ts";
 import {
   ensureTelegramWebhook,
+  escapeTelegramHtml,
   generateSpecialNumericCode,
   getTelegramBotToken,
   getTelegramBotUsername,
@@ -91,7 +106,81 @@ function sanitizeUser(user: any) {
 export function createApiApp() {
   const app = express();
   app.set("trust proxy", true);
+  app.use(applySecurityHeaders);
   app.use(express.json({ limit: "10mb" }));
+
+  const promoLimiter = createRateLimiter({
+    name: "promo_redeem",
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 12,
+    message: "Juda ko'p promokod urinishi. Iltimos, biroz kuting.",
+  });
+  const checkoutLimiter = createRateLimiter({
+    name: "checkout_order",
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 10,
+    message: "Juda ko'p buyurtma urinishi. Birozdan so'ng qayta urinib ko'ring.",
+  });
+  const cartLimiter = createRateLimiter({
+    name: "cart_mutate",
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: "Savatcha so'rovlari juda tez yuborildi. Biroz kuting.",
+  });
+  const paymentLimiter = createRateLimiter({
+    name: "tolovgo_verify",
+    windowMs: 60 * 1000,
+    maxRequests: 30,
+    message: "To'lov tekshirish so'rovlari chegaradan oshdi. Biroz kuting.",
+  });
+  const authGuestLimiter = createRateLimiter({
+    name: "auth_guest",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 25,
+    message: "Kirish so'rovlari juda ko'p. Birozdan so'ng qayta urinib ko'ring.",
+  });
+  const tgCodeCreateLimiter = createRateLimiter({
+    name: "tg_code_create",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 20,
+    message: "Juda ko'p tasdiqlash kodi so'raldi. Biroz kuting.",
+  });
+  const tgCodePollLimiter = createRateLimiter({
+    name: "tg_code_poll",
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 150,
+    message: "Kod holatini tekshirish so'rovlari juda tez yuborildi.",
+  });
+  const aiGenLimiter = createRateLimiter({
+    name: "ai_cake_generate",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 10,
+    message: "AI rasm yaratish limiti (10 daqiqada 10 ta) tugadi. Biroz kuting.",
+  });
+  const aiRecommendLimiter = createRateLimiter({
+    name: "ai_recommend",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 25,
+    message: "AI maslahatchiga so'rovlar juda ko'p. Biroz kuting.",
+  });
+  const blobUploadLimiter = createRateLimiter({
+    name: "blob_upload",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 25,
+    message: "Fayl yuklash limiti to'ldi. Birozdan so'ng urinib ko'ring.",
+  });
+  const quoteSubmitLimiter = createRateLimiter({
+    name: "quote_submit",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 15,
+    message: "Juda ko'p ariza yuborildi. Biroz kuting.",
+  });
+  const webhookSetupLimiter = createRateLimiter({
+    name: "webhook_setup",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 15,
+    message: "Webhook sozlash so'rovlari juda ko'p.",
+  });
 
   function getAiClient(): GoogleGenAI {
     const apiKey = (process.env.GEMINI_API_KEY || "").trim();
@@ -238,6 +327,8 @@ export function createApiApp() {
       let userCart: any[] = [];
       let userOrders: any[] = [];
       let userAiCakes: any[] = [];
+      let userDrafts: any[] = [];
+      let userBirthdayReminders: any[] = [];
       let recentMedia: any[] = [];
       let isRestaurantPartner = false;
 
@@ -248,7 +339,10 @@ export function createApiApp() {
           .where(eq(users.id, req.auth.userId))
           .limit(1);
 
-        if (foundUsers.length > 0) {
+        if (foundUsers.length > 0 && foundUsers[0].isBlocked) {
+          clearSessionCookie(res, USER_COOKIE_NAME, req);
+          clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+        } else if (foundUsers.length > 0) {
           currentUser = foundUsers[0];
           if (isEnvAdminTelegramId(currentUser.telegramId) && (currentUser.role !== "admin" || !currentUser.isMasterAdmin)) {
             const promoted = await db
@@ -266,7 +360,7 @@ export function createApiApp() {
             isMasterAdmin: bootFlags.isMasterAdmin,
           });
           setSessionCookie(res, USER_COOKIE_NAME, refreshedUserToken, 60 * 60 * 24 * 14, req);
-          const [favRows, cartRows, orderRows, cakeRows, mediaRows, allRestaurants] = await Promise.all([
+          const [favRows, cartRows, orderRows, cakeRows, draftRows, reminderRows, mediaRows, allRestaurants] = await Promise.all([
             db.select().from(favorites).where(eq(favorites.userId, currentUser.id)),
             db
               .select()
@@ -285,6 +379,18 @@ export function createApiApp() {
               .where(and(eq(aiCakes.userId, currentUser.id), eq(aiCakes.deletedByUser, false)))
               .orderBy(desc(aiCakes.createdAt))
               .limit(30),
+            db
+              .select()
+              .from(aiCakeDrafts)
+              .where(eq(aiCakeDrafts.userId, currentUser.id))
+              .orderBy(desc(aiCakeDrafts.updatedAt))
+              .limit(20),
+            db
+              .select()
+              .from(birthdayReminders)
+              .where(eq(birthdayReminders.userId, currentUser.id))
+              .orderBy(birthdayReminders.birthMonth, birthdayReminders.birthDay)
+              .limit(50),
             db
               .select()
               .from(mediaFiles)
@@ -310,6 +416,8 @@ export function createApiApp() {
             ...c,
             matchedRestaurantName: c.matchedRestaurantId ? restNameMap.get(c.matchedRestaurantId) || null : null,
           }));
+          userDrafts = draftRows;
+          userBirthdayReminders = reminderRows;
           recentMedia = mediaRows;
         }
       }
@@ -350,6 +458,8 @@ export function createApiApp() {
         cartItems: userCart,
         orders: userOrders,
         aiCakes: userAiCakes,
+        aiCakeDrafts: userDrafts,
+        birthdayReminders: userBirthdayReminders,
         mediaFiles: recentMedia,
       });
     } catch (error: any) {
@@ -379,7 +489,7 @@ export function createApiApp() {
   });
 
   // Create real Neon guest customer session so storefront actions persist without demo arrays
-  app.post("/api/auth/guest", async (req, res) => {
+  app.post("/api/auth/guest", authGuestLimiter, async (req, res) => {
     try {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       if (!dbReady) {
@@ -426,7 +536,7 @@ export function createApiApp() {
   });
 
   // Telegram Mini App (WebApp) instant HMAC-SHA256 authentication
-  app.post("/api/auth/telegram-webapp", async (req, res) => {
+  app.post("/api/auth/telegram-webapp", authGuestLimiter, async (req, res) => {
     try {
       const initData = typeof req.body?.initData === "string" ? req.body.initData : "";
       const botToken = getTelegramBotToken();
@@ -446,6 +556,10 @@ export function createApiApp() {
       }
 
       const user = await upsertTelegramUser(tgUser);
+      if (user.isBlocked) {
+        clearSessionCookie(res, USER_COOKIE_NAME, req);
+        return res.status(403).json({ error: "Hisobingiz bloklangan." });
+      }
       const flags = getAdminAccessFlags(user);
       const token = createSessionToken({
         userId: user.id,
@@ -474,7 +588,7 @@ export function createApiApp() {
   });
 
   // Create special 6-digit numeric login code for Telegram Bot Auth
-  app.post("/api/auth/telegram-code/create", async (req, res) => {
+  app.post("/api/auth/telegram-code/create", tgCodeCreateLimiter, async (req, res) => {
     try {
       await tryAutoSetupWebhook(req);
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
@@ -485,7 +599,29 @@ export function createApiApp() {
       const phone =
         typeof req.body?.phone === "string" ? req.body.phone.trim().slice(0, 32) : null;
       const db = getDb();
-      const code = generateSpecialNumericCode();
+
+      // Prune expired sessions so 6-digit codes stay clean and collision-free
+      await db
+        .delete(telegramAuthSessions)
+        .where(lt(telegramAuthSessions.expiresAt, new Date()))
+        .catch(() => {});
+
+      let code = generateSpecialNumericCode();
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const collision = await db
+          .select({ id: telegramAuthSessions.id })
+          .from(telegramAuthSessions)
+          .where(
+            and(
+              eq(telegramAuthSessions.code, code),
+              eq(telegramAuthSessions.status, "pending")
+            )
+          )
+          .limit(1);
+        if (!collision.length) break;
+        code = generateSpecialNumericCode();
+      }
+
       const sessionToken = crypto.randomBytes(24).toString("hex");
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -498,8 +634,9 @@ export function createApiApp() {
       });
 
       const botUsername = getTelegramBotUsername();
+      const purpose = req.body?.purpose === "contact" ? "contact" : "auth";
       const deepLink = botUsername
-        ? `https://t.me/${botUsername}?start=auth_${code}`
+        ? `https://t.me/${botUsername}?start=${purpose}_${code}`
         : null;
 
       res.json({
@@ -516,7 +653,7 @@ export function createApiApp() {
   });
 
   // Poll special Telegram code verification status
-  app.get("/api/auth/telegram-code/status", async (req, res) => {
+  app.get("/api/auth/telegram-code/status", tgCodePollLimiter, async (req, res) => {
     try {
       const sessionToken =
         typeof req.query.sessionToken === "string" ? req.query.sessionToken.trim() : "";
@@ -554,6 +691,9 @@ export function createApiApp() {
 
         if (userRows.length > 0) {
           const user = userRows[0];
+          if (user.isBlocked) {
+            return res.status(403).json({ status: "blocked", error: "Hisobingiz bloklangan." });
+          }
           const flags = getAdminAccessFlags(user);
           const token = createSessionToken({
             userId: user.id,
@@ -579,14 +719,14 @@ export function createApiApp() {
     }
   });
 
-  // Telegram Bot Webhook endpoint
+  // Telegram Bot Webhook endpoint (strict secret-token verification)
   app.post("/api/telegram/webhook", async (req, res) => {
     try {
       const configuredSecret = getTelegramWebhookSecret();
       if (configuredSecret) {
-        const headerSecret = req.get("x-telegram-bot-api-secret-token") || "";
-        if (headerSecret && headerSecret !== configuredSecret) {
-          console.warn("Webhook secret mismatch warning, proceeding with update");
+        const headerSecret = (req.get("x-telegram-bot-api-secret-token") || "").trim();
+        if (!headerSecret || !timingSafeStringMatch(headerSecret, configuredSecret)) {
+          return res.status(403).json({ ok: false, error: "Webhook secret tasdiqlanmadi." });
         }
       }
 
@@ -599,8 +739,8 @@ export function createApiApp() {
     }
   });
 
-  // Explicit Telegram Webhook & Mini App Menu Button Setup (GET & POST)
-  app.get("/api/telegram/webhook/setup", async (req, res) => {
+  // Explicit Telegram Webhook & Mini App Menu Button Setup (Admin-only)
+  app.get("/api/telegram/webhook/setup", requireAdmin, webhookSetupLimiter, async (req, res) => {
     try {
       if (!isTelegramConfigured()) {
         return res.status(400).json({
@@ -617,23 +757,39 @@ export function createApiApp() {
       const result = await ensureTelegramWebhook(origin, true);
       const webhookInfo = await getTelegramWebhookInfo().catch(() => null);
       res.json({ ...result, webhookInfo });
-    } catch (error: any) {
+    } catch (error) {
       console.error("GET webhook setup failed:", error);
-      res.status(500).json({ error: error.message || "Webhook sozlashda xatolik." });
+      res.status(500).json({ error: "Webhook sozlashda xatolik yuz berdi." });
     }
   });
 
-  app.post("/api/telegram/webhook/setup", async (req, res) => {
+  app.post("/api/telegram/webhook/setup", webhookSetupLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const configuredSecret = getTelegramWebhookSecret();
-      if (configuredSecret) {
-        const provided =
-          req.get("x-telegram-bot-api-secret-token") ||
-          (typeof req.body?.secret === "string" ? req.body.secret : "");
-        const sameOrigin = req.get("origin") && getOriginFromReq(req) === req.get("origin");
-        if (!sameOrigin && provided !== configuredSecret) {
-          return res.status(403).json({ error: "Ruxsat berilmadi." });
-        }
+      const provided =
+        (req.get("x-telegram-bot-api-secret-token") || "").trim() ||
+        (typeof req.body?.secret === "string" ? req.body.secret.trim() : "");
+      const hasValidSecret = Boolean(
+        configuredSecret && provided && timingSafeStringMatch(provided, configuredSecret)
+      );
+
+      if (!hasValidSecret) {
+        return requireAdmin(req, res, async () => {
+          try {
+            const origin = getOriginFromReq(req);
+            if (!origin) {
+              return res.status(400).json({
+                error: "HTTPS domen aniqlanmadi. APP_URL yoki Vercel HTTPS manzilini tekshiring.",
+              });
+            }
+            const result = await ensureTelegramWebhook(origin, true);
+            const webhookInfo = await getTelegramWebhookInfo().catch(() => null);
+            return res.json({ ...result, webhookInfo });
+          } catch (innerErr) {
+            console.error("Manual webhook setup failed:", innerErr);
+            return res.status(500).json({ error: "Webhook sozlashda xatolik yuz berdi." });
+          }
+        });
       }
 
       const origin = getOriginFromReq(req);
@@ -646,14 +802,14 @@ export function createApiApp() {
       const result = await ensureTelegramWebhook(origin, true);
       const webhookInfo = await getTelegramWebhookInfo().catch(() => null);
       res.json({ ...result, webhookInfo });
-    } catch (error: any) {
+    } catch (error) {
       console.error("Manual webhook setup failed:", error);
-      res.status(500).json({ error: error.message || "Webhook sozlashda xatolik." });
+      res.status(500).json({ error: "Webhook sozlashda xatolik yuz berdi." });
     }
   });
 
   // Vercel Blob Upload endpoint (Avatar, Custom AI Cake reference, Order/Product/Banner files)
-  app.post("/api/blob/upload", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/blob/upload", requireAuth, blobUploadLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const { dataBase64, contentType, originalName, purpose } = req.body || {};
       if (typeof dataBase64 !== "string" || typeof contentType !== "string") {
@@ -879,8 +1035,8 @@ export function createApiApp() {
     }
   });
 
-  // Add item to Neon cart (strict server-side pricing from DB)
-  app.post("/api/cart/add", requireAuth, async (req: AuthenticatedRequest, res) => {
+  // Add item to Neon cart (strict live server-side pricing & stock validation from DB)
+  app.post("/api/cart/add", requireAuth, cartLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const productId = req.body?.productId ? Number(req.body.productId) : null;
       const aiCakeId = req.body?.aiCakeId ? Number(req.body.aiCakeId) : null;
@@ -899,6 +1055,7 @@ export function createApiApp() {
       let resolvedImage: string | null = null;
       let resolvedProductId: number | null = null;
       let resolvedAiCakeId: number | null = null;
+      let availableStock = 50;
 
       if (productId && Number.isInteger(productId) && productId > 0) {
         const prodRows = await db
@@ -909,10 +1066,14 @@ export function createApiApp() {
         if (!prodRows.length) {
           return res.status(404).json({ error: "Mahsulot topilmadi yoki sotuvda emas." });
         }
+        if (Number(prodRows[0].stock) <= 0) {
+          return res.status(409).json({ error: `"${prodRows[0].name}" hozir omborda tugagan.` });
+        }
         resolvedProductId = prodRows[0].id;
         resolvedPrice = Number(prodRows[0].price);
         resolvedTitle = prodRows[0].name;
         resolvedImage = prodRows[0].imageUrl;
+        availableStock = Number(prodRows[0].stock);
       } else if (aiCakeId && Number.isInteger(aiCakeId) && aiCakeId > 0) {
         const cakeRows = await db
           .select()
@@ -923,10 +1084,13 @@ export function createApiApp() {
           return res.status(404).json({ error: "AI tort dizayni topilmadi." });
         }
         const cake = cakeRows[0];
-        if (cake.userId && cake.userId !== userId) {
+        if (!cake.userId || cake.userId !== userId) {
           return res.status(403).json({ error: "Ushbu AI tort dizayniga ruxsat yo'q." });
         }
-        if (cake.quoteStatus !== "quoted" || !cake.ownerQuotedPrice || Number(cake.ownerQuotedPrice) <= 0) {
+        if (cake.deletedByUser) {
+          return res.status(400).json({ error: "O'chirilgan AI tortni savatchaga qo'shib bo'lmaydi." });
+        }
+        if (cake.quoteStatus !== "quoted" || !cake.ownerQuotedPrice || Number(cake.ownerQuotedPrice) < 50000) {
           return res.status(400).json({
             error:
               "AI tortga hali restoran egasi yakuniy narx qo'ymagan. Avval restoranga ariza yuborib narx tasdiqlanishini kuting.",
@@ -936,6 +1100,7 @@ export function createApiApp() {
         resolvedPrice = Number(cake.ownerQuotedPrice);
         resolvedTitle = `AI Tort (Tasdiqlangan): ${cake.flavor} (${cake.size})`;
         resolvedImage = cake.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+        availableStock = 20;
       } else if (reorderOrderId && Number.isInteger(reorderOrderId) && reorderOrderId > 0 && requestedName) {
         const ordRows = await db
           .select()
@@ -949,14 +1114,43 @@ export function createApiApp() {
         if (!matchItem) {
           return res.status(400).json({ error: "Buyurtmada bunday mahsulot topilmadi." });
         }
-        resolvedPrice = Number(matchItem.unitPrice);
-        resolvedTitle = matchItem.name;
-        resolvedImage = matchItem.image || "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+
+        // Never trust historical order price snapshots blindly; always re-resolve live catalog product price
+        let liveProd: typeof products.$inferSelect | undefined;
+        if (matchItem.productId && Number.isInteger(matchItem.productId)) {
+          const rows = await db
+            .select()
+            .from(products)
+            .where(and(eq(products.id, matchItem.productId), eq(products.isActive, true)))
+            .limit(1);
+          liveProd = rows[0];
+        }
+        if (!liveProd) {
+          const activeProds = await db.select().from(products).where(eq(products.isActive, true));
+          liveProd = activeProds.find(
+            (p) => p.name.trim().toLowerCase() === matchItem.name.trim().toLowerCase()
+          );
+        }
+
+        if (!liveProd) {
+          return res.status(400).json({
+            error: `"${matchItem.name}" hozir katalogda sotuvda emas (narxi yangilangan yoki o'chirilgan).`,
+          });
+        }
+        if (Number(liveProd.stock) <= 0) {
+          return res.status(409).json({ error: `"${liveProd.name}" hozir omborda tugagan.` });
+        }
+
+        resolvedProductId = liveProd.id;
+        resolvedPrice = Number(liveProd.price);
+        resolvedTitle = liveProd.name;
+        resolvedImage = liveProd.imageUrl;
+        availableStock = Number(liveProd.stock);
       } else {
         return res.status(400).json({ error: "Mahsulot narxini serverda tasdiqlab bo'lmadi." });
       }
 
-      if (!Number.isInteger(resolvedPrice) || resolvedPrice <= 0) {
+      if (!Number.isInteger(resolvedPrice) || resolvedPrice < 1000 || resolvedPrice > MAX_MONEY_UZS) {
         return res.status(400).json({ error: "Mahsulot narxi noto'g'ri." });
       }
 
@@ -968,9 +1162,10 @@ export function createApiApp() {
           .limit(1);
 
         if (existing.length > 0) {
+          const nextQty = Math.min(50, availableStock, existing[0].quantity + 1);
           const updated = await db
             .update(cartItems)
-            .set({ quantity: Math.min(50, existing[0].quantity + 1), unitPrice: resolvedPrice })
+            .set({ quantity: nextQty, unitPrice: resolvedPrice })
             .where(eq(cartItems.id, existing[0].id))
             .returning();
           return res.json({ item: updated[0] });
@@ -985,23 +1180,8 @@ export function createApiApp() {
         if (existingAi.length > 0) {
           const updated = await db
             .update(cartItems)
-            .set({ quantity: Math.min(50, existingAi[0].quantity + 1), unitPrice: resolvedPrice })
+            .set({ quantity: Math.min(20, existingAi[0].quantity + 1), unitPrice: resolvedPrice })
             .where(eq(cartItems.id, existingAi[0].id))
-            .returning();
-          return res.json({ item: updated[0] });
-        }
-      } else if (resolvedTitle) {
-        const existingCustom = await db
-          .select()
-          .from(cartItems)
-          .where(and(eq(cartItems.userId, userId), eq(cartItems.customTitle, resolvedTitle)))
-          .limit(1);
-
-        if (existingCustom.length > 0) {
-          const updated = await db
-            .update(cartItems)
-            .set({ quantity: Math.min(50, existingCustom[0].quantity + 1), unitPrice: resolvedPrice })
-            .where(eq(cartItems.id, existingCustom[0].id))
             .returning();
           return res.json({ item: updated[0] });
         }
@@ -1027,7 +1207,7 @@ export function createApiApp() {
   });
 
   // Update or remove item in Neon cart
-  app.post("/api/cart/update", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/cart/update", requireAuth, cartLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const productId = req.body?.productId ? Number(req.body.productId) : null;
       const customTitle =
@@ -1055,7 +1235,21 @@ export function createApiApp() {
         return res.json({ removed: true });
       }
 
-      const clampedQty = Math.min(50, Math.floor(quantity));
+      let maxAllowedQty = 50;
+      if (productId && Number.isInteger(productId) && productId > 0) {
+        const prodRows = await db
+          .select({ stock: products.stock, isActive: products.isActive })
+          .from(products)
+          .where(eq(products.id, productId))
+          .limit(1);
+        if (!prodRows.length || !prodRows[0].isActive) {
+          await db.delete(cartItems).where(condition);
+          return res.json({ removed: true });
+        }
+        maxAllowedQty = Math.max(1, Math.min(50, Number(prodRows[0].stock || 1)));
+      }
+
+      const clampedQty = Math.min(maxAllowedQty, Math.floor(quantity));
       const updated = await db
         .update(cartItems)
         .set({ quantity: clampedQty })
@@ -1070,7 +1264,7 @@ export function createApiApp() {
   });
 
   // Create Order in Neon + Strict Server-Side Pricing + Atomic Bonus/Promo + Update Inventory + Notify Telegram
-  app.post("/api/orders", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/orders", requireAuth, checkoutLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const result = await createAuthoritativeOrderForUser({
         userId: req.auth!.userId,
@@ -1109,6 +1303,7 @@ export function createApiApp() {
         bonusCoins: result.bonusCoins,
         pickupBonusAwarded: result.pickupBonusAwarded,
         earnedCashback: result.earnedCashback,
+        rewardsPendingPayment: result.rewardsPendingPayment,
         payUrl: result.payUrl,
         tolovgoConfigured: result.tolovgoConfigured,
         paymentError: result.paymentError,
@@ -1168,41 +1363,80 @@ export function createApiApp() {
         return res.status(404).json({ ok: false, error: "Buyurtma topilmadi." });
       }
 
+      if (orderRow.status === "cancelled" || orderRow.paymentStatus === "refunded") {
+        return res.status(400).json({ ok: false, paid: false, error: "Buyurtma bekor qilingan." });
+      }
+
       if (orderRow.paymentStatus === "paid") {
+        await awardOrderCompletionRewards(orderRow.id);
         return res.json({ ok: true, paid: true, orderNumber: orderRow.orderNumber });
       }
 
-      const verifyId = orderRow.tolovgoOrderId || rawTolovgoId;
-      if (!verifyId) {
-        return res.status(400).json({ ok: false, paid: false, error: "TolovGo invoice ID topilmadi." });
+      // Strictly bind callback verification ONLY to server-issued orderRow.tolovgoOrderId
+      if (!orderRow.tolovgoOrderId) {
+        return res.status(400).json({ ok: false, paid: false, error: "TolovGo invoice ID biriktirilmagan." });
       }
-
-      // Always verify payment state directly with TolovGo server API
-      const verified = await checkTolovGoPaymentStatus(verifyId);
-      if (verified.ok && verified.paid) {
-        await db
-          .update(orders)
-          .set({ paymentStatus: "paid", updatedAt: new Date() })
-          .where(eq(orders.id, orderRow.id));
-
+      if (rawTolovgoId && rawTolovgoId !== String(orderRow.tolovgoOrderId)) {
         await db.insert(auditLogs).values({
-          actor: "TolovGo",
-          action: "payment_verified",
+          actor: "Security",
+          action: "payment_id_mismatch",
           entityType: "orders",
           entityId: String(orderRow.id),
-          details: `${orderRow.orderNumber} to'lovi TolovGo orqali tasdiqlandi (${Number(
-            orderRow.totalAmount
-          ).toLocaleString()} so'm)`,
+          details: `${orderRow.orderNumber}: kelgan order_id (${rawTolovgoId}) kutilgan (${orderRow.tolovgoOrderId}) bilan mos emas`,
         });
+        return res.status(403).json({ ok: false, paid: false, error: "To'lov invoice ID mos kelmadi." });
+      }
 
-        const custRows = await db.select().from(users).where(eq(users.id, orderRow.userId)).limit(1);
-        if (custRows[0]?.telegramId && isTelegramConfigured()) {
-          await sendTelegramMessage(
-            custRows[0].telegramId,
-            `✅ <b>To'lov tasdiqlandi!</b>\nBuyurtma: <b>${orderRow.orderNumber}</b>\nSumma: <b>${Number(
-              orderRow.totalAmount
-            ).toLocaleString()} so'm</b> (TolovGo onlayn)\n\nBuyurtmangiz tez orada tayyorlanadi!`
-          );
+      const verifyId = String(orderRow.tolovgoOrderId);
+      const verified = await checkTolovGoPaymentStatus(verifyId);
+      if (verified.ok && verified.paid) {
+        const expectedAmount = Math.round(Number(orderRow.totalAmount || 0));
+        const verifiedAmount = verified.amount != null ? Math.round(Number(verified.amount)) : null;
+
+        if (verifiedAmount === null || !Number.isFinite(verifiedAmount) || verifiedAmount < expectedAmount) {
+          await db.insert(auditLogs).values({
+            actor: "Security",
+            action: "payment_amount_mismatch",
+            entityType: "orders",
+            entityId: String(orderRow.id),
+            details: `${orderRow.orderNumber}: TolovGo summasi (${verifiedAmount ?? "null"} so'm) buyurtma summasidan (${expectedAmount} so'm) kam!`,
+          });
+          return res.status(400).json({
+            ok: false,
+            paid: false,
+            error: "To'lov summasi buyurtma summasiga mos kelmadi.",
+          });
+        }
+
+        // Atomic transition prevents concurrent duplicate notifications / reward crediting
+        const transitioned = await db
+          .update(orders)
+          .set({ paymentStatus: "paid", updatedAt: new Date() })
+          .where(and(eq(orders.id, orderRow.id), ne(orders.paymentStatus, "paid")))
+          .returning();
+
+        if (transitioned.length > 0) {
+          const rewardRes = await awardOrderCompletionRewards(orderRow.id);
+
+          await db.insert(auditLogs).values({
+            actor: "TolovGo",
+            action: "payment_verified",
+            entityType: "orders",
+            entityId: String(orderRow.id),
+            details: `${orderRow.orderNumber} to'lovi TolovGo orqali tasdiqlandi (${verifiedAmount.toLocaleString()} so'm)`,
+          });
+
+          const custRows = await db.select().from(users).where(eq(users.id, orderRow.userId)).limit(1);
+          if (custRows[0]?.telegramId && isTelegramConfigured()) {
+            const rewardNote =
+              rewardRes.credited && rewardRes.amount > 0
+                ? `\n🎁 <b>Bonus & Keshbek:</b> +${rewardRes.amount.toLocaleString()} so'm hisobingizga qo'shildi!`
+                : "";
+            await sendTelegramMessage(
+              custRows[0].telegramId,
+              `✅ <b>To'lov tasdiqlandi!</b>\nBuyurtma: <b>${escapeTelegramHtml(orderRow.orderNumber)}</b>\nSumma: <b>${expectedAmount.toLocaleString()} so'm</b> (TolovGo onlayn)${rewardNote}\n\nBuyurtmangiz tez orada tayyorlanadi!`
+            );
+          }
         }
 
         return res.json({ ok: true, paid: true, orderNumber: orderRow.orderNumber });
@@ -1219,11 +1453,11 @@ export function createApiApp() {
       return res.status(500).json({ ok: false, error: "Callback tekshiruv xatosi." });
     }
   };
-  app.get("/api/payments/tolovgo/callback", handleTolovGoCallback);
-  app.post("/api/payments/tolovgo/callback", handleTolovGoCallback);
+  app.get("/api/payments/tolovgo/callback", paymentLimiter, handleTolovGoCallback);
+  app.post("/api/payments/tolovgo/callback", paymentLimiter, handleTolovGoCallback);
 
   // Authenticated client-facing check for TolovGo payment status
-  app.get("/api/payments/tolovgo/status/:orderNumber", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.get("/api/payments/tolovgo/status/:orderNumber", requireAuth, paymentLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       await ensureDatabaseReady();
       const db = getDb();
@@ -1239,16 +1473,60 @@ export function createApiApp() {
         return res.status(404).json({ error: "Buyurtma topilmadi." });
       }
       let ord = rows[0];
-      if (ord.paymentStatus !== "paid" && ord.tolovgoOrderId && isTolovGoConfigured()) {
+      let latestBonusCoins: number | null = null;
+
+      if (
+        ord.paymentStatus !== "paid" &&
+        ord.status !== "cancelled" &&
+        ord.tolovgoOrderId &&
+        isTolovGoConfigured()
+      ) {
         const verified = await checkTolovGoPaymentStatus(ord.tolovgoOrderId);
+        const expectedAmount = Math.round(Number(ord.totalAmount || 0));
+        const verifiedAmount = verified.amount != null ? Math.round(Number(verified.amount)) : null;
+
         if (verified.ok && verified.paid) {
-          const updated = await db
-            .update(orders)
-            .set({ paymentStatus: "paid", updatedAt: new Date() })
-            .where(eq(orders.id, ord.id))
-            .returning();
-          if (updated[0]) ord = updated[0];
+          if (verifiedAmount !== null && Number.isFinite(verifiedAmount) && verifiedAmount >= expectedAmount) {
+            const updated = await db
+              .update(orders)
+              .set({ paymentStatus: "paid", updatedAt: new Date() })
+              .where(and(eq(orders.id, ord.id), ne(orders.paymentStatus, "paid")))
+              .returning();
+            if (updated[0]) {
+              ord = updated[0];
+              await db.insert(auditLogs).values({
+                actor: "TolovGo",
+                action: "payment_verified",
+                entityType: "orders",
+                entityId: String(ord.id),
+                details: `${ord.orderNumber} to'lovi tekshiruv orqali tasdiqlandi (${verifiedAmount.toLocaleString()} so'm)`,
+              });
+            }
+          } else {
+            await db.insert(auditLogs).values({
+              actor: "Security",
+              action: "payment_amount_mismatch",
+              entityType: "orders",
+              entityId: String(ord.id),
+              details: `${ord.orderNumber}: status tekshiruvi summasi (${verifiedAmount ?? "null"}) < (${expectedAmount})`,
+            });
+          }
         }
+      }
+
+      if (ord.paymentStatus === "paid") {
+        const rewardRes = await awardOrderCompletionRewards(ord.id);
+        if (rewardRes.bonusCoins !== null) {
+          latestBonusCoins = rewardRes.bonusCoins;
+        }
+      }
+      if (latestBonusCoins === null) {
+        const uRows = await db
+          .select({ bonusCoins: users.bonusCoins })
+          .from(users)
+          .where(eq(users.id, req.auth!.userId))
+          .limit(1);
+        latestBonusCoins = uRows[0]?.bonusCoins ?? null;
       }
 
       res.json({
@@ -1256,6 +1534,7 @@ export function createApiApp() {
         paymentStatus: ord.paymentStatus,
         payUrl: ord.tolovgoPayUrl,
         tolovgoConfigured: isTolovGoConfigured(),
+        bonusCoins: latestBonusCoins,
       });
     } catch (error) {
       console.error("TolovGo status check error:", error);
@@ -1295,6 +1574,9 @@ export function createApiApp() {
       if (typeof req.body?.notifyPromos === "boolean") {
         patchData.notifyPromos = req.body.notifyPromos;
       }
+      if (typeof req.body?.onboardingCompleted === "boolean") {
+        patchData.onboardingCompleted = req.body.onboardingCompleted;
+      }
 
       const updated = await db
         .update(users)
@@ -1309,12 +1591,241 @@ export function createApiApp() {
     }
   });
 
-  // Redeem Promo Code against real Neon promo_codes table
-  app.post("/api/profile/promo", requireAuth, async (req: AuthenticatedRequest, res) => {
+  // AI Cake Drafts CRUD (user-scoped saved studio drafts)
+  app.get("/api/ai-cake-drafts", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(aiCakeDrafts)
+        .where(eq(aiCakeDrafts.userId, req.auth!.userId))
+        .orderBy(desc(aiCakeDrafts.updatedAt))
+        .limit(20);
+      res.json({ drafts: rows });
+    } catch (error) {
+      console.error("Load drafts error:", error);
+      res.status(500).json({ error: "Qoralamalarni yuklab bo'lmadi." });
+    }
+  });
+
+  app.post("/api/ai-cake-drafts", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const rawId = Number(req.body?.id);
+      const draftId = Number.isInteger(rawId) && rawId > 0 ? rawId : null;
+      const stepIndex = Math.max(0, Math.min(3, Math.floor(Number(req.body?.stepIndex ?? 0) || 0)));
+      const rawPayload = req.body?.payloadJson && typeof req.body.payloadJson === "object"
+        ? req.body.payloadJson
+        : {};
+      const payload: AiCakeDraftPayload = {
+        cakeCategory: String(rawPayload.cakeCategory || "Tortlar").slice(0, 40),
+        cakeShape: String(rawPayload.cakeShape || "Dumaloq").slice(0, 30),
+        cakeSizeMode: rawPayload.cakeSizeMode === "preset" ? "preset" : "custom",
+        cakeHeightCm: Math.max(5, Math.min(22, Number(rawPayload.cakeHeightCm || 10))),
+        cakeWidthCm: Math.max(16, Math.min(65, Number(rawPayload.cakeWidthCm || 30))),
+        cakeSize: String(rawPayload.cakeSize || "1.5 kg").slice(0, 40),
+        cakeFlavor: String(rawPayload.cakeFlavor || "Shokoladli").slice(0, 60),
+        cakeFilling: String(rawPayload.cakeFilling || "Klassik biskvit va qaymoq").slice(0, 80),
+        cakeTopping: String(rawPayload.cakeTopping || "Mevali va Oltin").slice(0, 80),
+        cakeSweetness: String(rawPayload.cakeSweetness || "Me'yoriy").slice(0, 40),
+        cakeOccasion: String(rawPayload.cakeOccasion || "Tug'ilgan kun").slice(0, 60),
+        cakeInscription: String(rawPayload.cakeInscription || "").slice(0, 40),
+        inscriptionColor: String(rawPayload.inscriptionColor || "Oq krem").slice(0, 40),
+        birthdayExtras: Array.isArray(rawPayload.birthdayExtras)
+          ? rawPayload.birthdayExtras.slice(0, 8).map((x: unknown) => String(x).slice(0, 32))
+          : [],
+        customCakePrompt: String(rawPayload.customCakePrompt || "").slice(0, 300),
+        selectedAiModel:
+          rawPayload.selectedAiModel === "black-forest-labs/FLUX.1-dev" ||
+          rawPayload.selectedAiModel === "gpt-image-2.5-flare"
+            ? rawPayload.selectedAiModel
+            : "black-forest-labs/FLUX.1-schnell",
+        customCakeImageUrl:
+          typeof rawPayload.customCakeImageUrl === "string" &&
+          rawPayload.customCakeImageUrl.startsWith("https://")
+            ? rawPayload.customCakeImageUrl.slice(0, 500)
+            : null,
+      };
+      const defaultTitle = `${payload.cakeOccasion} · ${payload.cakeFlavor}${
+        payload.cakeSizeMode === "custom" ? ` (${payload.cakeHeightCm}×${payload.cakeWidthCm} sm)` : ` (${payload.cakeSize})`
+      }`;
+      const title = String(req.body?.title || defaultTitle).trim().slice(0, 100) || defaultTitle;
+
+      if (draftId) {
+        const updated = await db
+          .update(aiCakeDrafts)
+          .set({ title, stepIndex, payloadJson: payload, updatedAt: new Date() })
+          .where(and(eq(aiCakeDrafts.id, draftId), eq(aiCakeDrafts.userId, userId)))
+          .returning();
+        if (updated.length > 0) {
+          return res.json({ draft: updated[0] });
+        }
+      }
+
+      const existingCount = await db
+        .select({ id: aiCakeDrafts.id })
+        .from(aiCakeDrafts)
+        .where(eq(aiCakeDrafts.userId, userId))
+        .orderBy(desc(aiCakeDrafts.updatedAt));
+      if (existingCount.length >= 20) {
+        const oldestIds = existingCount.slice(19).map((r) => r.id);
+        for (const oldId of oldestIds) {
+          await db.delete(aiCakeDrafts).where(and(eq(aiCakeDrafts.id, oldId), eq(aiCakeDrafts.userId, userId)));
+        }
+      }
+
+      const inserted = await db
+        .insert(aiCakeDrafts)
+        .values({
+          userId,
+          title,
+          stepIndex,
+          payloadJson: payload,
+        })
+        .returning();
+
+      res.json({ draft: inserted[0] });
+    } catch (error) {
+      console.error("Save AI cake draft error:", error);
+      res.status(500).json({ error: "Qoralamani saqlab bo'lmadi." });
+    }
+  });
+
+  app.delete("/api/ai-cake-drafts/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const draftId = Number(req.params.id);
+      if (!Number.isInteger(draftId) || draftId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz qoralama ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      await db
+        .delete(aiCakeDrafts)
+        .where(and(eq(aiCakeDrafts.id, draftId), eq(aiCakeDrafts.userId, req.auth!.userId)));
+      res.json({ deleted: true });
+    } catch (error) {
+      console.error("Delete draft error:", error);
+      res.status(500).json({ error: "Qoralamani o'chirib bo'lmadi." });
+    }
+  });
+
+  // Birthday Reminders CRUD (user's friends/family birthday reminders)
+  app.get("/api/birthday-reminders", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(birthdayReminders)
+        .where(eq(birthdayReminders.userId, req.auth!.userId))
+        .orderBy(birthdayReminders.birthMonth, birthdayReminders.birthDay)
+        .limit(50);
+      res.json({ reminders: rows });
+    } catch (error) {
+      console.error("Load birthday reminders error:", error);
+      res.status(500).json({ error: "Tug'ilgan kun eslatmalarini yuklab bo'lmadi." });
+    }
+  });
+
+  app.post("/api/birthday-reminders", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const friendName = String(req.body?.friendName || "").trim().slice(0, 60);
+      if (friendName.length < 2) {
+        return res.status(400).json({ error: "Do'stingiz yoki yaqiningiz ismini kiriting." });
+      }
+      const relation = String(req.body?.relation || "Do'st").trim().slice(0, 30) || "Do'st";
+      const rawDate = String(req.body?.birthDate || "").trim();
+      const fullMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDate);
+      const shortMatch = /^(\d{2})-(\d{2})$/.exec(rawDate);
+      let birthMonth = 0;
+      let birthDay = 0;
+      if (fullMatch) {
+        birthMonth = Number(fullMatch[2]);
+        birthDay = Number(fullMatch[3]);
+      } else if (shortMatch) {
+        birthMonth = Number(shortMatch[1]);
+        birthDay = Number(shortMatch[2]);
+      } else {
+        const m = Number(req.body?.birthMonth);
+        const d = Number(req.body?.birthDay);
+        birthMonth = Number.isInteger(m) ? m : 0;
+        birthDay = Number.isInteger(d) ? d : 0;
+      }
+      if (birthMonth < 1 || birthMonth > 12 || birthDay < 1 || birthDay > 31) {
+        return res.status(400).json({ error: "To'g'ri tug'ilgan kun sanasini tanlang." });
+      }
+      const normalizedDate = fullMatch
+        ? rawDate
+        : `${String(birthMonth).padStart(2, "0")}-${String(birthDay).padStart(2, "0")}`;
+
+      const rawNotify = Number(req.body?.notifyDaysBefore ?? 3);
+      const notifyDaysBefore = [0, 1, 3, 7].includes(rawNotify) ? rawNotify : 3;
+      const notes =
+        typeof req.body?.notes === "string" && req.body.notes.trim()
+          ? req.body.notes.trim().slice(0, 120)
+          : null;
+
+      const existing = await db
+        .select({ id: birthdayReminders.id })
+        .from(birthdayReminders)
+        .where(eq(birthdayReminders.userId, userId));
+      if (existing.length >= 50) {
+        return res.status(400).json({ error: "Maksimal 50 ta eslatma saqlash mumkin." });
+      }
+
+      const inserted = await db
+        .insert(birthdayReminders)
+        .values({
+          userId,
+          friendName,
+          relation,
+          birthDate: normalizedDate,
+          birthMonth,
+          birthDay,
+          notifyDaysBefore,
+          notes,
+        })
+        .returning();
+
+      res.json({ reminder: inserted[0] });
+    } catch (error) {
+      console.error("Create birthday reminder error:", error);
+      res.status(500).json({ error: "Tug'ilgan kun eslatmasini saqlab bo'lmadi." });
+    }
+  });
+
+  app.delete("/api/birthday-reminders/:id", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const reminderId = Number(req.params.id);
+      if (!Number.isInteger(reminderId) || reminderId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz eslatma ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      await db
+        .delete(birthdayReminders)
+        .where(and(eq(birthdayReminders.id, reminderId), eq(birthdayReminders.userId, req.auth!.userId)));
+      res.json({ deleted: true });
+    } catch (error) {
+      console.error("Delete birthday reminder error:", error);
+      res.status(500).json({ error: "Eslatmani o'chirib bo'lmadi." });
+    }
+  });
+
+  // Redeem Promo Code against real Neon promo_codes table (atomic duplicate-safe & rate-limited)
+  app.post("/api/profile/promo", requireAuth, promoLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const code =
-        typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
-      if (!code || code.length < 3) {
+        typeof req.body?.code === "string"
+          ? req.body.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "")
+          : "";
+      if (!code || code.length < 3 || code.length > 32) {
         return res.status(400).json({ error: "Yaroqli promokod kiriting." });
       }
 
@@ -1362,6 +1873,22 @@ export function createApiApp() {
       }
 
       if (promo.discountType === "bonus_coins") {
+        const safeBonusVal = Math.max(0, Math.min(1_000_000, Math.round(Number(promo.value || 0))));
+        if (safeBonusVal <= 0) {
+          return res.status(400).json({ error: "Promokod qiymati yaroqsiz." });
+        }
+
+        // Insert redemption record FIRST with ON CONFLICT DO NOTHING so concurrent requests cannot race
+        const claimed = await db
+          .insert(promoRedemptions)
+          .values({ promoId: promo.id, userId })
+          .onConflictDoNothing()
+          .returning({ id: promoRedemptions.id });
+
+        if (!claimed.length) {
+          return res.status(409).json({ error: "Siz bu promokoddan allaqachon foydalangansiz." });
+        }
+
         const incremented = await db
           .update(promoCodes)
           .set({ usedCount: sql`${promoCodes.usedCount} + 1` })
@@ -1375,24 +1902,31 @@ export function createApiApp() {
           .returning();
 
         if (!incremented.length) {
+          await db.delete(promoRedemptions).where(eq(promoRedemptions.id, claimed[0].id));
           return res.status(400).json({ error: "Promokoddan foydalanish limiti tugagan." });
         }
-
-        await db.insert(promoRedemptions).values({ promoId: promo.id, userId });
 
         const updated = await db
           .update(users)
           .set({
-            bonusCoins: sql`${users.bonusCoins} + ${promo.value}`,
+            bonusCoins: sql`${users.bonusCoins} + ${safeBonusVal}`,
             updatedAt: new Date(),
           })
           .where(eq(users.id, userId))
           .returning();
 
+        await db.insert(auditLogs).values({
+          actor: userRows[0].firstName || `User #${userId}`,
+          action: "promo_bonus_redeemed",
+          entityType: "promo_codes",
+          entityId: String(promo.id),
+          details: `${promo.code}: +${safeBonusVal.toLocaleString()} so'm bonus`,
+        });
+
         return res.json({
           user: sanitizeUser(updated[0]),
           promo: incremented[0],
-          addedBonus: promo.value,
+          addedBonus: safeBonusVal,
         });
       }
 
@@ -1409,7 +1943,7 @@ export function createApiApp() {
   });
 
   // Real Non-Gemini AI Cake Image Generation + Vercel Blob + Neon (strictly owned by authenticated user)
-  app.post("/api/ai-cakes/generate", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/ai-cakes/generate", requireAuth, aiGenLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const ownerUserId = req.auth!.userId;
       if (!ownerUserId || ownerUserId <= 0) {
@@ -1455,7 +1989,7 @@ export function createApiApp() {
       if (error instanceof ImageProviderMissingError) {
         return res.status(400).json({
           errorCode: error.code,
-          error: error.message,
+          error: "AI rasm yaratish xizmati hozircha sozlanmagan. Keyinroq qayta urinib ko'ring.",
         });
       }
       if (error instanceof InvalidCakePromptError) {
@@ -1466,7 +2000,7 @@ export function createApiApp() {
       }
       console.error("AI cake image generation error:", error);
       res.status(500).json({
-        error: error?.message || "AI tort rasmini yaratishda xatolik yuz berdi.",
+        error: "AI tort rasmini yaratishda xatolik yuz berdi. Birozdan so'ng qayta urinib ko'ring.",
       });
     }
   });
@@ -1553,7 +2087,7 @@ export function createApiApp() {
   });
 
   // Submit AI Cake as an Application (Ariza) to the AI-matched or user-selected Restaurant Owner
-  app.post("/api/ai-cakes/:id/submit-quote", requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post("/api/ai-cakes/:id/submit-quote", requireAuth, quoteSubmitLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const cakeId = Number(req.params.id);
       if (!Number.isInteger(cakeId) || cakeId <= 0) {
@@ -1665,6 +2199,12 @@ export function createApiApp() {
         return res.status(403).json({ error: "Bu arizaga faqat tayinlangan restoran egasi narx qo'ya oladi." });
       }
 
+      if (cake.quoteStatus === "ordered") {
+        return res.status(409).json({
+          error: "Bu AI tort allaqachon buyurtma qilingan — narxini o'zgartirib bo'lmaydi.",
+        });
+      }
+
       const action = req.body?.action === "reject" ? "reject" : "quote";
       if (action === "reject") {
         const ownerNote = typeof req.body?.ownerNote === "string" ? req.body.ownerNote.trim().slice(0, 260) : "Hozircha buyurtma qabul qila olmaymiz.";
@@ -1676,10 +2216,15 @@ export function createApiApp() {
         return res.json({ quote: updated[0] });
       }
 
-      const quotedPrice = Math.round(Number(req.body?.quotedPrice || 0));
-      if (!Number.isFinite(quotedPrice) || quotedPrice < 50000 || quotedPrice > 50000000) {
-        return res.status(400).json({ error: "Yakuniy narx kamida 50,000 so'm bo'lishi kerak." });
+      const parsedPrice = parseStrictInt(req.body?.quotedPrice, {
+        min: 50000,
+        max: MAX_MONEY_UZS,
+        fieldLabel: "Yakuniy narx",
+      });
+      if (!parsedPrice.ok) {
+        return res.status(400).json({ error: parsedPrice.error });
       }
+      const quotedPrice = parsedPrice.value;
       const ownerPrepTime =
         typeof req.body?.ownerPrepTime === "string" && req.body.ownerPrepTime.trim()
           ? req.body.ownerPrepTime.trim().slice(0, 60)
@@ -1700,6 +2245,14 @@ export function createApiApp() {
         })
         .where(eq(aiCakes.id, cakeId))
         .returning();
+
+      await db.insert(auditLogs).values({
+        actor: actor.firstName || `User #${actor.id}`,
+        action: "partner_ai_cake_quoted",
+        entityType: "ai_cakes",
+        entityId: String(cakeId),
+        details: `${quotedPrice.toLocaleString()} so'm`,
+      });
 
       let matchedRestName: string | null = null;
       if (cake.matchedRestaurantId) {
@@ -1727,9 +2280,13 @@ export function createApiApp() {
     }
   });
 
-  // Save custom AI Cake manually into Neon (advisory only, never directly purchasable without quote)
-  app.post("/api/ai-cakes", optionalAuth, async (req: AuthenticatedRequest, res) => {
+  // Save custom AI Cake manually into Neon (advisory only, strictly user-owned)
+  app.post("/api/ai-cakes", requireAuth, quoteSubmitLimiter, async (req: AuthenticatedRequest, res) => {
     try {
+      const ownerUserId = req.auth!.userId;
+      if (!ownerUserId || ownerUserId <= 0) {
+        return res.status(401).json({ error: "AI tort saqlash uchun tizimga kiring." });
+      }
       const flavor = String(req.body?.flavor || "Shokoladli").slice(0, 80);
       const topping = String(req.body?.topping || "Mevali va Oltin").slice(0, 120);
       const validation = validateConfectioneryPrompt({
@@ -1776,7 +2333,7 @@ export function createApiApp() {
       const inserted = await db
         .insert(aiCakes)
         .values({
-          userId: req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null,
+          userId: ownerUserId,
           flavor,
           size,
           heightCm: validation.heightCm ?? 10,
@@ -1802,8 +2359,8 @@ export function createApiApp() {
     }
   });
 
-  // Gemini AI sweet and gift text recommendations (gemini-4-hydrogen)
-  app.post("/api/gemini/recommend", async (req, res) => {
+  // Gemini AI sweet and gift text recommendations (authenticated + rate-limited)
+  app.post("/api/gemini/recommend", requireAuth, aiRecommendLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const { prompt, occasion, budget } = req.body;
       const validation = validateConfectioneryPrompt({
@@ -1838,10 +2395,24 @@ MUHIM QOIDALAR:
     } catch (error: any) {
       console.error("Gemini API Error:", error);
       res.status(500).json({
-        error:
-          error?.message || "Sun'iy intellekt bilan bog'lanishda xatolik yuz berdi.",
+        error: "Sun'iy intellekt bilan bog'lanishda xatolik yuz berdi.",
       });
     }
+  });
+
+  // Safe error handlers so malformed JSON payloads or unexpected errors never leak stack traces
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && (err.type === "entity.parse.failed" || err instanceof SyntaxError)) {
+      return res.status(400).json({ error: "Noto'g'ri JSON ma'lumot yuborildi." });
+    }
+    if (err && err.type === "entity.too.large") {
+      return res.status(413).json({ error: "Yuborilgan fayl hajmi ruxsat etilgan chegaradan katta." });
+    }
+    if (err) {
+      console.error("Unhandled Express middleware error:", err);
+      return res.status(500).json({ error: "Kutilmagan server xatoligi yuz berdi." });
+    }
+    next();
   });
 
   return app;

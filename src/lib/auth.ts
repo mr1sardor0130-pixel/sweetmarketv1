@@ -1,5 +1,8 @@
 import crypto from "crypto";
+import { eq } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
+import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { restaurants, users } from "../db/schema.ts";
 
 export const USER_COOKIE_NAME = "sw_session";
 export const ADMIN_COOKIE_NAME = "sw_admin_session";
@@ -207,13 +210,35 @@ function normalizeForwardedHost(rawHost: string): string {
   return rawHost.split(",")[0].trim().toLowerCase();
 }
 
+function getConfiguredAppOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const rawCandidates = [
+    process.env.APP_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : "",
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "",
+  ];
+  for (const candidate of rawCandidates) {
+    const trimmed = (candidate || "").trim();
+    if (!trimmed || trimmed === "MY_APP_URL") continue;
+    try {
+      origins.add(new URL(trimmed).origin.toLowerCase());
+    } catch {
+      // Ignore malformed env origin
+    }
+  }
+  return origins;
+}
+
 export function verifyCookieOrigin(req: Request): boolean {
   const method = req.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
     return true;
   }
   const secFetchSite = (req.get("sec-fetch-site") || "").trim().toLowerCase();
-  if (secFetchSite === "same-origin" || secFetchSite === "same-site") {
+  // Never trust "same-site" alone because shared PaaS subdomains (*.vercel.app, *.run.app) are same-site.
+  if (secFetchSite === "same-origin") {
     return true;
   }
 
@@ -221,22 +246,19 @@ export function verifyCookieOrigin(req: Request): boolean {
   const forwardedHost = normalizeForwardedHost(req.get("x-forwarded-host") || "");
   const directHost = normalizeForwardedHost(req.get("host") || "");
   const allowedHosts = new Set([forwardedHost, directHost].filter(Boolean));
+  const configuredOrigins = getConfiguredAppOrigins();
 
   if (originHeader) {
     try {
       const parsed = new URL(originHeader);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return false;
+      }
       if (allowedHosts.has(parsed.host.toLowerCase())) {
         return true;
       }
-      const appUrl = (process.env.APP_URL || "").trim();
-      if (appUrl && appUrl !== "MY_APP_URL") {
-        const appParsed = new URL(appUrl);
-        if (parsed.origin === appParsed.origin) return true;
-      }
-      const refererHeader = (req.get("referer") || "").trim();
-      if (refererHeader) {
-        const refParsed = new URL(refererHeader);
-        if (refParsed.origin === parsed.origin) return true;
+      if (configuredOrigins.has(parsed.origin.toLowerCase())) {
+        return true;
       }
     } catch {
       return false;
@@ -245,14 +267,22 @@ export function verifyCookieOrigin(req: Request): boolean {
   }
 
   const referer = (req.get("referer") || "").trim();
-  if (referer && allowedHosts.size > 0) {
+  if (referer) {
     try {
-      return allowedHosts.has(new URL(referer).host.toLowerCase());
+      const refParsed = new URL(referer);
+      if (allowedHosts.has(refParsed.host.toLowerCase())) {
+        return true;
+      }
+      if (configuredOrigins.has(refParsed.origin.toLowerCase())) {
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
   }
 
+  // Non-browser XHR/API clients without Origin/Referer must explicitly supply X-Requested-With
   return Boolean(req.get("x-requested-with"));
 }
 
@@ -312,91 +342,194 @@ export function optionalAuth(req: AuthenticatedRequest, _res: Response, next: Ne
   next();
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+export async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  let payload: SessionPayload | null = null;
+  let source: "bearer" | "cookie" | null = null;
+
   const bearer = extractBearerToken(req);
   if (bearer) {
-    const payload = verifySessionToken(bearer);
-    if (payload) {
-      req.auth = payload;
-      req.authSource = "bearer";
-      return next();
+    const verified = verifySessionToken(bearer);
+    if (verified) {
+      payload = verified;
+      source = "bearer";
     }
   }
-  const cookies = parseCookies(req);
-  const cookieToken = cookies[USER_COOKIE_NAME] || cookies[ADMIN_COOKIE_NAME];
-  if (!cookieToken) {
-    return res.status(401).json({ error: "Avtorizatsiya talab qilinadi." });
-  }
-  if (!verifyCookieOrigin(req)) {
-    return res.status(403).json({ error: "So'rov manbasi (Origin) tasdiqlanmadi." });
-  }
-  const payload = verifySessionToken(cookieToken);
+
   if (!payload) {
-    return res.status(401).json({ error: "Sessiya muddati tugagan yoki yaroqsiz." });
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[USER_COOKIE_NAME] || cookies[ADMIN_COOKIE_NAME];
+    if (!cookieToken) {
+      return res.status(401).json({ error: "Avtorizatsiya talab qilinadi." });
+    }
+    if (!verifyCookieOrigin(req)) {
+      return res.status(403).json({ error: "So'rov manbasi (Origin) tasdiqlanmadi." });
+    }
+    const verified = verifySessionToken(cookieToken);
+    if (!verified) {
+      return res.status(401).json({ error: "Sessiya muddati tugagan yoki yaroqsiz." });
+    }
+    payload = verified;
+    source = "cookie";
   }
+
+  // Live DB enforcement: immediately revoke blocked users instead of honoring stale tokens
+  if (payload.userId > 0 && isDatabaseConfigured()) {
+    try {
+      const dbReady = await ensureDatabaseReady();
+      if (dbReady) {
+        const db = getDb();
+        const rows = await db
+          .select({ id: users.id, isBlocked: users.isBlocked, role: users.role })
+          .from(users)
+          .where(eq(users.id, payload.userId))
+          .limit(1);
+        if (!rows.length || rows[0].isBlocked) {
+          clearSessionCookie(res, USER_COOKIE_NAME, req);
+          clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+          return res.status(403).json({ error: "Hisobingiz bloklangan yoki mavjud emas." });
+        }
+      }
+    } catch (err) {
+      console.error("requireAuth DB check failed:", err);
+      return res.status(503).json({ error: "Sessiyani tekshirib bo'lmadi." });
+    }
+  }
+
   req.auth = payload;
-  req.authSource = "cookie";
+  req.authSource = source!;
   next();
 }
 
-export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+export async function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  let payload: SessionPayload | null = null;
+  let source: "bearer" | "cookie" | null = null;
+
   const bearer = extractBearerToken(req);
   if (bearer) {
-    const payload = verifySessionToken(bearer);
-    if (payload) {
-      if (payload.role !== "admin" && payload.role !== "manager") {
+    const verified = verifySessionToken(bearer);
+    if (verified) {
+      if (verified.role !== "admin" && verified.role !== "manager") {
         return res.status(403).json({ error: "Bu bo'lim faqat administratorlar uchun." });
       }
-      req.auth = payload;
-      req.authSource = "bearer";
-      return next();
+      payload = verified;
+      source = "bearer";
     }
   }
 
-  const cookies = parseCookies(req);
-  const adminCookieToken = cookies[ADMIN_COOKIE_NAME];
-  if (!adminCookieToken) {
-    return res.status(401).json({ error: "Admin avtorizatsiyasi talab qilinadi." });
-  }
-  if (!verifyCookieOrigin(req)) {
-    return res.status(403).json({ error: "Admin so'rovi manbasi tasdiqlanmadi." });
-  }
-  const payload = verifySessionToken(adminCookieToken);
   if (!payload) {
-    return res.status(401).json({ error: "Admin sessiyasi yaroqsiz yoki muddati tugagan." });
+    const cookies = parseCookies(req);
+    const adminCookieToken = cookies[ADMIN_COOKIE_NAME];
+    if (!adminCookieToken) {
+      return res.status(401).json({ error: "Admin avtorizatsiyasi talab qilinadi." });
+    }
+    if (!verifyCookieOrigin(req)) {
+      return res.status(403).json({ error: "Admin so'rovi manbasi tasdiqlanmadi." });
+    }
+    const verified = verifySessionToken(adminCookieToken);
+    if (!verified) {
+      return res.status(401).json({ error: "Admin sessiyasi yaroqsiz yoki muddati tugagan." });
+    }
+    if (verified.role !== "admin" && verified.role !== "manager") {
+      return res.status(403).json({ error: "Bu bo'lim faqat administratorlar uchun." });
+    }
+    payload = verified;
+    source = "cookie";
   }
-  if (payload.role !== "admin" && payload.role !== "manager") {
-    return res.status(403).json({ error: "Bu bo'lim faqat administratorlar uchun." });
+
+  // Live DB enforcement: immediately revoke blocked or demoted admin/manager accounts
+  if (payload.userId > 0 && isDatabaseConfigured()) {
+    try {
+      const dbReady = await ensureDatabaseReady();
+      if (dbReady) {
+        const db = getDb();
+        const rows = await db
+          .select({
+            id: users.id,
+            role: users.role,
+            isBlocked: users.isBlocked,
+            isMasterAdmin: users.isMasterAdmin,
+            telegramId: users.telegramId,
+          })
+          .from(users)
+          .where(eq(users.id, payload.userId))
+          .limit(1);
+        const u = rows[0];
+        const envAdmin = isEnvAdminTelegramId(u?.telegramId);
+        const stillAdmin = Boolean(u && !u.isBlocked && (u.role === "admin" || u.role === "manager" || envAdmin));
+        if (!stillAdmin) {
+          clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+          return res.status(403).json({ error: "Administrator huquqi bekor qilingan yoki hisob bloklangan." });
+        }
+        payload = {
+          ...payload,
+          role: envAdmin ? "admin" : u.role,
+          isMasterAdmin: Boolean(u.isMasterAdmin || envAdmin),
+        };
+      }
+    } catch (err) {
+      console.error("requireAdmin DB check failed:", err);
+      return res.status(503).json({ error: "Admin sessiyasini tekshirib bo'lmadi." });
+    }
   }
+
   req.auth = payload;
-  req.authSource = "cookie";
+  req.authSource = source!;
   next();
 }
 
-export function requirePartnerAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+export async function requirePartnerAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  let payload: SessionPayload | null = null;
+  let source: "bearer" | "cookie" | null = null;
+
   const bearer = extractBearerToken(req);
   if (bearer) {
-    const payload = verifySessionToken(bearer);
-    if (payload && payload.role === "partner" && payload.restaurantId && payload.restaurantId > 0) {
-      req.auth = payload;
-      req.authSource = "bearer";
-      return next();
+    const verified = verifySessionToken(bearer);
+    if (verified && verified.role === "partner" && verified.restaurantId && verified.restaurantId > 0) {
+      payload = verified;
+      source = "bearer";
     }
   }
 
-  const cookies = parseCookies(req);
-  const partnerCookieToken = cookies[PARTNER_COOKIE_NAME];
-  if (!partnerCookieToken) {
-    return res.status(401).json({ error: "Restoran hamkor avtorizatsiyasi talab qilinadi." });
+  if (!payload) {
+    const cookies = parseCookies(req);
+    const partnerCookieToken = cookies[PARTNER_COOKIE_NAME];
+    if (!partnerCookieToken) {
+      return res.status(401).json({ error: "Restoran hamkor avtorizatsiyasi talab qilinadi." });
+    }
+    if (!verifyCookieOrigin(req)) {
+      return res.status(403).json({ error: "So'rov manbasi (Origin) tasdiqlanmadi." });
+    }
+    const verified = verifySessionToken(partnerCookieToken);
+    if (!verified || verified.role !== "partner" || !verified.restaurantId || verified.restaurantId <= 0) {
+      return res.status(401).json({ error: "Hamkor sessiyasi yaroqsiz yoki muddati tugagan." });
+    }
+    payload = verified;
+    source = "cookie";
   }
-  if (!verifyCookieOrigin(req)) {
-    return res.status(403).json({ error: "So'rov manbasi (Origin) tasdiqlanmadi." });
+
+  if (isDatabaseConfigured()) {
+    try {
+      const dbReady = await ensureDatabaseReady();
+      if (dbReady) {
+        const db = getDb();
+        const rRows = await db
+          .select({ id: restaurants.id, isActive: restaurants.isActive })
+          .from(restaurants)
+          .where(eq(restaurants.id, payload.restaurantId!))
+          .limit(1);
+        if (!rRows.length || !rRows[0].isActive) {
+          clearSessionCookie(res, PARTNER_COOKIE_NAME, req);
+          return res.status(403).json({ error: "Restoran kabineti faol emas yoki topilmadi." });
+        }
+      }
+    } catch (err) {
+      console.error("requirePartnerAuth DB check failed:", err);
+      return res.status(503).json({ error: "Hamkor sessiyasini tekshirib bo'lmadi." });
+    }
   }
-  const payload = verifySessionToken(partnerCookieToken);
-  if (!payload || payload.role !== "partner" || !payload.restaurantId || payload.restaurantId <= 0) {
-    return res.status(401).json({ error: "Hamkor sessiyasi yaroqsiz yoki muddati tugagan." });
-  }
+
   req.auth = payload;
-  req.authSource = "cookie";
+  req.authSource = source!;
   next();
 }
+

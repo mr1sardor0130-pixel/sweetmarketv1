@@ -45,6 +45,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { toSafeHref } from "../lib/safeUrl";
 
 type AdminSection =
   | "overview"
@@ -759,7 +760,7 @@ export default function AdminPanel({
               )}
               {authStatus.envPasscodeActive && (
                 <span className="px-2.5 py-1 rounded-md font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                  ENV Passcode Faol
+                  Server Maxfiy Kodi Faol
                 </span>
               )}
               {(authStatus.totpEnabled || totpChallengeRequired) && (
@@ -777,7 +778,7 @@ export default function AdminPanel({
               {authStatus.envAdminIdConfigured && !authStatus.callerVerifiedAsAdmin && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Admin Telegram ID (.env ADMIN_TELEGRAM_ID)
+                    Admin Telegram ID
                   </label>
                   <div className="relative">
                     <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -798,7 +799,7 @@ export default function AdminPanel({
                   {authStatus.needsSetup
                     ? "Yangi Admin Paroli (kamida 6 belgi)"
                     : authStatus.envPasscodeActive
-                    ? "Admin Passcode (.env ADMIN_PASSCODE)"
+                    ? "Admin Maxfiy Kodi (Passcode)"
                     : "Admin Paroli"}
                 </label>
                 <div className="relative">
@@ -1181,10 +1182,10 @@ export default function AdminPanel({
                     <span>Himoya Holati:</span>
                   </span>
                   <span className={`px-2 py-0.5 rounded border font-semibold ${dashboard?.security?.envAdminIdConfigured ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-slate-50 text-slate-600 border-slate-200"}`}>
-                    Admin ID: {dashboard?.security?.envAdminIdConfigured ? "ENV Faol" : "Belgilanmagan"}
+                    Admin ID: {dashboard?.security?.envAdminIdConfigured ? "Serverda Faol" : "Belgilanmagan"}
                   </span>
                   <span className={`px-2 py-0.5 rounded border font-semibold ${dashboard?.security?.envPasscodeActive ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-slate-50 text-slate-600 border-slate-200"}`}>
-                    Passcode: {dashboard?.security?.envPasscodeActive ? "ENV Faol" : "DB Parol"}
+                    Passcode: {dashboard?.security?.envPasscodeActive ? "Server Kodi" : "DB Parol"}
                   </span>
                   <span className={`px-2 py-0.5 rounded border font-semibold ${dashboard?.security?.totpEnabled ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
                     2FA OTP: {dashboard?.security?.totpEnabled ? "Yoqilgan" : "O'chiq"}
@@ -2766,10 +2767,10 @@ export default function AdminPanel({
                                   <span className="font-semibold">Izoh:</span> {cake.prompt}
                                 </p>
                               )}
-                              {cake.referenceImageUrl && (
+                              {toSafeHref(cake.referenceImageUrl) && (
                                 <div className="p-2 bg-amber-50/70 border border-amber-200 rounded-lg flex items-center gap-2.5">
                                   <img
-                                    src={cake.referenceImageUrl}
+                                    src={toSafeHref(cake.referenceImageUrl)!}
                                     alt="Mijoz namunasi"
                                     referrerPolicy="no-referrer"
                                     className="w-11 h-11 rounded-md object-cover border border-amber-200 shrink-0"
@@ -2779,7 +2780,7 @@ export default function AdminPanel({
                                       Mijoz yuklagan namuna
                                     </div>
                                     <a
-                                      href={cake.referenceImageUrl}
+                                      href={toSafeHref(cake.referenceImageUrl)!}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B2E10] hover:underline"
@@ -3903,7 +3904,7 @@ export default function AdminPanel({
                           showToast(
                             res.telegramSent
                               ? "2FA kaliti Admin Telegram botingizga yuborildi!"
-                              : "QR yaratildi (Telegram yuborish uchun ADMIN_TELEGRAM_ID va bot kerak)"
+                              : "QR yaratildi (Telegramga yuborish uchun Admin Telegram ID va bot sozlangan bo'lishi kerak)"
                           );
                         } catch (err: any) {
                           showToast(err.message);
@@ -4043,7 +4044,7 @@ export default function AdminPanel({
                       <span className="font-semibold text-slate-800">
                         {dashboard?.services?.imageAiConfigured
                           ? dashboard?.services?.imageProvider || "Ulangan"
-                          : "RUNWARE_API_KEY / STABILITY_API_KEY kerak"}
+                          : "Serverda sozlanmagan"}
                       </span>
                     </div>
                     <div className="col-span-2 truncate">
@@ -4728,10 +4729,10 @@ export default function AdminPanel({
               />
             )}
 
-            {quoteTargetCake.referenceImageUrl && (
+            {toSafeHref(quoteTargetCake.referenceImageUrl) && (
               <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-3">
                 <img
-                  src={quoteTargetCake.referenceImageUrl}
+                  src={toSafeHref(quoteTargetCake.referenceImageUrl)!}
                   alt="Mijoz namunasi"
                   referrerPolicy="no-referrer"
                   className="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0"
@@ -4739,7 +4740,7 @@ export default function AdminPanel({
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold text-slate-800">Mijoz yuklagan namuna rasm</div>
                   <a
-                    href={quoteTargetCake.referenceImageUrl}
+                    href={toSafeHref(quoteTargetCake.referenceImageUrl)!}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B2E10] hover:underline mt-0.5"

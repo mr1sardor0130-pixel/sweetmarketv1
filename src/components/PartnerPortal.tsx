@@ -32,6 +32,7 @@ import {
   Truck,
   X,
 } from "lucide-react";
+import { toSafeHref, toSafeTelHref } from "../lib/safeUrl";
 
 type PartnerSection = "overview" | "products" | "quotes" | "orders" | "systems";
 
@@ -1791,10 +1792,10 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                               {q.topping} · {q.occasion}
                             </p>
                             {q.prompt && <p className="text-[#3B1B0B]">{q.prompt}</p>}
-                            {q.referenceImageUrl && (
+                            {toSafeHref(q.referenceImageUrl) && (
                               <div className="p-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg flex items-center gap-2.5">
                                 <img
-                                  src={q.referenceImageUrl}
+                                  src={toSafeHref(q.referenceImageUrl)!}
                                   alt="Mijoz namunasi"
                                   referrerPolicy="no-referrer"
                                   className="w-11 h-11 rounded-md object-cover border border-[#E6DFD6] shrink-0"
@@ -1804,7 +1805,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                                     Mijoz yuklagan namuna
                                   </div>
                                   <a
-                                    href={q.referenceImageUrl}
+                                    href={toSafeHref(q.referenceImageUrl)!}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B2510] hover:underline"
@@ -2393,12 +2394,15 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 </h3>
                 <p className="text-[#6E5647] mt-0.5">
                   {selectedOrder.customerName} ·{" "}
-                  {selectedOrder.customerPhone ? (
-                    <a href={`tel:${selectedOrder.customerPhone}`} className="text-[#4B2510] font-semibold underline">
+                  {selectedOrder.customerPhone && toSafeTelHref(selectedOrder.customerPhone) ? (
+                    <a
+                      href={toSafeTelHref(selectedOrder.customerPhone)!}
+                      className="text-[#4B2510] font-semibold underline"
+                    >
                       {selectedOrder.customerPhone}
                     </a>
                   ) : (
-                    "Telefon kiritilmagan"
+                    selectedOrder.customerPhone || "Telefon kiritilmagan"
                   )}
                 </p>
               </div>
@@ -2567,9 +2571,9 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              {selectedOrder.customerPhone && (
+              {selectedOrder.customerPhone && toSafeTelHref(selectedOrder.customerPhone) && (
                 <a
-                  href={`tel:${selectedOrder.customerPhone}`}
+                  href={toSafeTelHref(selectedOrder.customerPhone)!}
                   className="px-3 py-2 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] text-[#3B1B0B] font-semibold inline-flex items-center gap-1.5 mr-auto"
                 >
                   <Phone className="w-3.5 h-3.5" />

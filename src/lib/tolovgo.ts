@@ -48,7 +48,16 @@ export async function createTolovGoPayment(
     };
   }
 
-  const amount = Math.max(1000, Math.round(Number(params.amountUzs || 0)));
+  const amount = Math.round(Number(params.amountUzs));
+  if (!Number.isFinite(amount) || amount < 1000 || amount > 50_000_000) {
+    return {
+      configured: true,
+      ok: false,
+      tolovgoOrderId: null,
+      payUrl: null,
+      error: "TolovGo to'lov summasi 1,000 so'mdan 50,000,000 so'mgacha bo'lishi kerak.",
+    };
+  }
   const note = String(params.note || `SweetMarket ${params.orderNumber}`).trim().slice(0, 480);
 
   try {
@@ -73,7 +82,7 @@ export async function createTolovGoPayment(
     clearTimeout(timeout);
 
     const json: any = await response.json().catch(() => ({}));
-    const payUrl =
+    const rawPayUrl =
       typeof json?.pay_url === "string"
         ? json.pay_url
         : typeof json?.payUrl === "string"
@@ -83,6 +92,18 @@ export async function createTolovGoPayment(
         : typeof json?.data?.pay_url === "string"
         ? json.data.pay_url
         : null;
+
+    let payUrl: string | null = null;
+    if (rawPayUrl) {
+      try {
+        const parsedPayUrl = new URL(rawPayUrl);
+        if (parsedPayUrl.protocol === "https:") {
+          payUrl = parsedPayUrl.toString();
+        }
+      } catch {
+        payUrl = null;
+      }
+    }
 
     const tolovgoOrderId =
       json?.order_id != null

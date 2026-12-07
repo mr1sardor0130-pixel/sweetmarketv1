@@ -54,30 +54,29 @@ import {
   BadgeCheck,
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
+import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
+import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
 import DesktopStorefront from "./components/DesktopStorefront";
+import OnboardingModal from "./components/OnboardingModal";
 import PartnerPortal from "./components/PartnerPortal";
+import { toSafeHref } from "./lib/safeUrl";
 import {
-  AI_CAKE_CATEGORIES,
-  AI_CAKE_SIZES,
   ALLOWED_ONLINE_PAYMENTS,
   BIRTHDAY_EXTRAS,
   BIRTHDAY_INSCRIPTION_PRESETS,
-  CAKE_FILLINGS,
-  CAKE_SHAPES,
-  CAKE_SWEETNESS_LEVELS,
   computeBirthdayExtrasSummary,
-  computeCakeVolumeAndWeight,
-  DIMENSION_PRESETS,
-  INSCRIPTION_COLORS,
   normalizeOnlinePaymentMethod,
   validateConfectioneryPrompt,
 } from "./lib/cakeRules";
 import { useAdaptiveViewport } from "./utils/useAdaptiveViewport";
 import type {
   ActiveCheckoutPromo,
+  AiCakeDraftPayload,
+  AiCakeDraftRecord,
   AiCakeRecord,
   BannerItem,
+  BirthdayReminderRecord,
   CartEntry,
   CategoryItem,
   MediaFileRecord,
@@ -103,6 +102,7 @@ declare global {
         };
         ready: () => void;
         expand: () => void;
+        requestContact?: (callback?: (sent: boolean) => void) => void;
       };
     };
   }
@@ -258,9 +258,16 @@ export default function App() {
 
   const [userName, setUserName] = useState<string>("Mehmon");
   const [userPhone, setUserPhone] = useState<string>("Kiritilmagan");
+  const [deliveryPhone, setDeliveryPhone] = useState<string>("");
   const [userAddress, setUserAddress] = useState<string>("Toshkent sh., Amir Temur ko'chasi 15-uy");
   const [userBirthDate, setUserBirthDate] = useState<string>("");
   const [favoriteFlavor, setFavoriteFlavor] = useState<string>("Belgiya shokoladi");
+  const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(false);
+  const [showOnboardingModal, setShowOnboardingModal] = useState<boolean>(false);
+  const onboardingPromptedRef = useRef<boolean>(false);
+  const [birthdayReminders, setBirthdayReminders] = useState<BirthdayReminderRecord[]>([]);
+  const [telegramContactSession, setTelegramContactSession] = useState<TelegramAuthSessionUI | null>(null);
+  const [isCreatingContactLink, setIsCreatingContactLink] = useState<boolean>(false);
   const [paymentMethod, setPaymentMethod] = useState<string>("TolovGo (Click · Payme · Uzum)");
   const [deliverySpeed, setDeliverySpeed] = useState<
     "fast" | "medium" | "slow" | "scheduled" | "pickup"
@@ -327,6 +334,10 @@ export default function App() {
   const [selectedQuoteRestaurantId, setSelectedQuoteRestaurantId] = useState<number | null>(null);
   const [quoteRequestNote, setQuoteRequestNote] = useState<string>("");
   const [isSubmittingQuoteId, setIsSubmittingQuoteId] = useState<number | null>(null);
+  const [wizardStep, setWizardStep] = useState<number>(0);
+  const [aiCakeDrafts, setAiCakeDrafts] = useState<AiCakeDraftRecord[]>([]);
+  const [activeDraftId, setActiveDraftId] = useState<number | null>(null);
+  const [isSavingDraft, setIsSavingDraft] = useState<boolean>(false);
 
   // Guides, Mobile Quick Product Customizer & Gemini AI Confectionery Advisor
   const [showHomeGuide, setShowHomeGuide] = useState<boolean>(false);
@@ -464,11 +475,20 @@ export default function App() {
     hasCookieSessionRef.current = true;
     setIsTelegramVerified(Boolean(user.telegramId));
     if (user.firstName) setUserName(user.firstName);
-    if (user.phone) setUserPhone(user.phone);
-    else setUserPhone("Kiritilmagan");
+    if (user.phone) {
+      setUserPhone(user.phone);
+      if (user.phone !== "Kiritilmagan") {
+        setDeliveryPhone((prev) => (prev.trim() ? prev : String(user.phone)));
+      }
+    } else {
+      setUserPhone("Kiritilmagan");
+    }
     if (user.address) setUserAddress(user.address);
     if (user.birthDate) setUserBirthDate(user.birthDate);
     if (user.favoriteFlavor) setFavoriteFlavor(user.favoriteFlavor);
+    if (typeof user.onboardingCompleted === "boolean") {
+      setOnboardingCompleted(user.onboardingCompleted);
+    }
     if (user.preferredPayment) setPaymentMethod(normalizeOnlinePaymentMethod(user.preferredPayment));
     if (typeof user.notifyOrders === "boolean") setNotifyOrders(user.notifyOrders);
     if (typeof user.notifyPromos === "boolean") setNotifyPromos(user.notifyPromos);
@@ -689,12 +709,38 @@ export default function App() {
         setAiCakesList(data.aiCakes);
       }
 
+      if (Array.isArray(data.aiCakeDrafts)) {
+        setAiCakeDrafts(data.aiCakeDrafts);
+      }
+
+      if (Array.isArray(data.birthdayReminders)) {
+        setBirthdayReminders(data.birthdayReminders);
+      }
+
       if (Array.isArray(data.mediaFiles)) {
         setUploadedMediaFiles(data.mediaFiles);
         const validIds = new Set(data.mediaFiles.map((m: MediaFileRecord) => Number(m.id)));
         setOrderAttachmentIds((prev) => prev.filter((id) => validIds.has(id)));
       } else {
         setUploadedMediaFiles([]);
+      }
+
+      if (
+        data.user &&
+        !data.user.onboardingCompleted &&
+        !onboardingPromptedRef.current &&
+        !isAdminMode &&
+        !partnerSlug
+      ) {
+        const missingPhone =
+          !data.user.phone ||
+          data.user.phone === "Kiritilmagan" ||
+          String(data.user.phone).replace(/\D/g, "").length < 7;
+        const missingBirth = !data.user.birthDate;
+        if (missingPhone || missingBirth) {
+          onboardingPromptedRef.current = true;
+          setShowOnboardingModal(true);
+        }
       }
     } catch {
       setDbConnected(false);
@@ -769,6 +815,35 @@ export default function App() {
     return () => clearInterval(timer);
   }, [showTelegramAuthModal, telegramAuthSession]);
 
+  useEffect(() => {
+    if (!telegramContactSession?.sessionToken) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/auth/telegram-code/status?sessionToken=${encodeURIComponent(
+            telegramContactSession.sessionToken
+          )}`,
+          { credentials: "include" }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.status === "verified" && data.token && data.user) {
+          applyAuthenticatedUser(data.user, data.token);
+          setCanAccessAdmin(Boolean(data.canAccessAdmin));
+          setIsMasterAdmin(Boolean(data.isMasterAdmin));
+          setTelegramContactSession(null);
+          showToastMsg("Telegram Contact orqali raqamingiz ulandi!");
+          await fetchBootstrap(data.token);
+        } else if (data.status === "expired") {
+          setTelegramContactSession(null);
+        }
+      } catch {
+        // Retry on next interval
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [telegramContactSession]);
+
   const startTelegramAuthCode = async () => {
     setIsCreatingAuthCode(true);
     try {
@@ -794,6 +869,55 @@ export default function App() {
     } finally {
       setIsCreatingAuthCode(false);
     }
+  };
+
+  const startTelegramContactLink = async () => {
+    setIsCreatingContactLink(true);
+    try {
+      const res = await fetch("/api/auth/telegram-code/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+        credentials: "include",
+        body: JSON.stringify({ purpose: "contact" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Telegram havolasini yaratib bo'lmadi");
+        return;
+      }
+      setTelegramContactSession({
+        code: data.code,
+        sessionToken: data.sessionToken,
+        deepLink: data.deepLink,
+        botUsername: data.botUsername,
+      });
+    } catch {
+      showToastMsg("Server bilan bog'lanishda xatolik");
+    } finally {
+      setIsCreatingContactLink(false);
+    }
+  };
+
+  const requestWebAppTelegramContact = () => {
+    const tg = window.Telegram?.WebApp;
+    if (tg?.requestContact) {
+      try {
+        tg.requestContact((sent: boolean) => {
+          if (sent) {
+            showToastMsg("Kontakt qabul qilinmoqda...");
+            setTimeout(() => {
+              fetchBootstrap(authTokenRef.current);
+            }, 1500);
+          } else {
+            showToastMsg("Kontakt ulashilmadi");
+          }
+        });
+        return;
+      } catch {
+        // Fallback to bot link
+      }
+    }
+    startTelegramContactLink();
   };
 
   const handleBlobFileUpload = async (
@@ -1441,6 +1565,188 @@ export default function App() {
     }
   };
 
+  const buildCurrentDraftPayload = (): AiCakeDraftPayload => ({
+    cakeCategory,
+    cakeShape,
+    cakeSizeMode,
+    cakeHeightCm,
+    cakeWidthCm,
+    cakeSize,
+    cakeFlavor,
+    cakeFilling,
+    cakeTopping,
+    cakeSweetness,
+    cakeOccasion,
+    cakeInscription,
+    inscriptionColor,
+    birthdayExtras,
+    customCakePrompt,
+    selectedAiModel,
+    customCakeImageUrl:
+      customCakeImageUrl && customCakeImageUrl.startsWith("https://")
+        ? customCakeImageUrl
+        : null,
+  });
+
+  const handleSaveAiCakeDraft = async (customTitle?: string) => {
+    setIsSavingDraft(true);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Qoralamani saqlash uchun sessiya ochib bo'lmadi");
+        return;
+      }
+      const res = await fetch("/api/ai-cake-drafts", {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify({
+          id: activeDraftId ?? undefined,
+          title: customTitle,
+          stepIndex: wizardStep,
+          payloadJson: buildCurrentDraftPayload(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Qoralamani saqlab bo'lmadi");
+        return;
+      }
+      if (data.draft) {
+        const savedDraft = data.draft as AiCakeDraftRecord;
+        setActiveDraftId(savedDraft.id);
+        setAiCakeDrafts((prev) => [savedDraft, ...prev.filter((d) => d.id !== savedDraft.id)]);
+        showToastMsg(`"${savedDraft.title}" qoralamaga saqlandi!`);
+      }
+    } catch {
+      showToastMsg("Qoralamani saqlashda tarmoq xatosi");
+    } finally {
+      setIsSavingDraft(false);
+    }
+  };
+
+  const handleLoadAiCakeDraft = (draft: AiCakeDraftRecord) => {
+    const p = draft.payloadJson;
+    if (p) {
+      if (p.cakeCategory) setCakeCategory(p.cakeCategory);
+      if (p.cakeShape) setCakeShape(p.cakeShape);
+      if (p.cakeSizeMode) setCakeSizeMode(p.cakeSizeMode);
+      if (typeof p.cakeHeightCm === "number") setCakeHeightCm(p.cakeHeightCm);
+      if (typeof p.cakeWidthCm === "number") setCakeWidthCm(p.cakeWidthCm);
+      if (p.cakeSize) setCakeSize(p.cakeSize);
+      if (p.cakeFlavor) setCakeFlavor(p.cakeFlavor);
+      if (p.cakeFilling) setCakeFilling(p.cakeFilling);
+      if (p.cakeTopping) setCakeTopping(p.cakeTopping);
+      if (p.cakeSweetness) setCakeSweetness(p.cakeSweetness);
+      if (p.cakeOccasion) setCakeOccasion(p.cakeOccasion);
+      setCakeInscription(p.cakeInscription || "");
+      if (p.inscriptionColor) setInscriptionColor(p.inscriptionColor);
+      setBirthdayExtras(Array.isArray(p.birthdayExtras) ? p.birthdayExtras : []);
+      setCustomCakePrompt(p.customCakePrompt || "");
+      if (p.selectedAiModel) setSelectedAiModel(p.selectedAiModel);
+      if (p.customCakeImageUrl) setCustomCakeImageUrl(p.customCakeImageUrl);
+    }
+    setActiveDraftId(draft.id);
+    setWizardStep(Math.max(0, Math.min(3, Number(draft.stepIndex ?? 0))));
+    setGeneratedCakeResult(null);
+    setAiCakeError(null);
+    showToastMsg(`Qoralama "${draft.title}" ochildi`);
+  };
+
+  const handleDeleteAiCakeDraft = async (draftId: number) => {
+    try {
+      const token = await ensureSessionToken();
+      if (!token) return;
+      const res = await fetch(`/api/ai-cake-drafts/${draftId}`, {
+        method: "DELETE",
+        headers: buildAuthHeaders(token, false),
+        credentials: "include",
+      });
+      if (res.ok) {
+        setAiCakeDrafts((prev) => prev.filter((d) => d.id !== draftId));
+        if (activeDraftId === draftId) setActiveDraftId(null);
+        showToastMsg("Qoralama o'chirildi");
+      }
+    } catch {
+      showToastMsg("Qoralamani o'chirishda xatolik");
+    }
+  };
+
+  const handleNewAiCakeDraft = () => {
+    setActiveDraftId(null);
+    setWizardStep(0);
+    setGeneratedCakeResult(null);
+    setAiCakeError(null);
+  };
+
+  const handleAddBirthdayReminder = async (input: {
+    friendName: string;
+    relation: string;
+    birthDate: string;
+    notifyDaysBefore: number;
+    notes?: string;
+  }): Promise<boolean> => {
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Eslatma saqlash uchun sessiyaga ulaning");
+        return false;
+      }
+      const res = await fetch("/api/birthday-reminders", {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify(input),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Eslatmani saqlab bo'lmadi");
+        return false;
+      }
+      if (data.reminder) {
+        setBirthdayReminders((prev) => [data.reminder, ...prev]);
+        showToastMsg(`${data.reminder.friendName} uchun tug'ilgan kun eslatmasi saqlandi!`);
+      }
+      return true;
+    } catch {
+      showToastMsg("Tarmoq xatosi");
+      return false;
+    }
+  };
+
+  const handleDeleteBirthdayReminder = async (reminderId: number) => {
+    try {
+      const token = await ensureSessionToken();
+      if (!token) return;
+      const res = await fetch(`/api/birthday-reminders/${reminderId}`, {
+        method: "DELETE",
+        headers: buildAuthHeaders(token, false),
+        credentials: "include",
+      });
+      if (res.ok) {
+        setBirthdayReminders((prev) => prev.filter((r) => r.id !== reminderId));
+        showToastMsg("Eslatma o'chirildi");
+      }
+    } catch {
+      showToastMsg("Eslatmani o'chirib bo'lmadi");
+    }
+  };
+
+  const handleOrderCakeForFriend = (friendName: string) => {
+    setCakeOccasion("Tug'ilgan kun");
+    setCakeInscription(`${friendName}, tug'ilgan kuning bilan!`.slice(0, 40));
+    setWizardStep(2);
+    setActiveTab("ai_cake");
+    showToastMsg(`${friendName} uchun tabrik yozuvi tayyorlandi!`);
+  };
+
+  const handleCompleteOnboarding = async () => {
+    setOnboardingCompleted(true);
+    setShowOnboardingModal(false);
+    await patchProfileFields({ onboardingCompleted: true });
+    showToastMsg("Profil sozlamalari saqlandi!");
+  };
+
   const handleSubmitAiCakeQuote = async (
     cakeId: number,
     restaurantIdOverride?: number | null,
@@ -1560,6 +1866,9 @@ export default function App() {
       );
       const data = await res.json();
       if (res.ok) {
+        if (typeof data.bonusCoins === "number") {
+          setBonusCoins(data.bonusCoins);
+        }
         setOrdersList((prev) =>
           prev.map((o) =>
             o.orderNumber === orderNumber
@@ -1573,7 +1882,7 @@ export default function App() {
         );
         showToastMsg(
           data.paymentStatus === "paid"
-            ? `${orderNumber} to'lovi TolovGo orqali tasdiqlandi!`
+            ? `${orderNumber} to'lovi TolovGo orqali tasdiqlandi! Bonuslar hisobga tushdi.`
             : "To'lov hali tasdiqlanmadi. TolovGo havolasi orqali to'lang."
         );
       }
@@ -1587,6 +1896,14 @@ export default function App() {
   const handlePlaceOrder = async () => {
     if (!cartItemsList.length || isPlacingOrder) {
       if (!cartItemsList.length) showToastMsg("Savatcha bo'sh");
+      return;
+    }
+
+    const activePhone = deliveryPhone.trim();
+    if (activePhone.replace(/\D/g, "").length < 9) {
+      showToastMsg(
+        "Yetkazib berishda kuryer qo'ng'iroq qilishi uchun ishlab turgan telefon raqamni kiriting (masalan: +998 90 123 45 67)."
+      );
       return;
     }
 
@@ -1622,7 +1939,7 @@ export default function App() {
         credentials: "include",
         body: JSON.stringify({
           deliveryAddress: userAddress,
-          phone: userPhone !== "Kiritilmagan" ? userPhone : "",
+          phone: activePhone,
           paymentMethod: normalizeOnlinePaymentMethod(paymentMethod),
           deliverySpeed,
           scheduledDate: deliverySpeed === "scheduled" ? scheduledDate : undefined,
@@ -1681,9 +1998,13 @@ export default function App() {
       const giftAmt = Number(data.pickupBonusAwarded || 0);
       showToastMsg(
         data.payUrl
-          ? "Buyurtma yaratildi! TolovGo orqali onlayn to'lovni yakunlang."
+          ? giftAmt > 0
+            ? `Buyurtma yaratildi! TolovGo to'lovi tasdiqlangach +${giftAmt.toLocaleString()} so'm bonus tushadi.`
+            : "Buyurtma yaratildi! TolovGo orqali onlayn to'lovni yakunlang."
           : giftAmt > 0
-          ? `Buyurtma qabul qilindi! O'zim olib ketaman bonusi: +${giftAmt.toLocaleString()} so'm sovg'a qo'shildi!`
+          ? data.rewardsPendingPayment
+            ? `Buyurtma qabul qilindi! O'zim olib ketaman bonusi (+${giftAmt.toLocaleString()} so'm) to'lov tasdiqlangach tushadi.`
+            : `Buyurtma qabul qilindi! O'zim olib ketaman bonusi: +${giftAmt.toLocaleString()} so'm sovg'a qo'shildi!`
           : "Buyurtma muvaffaqiyatli yaratildi!"
       );
       setCartItemsList([]);
@@ -1735,6 +2056,13 @@ export default function App() {
     setTelegramUsername(null);
     setUserName("Mehmon");
     setUserPhone("Kiritilmagan");
+    setDeliveryPhone("");
+    setUserBirthDate("");
+    setOnboardingCompleted(false);
+    setBirthdayReminders([]);
+    setAiCakeDrafts([]);
+    setActiveDraftId(null);
+    setTelegramContactSession(null);
     setBonusCoins(0);
     setCartItemsList([]);
     setOrdersList([]);
@@ -1772,6 +2100,34 @@ export default function App() {
           <span>{toast}</span>
         </div>
       )}
+
+      {/* New-User Onboarding & Friends Birthday Reminder Modal */}
+      <OnboardingModal
+        open={showOnboardingModal}
+        onClose={() => {
+          setShowOnboardingModal(false);
+          patchProfileFields({ onboardingCompleted: true });
+          setOnboardingCompleted(true);
+        }}
+        userName={userName}
+        userPhone={userPhone}
+        userBirthDate={userBirthDate}
+        reminders={birthdayReminders}
+        telegramContactDeepLink={telegramContactSession?.deepLink ?? null}
+        telegramContactCode={telegramContactSession?.code ?? null}
+        isCreatingContactLink={isCreatingContactLink}
+        supportsWebAppContact={Boolean(window.Telegram?.WebApp?.requestContact)}
+        onRequestWebAppContact={requestWebAppTelegramContact}
+        onStartTelegramContactLink={startTelegramContactLink}
+        onSaveOwnBirthday={async (birthDate) => {
+          setUserBirthDate(birthDate);
+          await patchProfileFields({ birthDate });
+          showToastMsg("Tug'ilgan kuningiz saqlandi!");
+        }}
+        onAddReminder={handleAddBirthdayReminder}
+        onDeleteReminder={handleDeleteBirthdayReminder}
+        onCompleteOnboarding={handleCompleteOnboarding}
+      />
 
       {/* Shared Address Modal */}
       {showAddressModal && (
@@ -1893,16 +2249,16 @@ export default function App() {
                           {Number(q.estimatedMaxPrice || 0).toLocaleString()} so&apos;m
                         </p>
                         {q.prompt && <p className="text-[10px] text-gray-500 mt-1">{q.prompt}</p>}
-                        {q.referenceImageUrl && (
+                        {toSafeHref(q.referenceImageUrl) && (
                           <div className="mt-1.5 flex items-center gap-2">
                             <img
-                              src={q.referenceImageUrl}
+                              src={toSafeHref(q.referenceImageUrl)!}
                               alt="Mijoz namunasi"
                               referrerPolicy="no-referrer"
                               className="w-9 h-9 rounded-lg object-cover border border-amber-200"
                             />
                             <a
-                              href={q.referenceImageUrl}
+                              href={toSafeHref(q.referenceImageUrl)!}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="text-[10px] font-bold text-[#6F3A17] hover:underline"
@@ -2158,9 +2514,9 @@ export default function App() {
                   </button>
                 </div>
 
-                {telegramAuthSession.deepLink && (
+                {toSafeHref(telegramAuthSession.deepLink) && (
                   <a
-                    href={telegramAuthSession.deepLink}
+                    href={toSafeHref(telegramAuthSession.deepLink)!}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="w-full py-3.5 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-2xl shadow-md flex items-center justify-center gap-2 transition"
@@ -2464,6 +2820,8 @@ export default function App() {
           botUsername={botUsername}
           userName={userName}
           userPhone={userPhone}
+          deliveryPhone={deliveryPhone}
+          setDeliveryPhone={setDeliveryPhone}
           userAddress={userAddress}
           userBirthDate={userBirthDate}
           favoriteFlavor={favoriteFlavor}
@@ -2483,6 +2841,24 @@ export default function App() {
             setTelegramAuthSession(null);
             setShowTelegramAuthModal(true);
           }}
+          openOnboardingModal={() => setShowOnboardingModal(true)}
+          onStartTelegramContactLink={startTelegramContactLink}
+          telegramContactDeepLink={telegramContactSession?.deepLink ?? null}
+          telegramContactCode={telegramContactSession?.code ?? null}
+          isCreatingContactLink={isCreatingContactLink}
+          wizardStep={wizardStep}
+          setWizardStep={setWizardStep}
+          aiCakeDrafts={aiCakeDrafts}
+          activeDraftId={activeDraftId}
+          isSavingDraft={isSavingDraft}
+          onSaveDraft={handleSaveAiCakeDraft}
+          onLoadDraft={handleLoadAiCakeDraft}
+          onDeleteDraft={handleDeleteAiCakeDraft}
+          onNewDraft={handleNewAiCakeDraft}
+          birthdayReminders={birthdayReminders}
+          onAddBirthdayReminder={handleAddBirthdayReminder}
+          onDeleteBirthdayReminder={handleDeleteBirthdayReminder}
+          onOrderCakeForFriend={handleOrderCakeForFriend}
           openPartnerPortal={openPartnerPortal}
           openAdminPanel={openAdminPanel}
           onLogout={handleLogout}
@@ -3081,519 +3457,77 @@ export default function App() {
                 )}
               </div>
 
-              <div className="space-y-3.5 bg-white p-5 rounded-3xl border border-[#EADBC9] shadow-xs">
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1.5">AI Rasm Modeli</label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedAiModel("black-forest-labs/FLUX.1-schnell")}
-                      className={`p-2 rounded-2xl border text-left transition cursor-pointer ${
-                        selectedAiModel === "black-forest-labs/FLUX.1-schnell"
-                          ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
-                          : "bg-gray-50 text-gray-800 border-gray-200 hover:bg-amber-50"
-                      }`}
-                    >
-                      <span className="block text-[10.5px] font-extrabold truncate">FLUX.1 Schnell</span>
-                      <span className={`text-[9px] block truncate ${selectedAiModel === "black-forest-labs/FLUX.1-schnell" ? "text-amber-200" : "text-gray-500"}`}>
-                        Tezkor Studio
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedAiModel("black-forest-labs/FLUX.1-dev")}
-                      className={`p-2 rounded-2xl border text-left transition cursor-pointer ${
-                        selectedAiModel === "black-forest-labs/FLUX.1-dev"
-                          ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
-                          : "bg-gray-50 text-gray-800 border-gray-200 hover:bg-amber-50"
-                      }`}
-                    >
-                      <span className="block text-[10.5px] font-extrabold truncate">FLUX.1 Dev</span>
-                      <span className={`text-[9px] block truncate ${selectedAiModel === "black-forest-labs/FLUX.1-dev" ? "text-amber-200" : "text-gray-500"}`}>
-                        Pro Sifat
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedAiModel("gpt-image-2.5-flare")}
-                      className={`p-2 rounded-2xl border text-left transition cursor-pointer ${
-                        selectedAiModel === "gpt-image-2.5-flare"
-                          ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
-                          : "bg-gray-50 text-gray-800 border-gray-200 hover:bg-amber-50"
-                      }`}
-                    >
-                      <span className="block text-[10.5px] font-extrabold truncate">GPT Image 2.5</span>
-                      <span className={`text-[9px] block truncate ${selectedAiModel === "gpt-image-2.5-flare" ? "text-amber-200" : "text-gray-500"}`}>
-                        OpenAI HD
-                      </span>
-                    </button>
-                  </div>
-                </div>
+              {/* Live 1-Tier & Birthday Inscription Interactive Preview */}
+              <CakeDesignerPreview
+                flavor={cakeFlavor}
+                shape={cakeShape}
+                heightCm={cakeHeightCm}
+                widthCm={cakeWidthCm}
+                inscriptionText={cakeInscription}
+                inscriptionColor={inscriptionColor}
+                sizeMode={cakeSizeMode}
+                presetSize={cakeSize}
+                compact
+              />
 
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1.5">Qandolat Turi</label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {AI_CAKE_CATEGORIES.map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setCakeCategory(cat)}
-                        className={`py-2 px-2 rounded-xl border text-[10.5px] font-bold transition cursor-pointer truncate ${
-                          cakeCategory === cat
-                            ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
-                            : "bg-gray-50 text-gray-800 border-gray-200 hover:bg-amber-50"
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Custom Single-Tier Dimensions (Height sm x Width sm) & Shape */}
-                <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-extrabold text-[#5B2E10]">
-                      O&apos;lcham va shakl (Faqat 1 qatli)
-                    </span>
-                    <div className="inline-flex bg-white border border-[#E7D5C3] rounded-xl p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setCakeSizeMode("custom")}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
-                          cakeSizeMode === "custom" ? "bg-[#5B2E10] text-white" : "text-gray-600"
-                        }`}
-                      >
-                        Aniq sm
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCakeSizeMode("preset")}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
-                          cakeSizeMode === "preset" ? "bg-[#5B2E10] text-white" : "text-gray-600"
-                        }`}
-                      >
-                        Vazn (kg)
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {CAKE_SHAPES.map((shp) => (
-                      <button
-                        key={shp}
-                        type="button"
-                        onClick={() => setCakeShape(shp)}
-                        className={`py-1.5 px-2 rounded-xl border text-[10.5px] font-bold cursor-pointer transition ${
-                          cakeShape === shp
-                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                            : "bg-white text-gray-700 border-[#E7D5C3]"
-                        }`}
-                      >
-                        {shp}
-                      </button>
-                    ))}
-                  </div>
-
-                  {cakeSizeMode === "custom" ? (
-                    <>
-                      <div className="flex flex-wrap gap-1.5">
-                        {DIMENSION_PRESETS.map((pr) => (
-                          <button
-                            key={pr.label}
-                            type="button"
-                            onClick={() => {
-                              setCakeHeightCm(pr.heightCm);
-                              setCakeWidthCm(pr.widthCm);
-                              setCakeShape(pr.shape);
-                            }}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer tabular-nums ${
-                              cakeHeightCm === pr.heightCm && cakeWidthCm === pr.widthCm
-                                ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                                : "bg-white text-[#5B2E10] border-[#E7D5C3]"
-                            }`}
-                          >
-                            {pr.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-[10px] font-bold text-gray-600 mb-1">
-                            Balandlik (5–22 sm)
-                          </label>
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="number"
-                              min={5}
-                              max={22}
-                              value={cakeHeightCm}
-                              onChange={(e) =>
-                                setCakeHeightCm(Math.max(5, Math.min(22, Number(e.target.value) || 5)))
-                              }
-                              className="w-16 bg-white border border-[#E7D5C3] rounded-xl px-2 py-1.5 text-xs font-extrabold tabular-nums text-center"
-                            />
-                            <input
-                              type="range"
-                              min={5}
-                              max={22}
-                              value={cakeHeightCm}
-                              onChange={(e) => setCakeHeightCm(Number(e.target.value))}
-                              className="flex-1 accent-[#5B2E10]"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <label className="block text-[10px] font-bold text-gray-600 mb-1">
-                            Kenglik (16–65 sm)
-                          </label>
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="number"
-                              min={16}
-                              max={65}
-                              value={cakeWidthCm}
-                              onChange={(e) =>
-                                setCakeWidthCm(Math.max(16, Math.min(65, Number(e.target.value) || 16)))
-                              }
-                              className="w-16 bg-white border border-[#E7D5C3] rounded-xl px-2 py-1.5 text-xs font-extrabold tabular-nums text-center"
-                            />
-                            <input
-                              type="range"
-                              min={16}
-                              max={65}
-                              value={cakeWidthCm}
-                              onChange={(e) => setCakeWidthCm(Number(e.target.value))}
-                              className="flex-1 accent-[#5B2E10]"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                      {(() => {
-                        const calc = computeCakeVolumeAndWeight({
-                          shape: cakeShape,
-                          heightCm: cakeHeightCm,
-                          widthCm: cakeWidthCm,
-                        });
-                        return (
-                          <p className="text-[10.5px] font-semibold text-[#5B2E10] tabular-nums">
-                            {calc.heightCm} × {calc.widthCm} sm · Taxminan {calc.estimatedKg} kg ({calc.minServings}–{calc.maxServings} kishiga)
-                          </p>
-                        );
-                      })()}
-                    </>
-                  ) : (
-                    <select
-                      value={cakeSize}
-                      onChange={(e) => setCakeSize(e.target.value)}
-                      className="w-full bg-white border border-[#E7D5C3] rounded-xl p-2.5 text-xs font-semibold"
-                    >
-                      {AI_CAKE_SIZES.map((sz) => (
-                        <option key={sz.value} value={sz.value}>
-                          {sz.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                {/* Live 1-Tier & Birthday Inscription Interactive Preview */}
-                <CakeDesignerPreview
-                  flavor={cakeFlavor}
-                  shape={cakeShape}
-                  heightCm={cakeHeightCm}
-                  widthCm={cakeWidthCm}
-                  inscriptionText={cakeInscription}
-                  inscriptionColor={inscriptionColor}
-                  sizeMode={cakeSizeMode}
-                  presetSize={cakeSize}
-                  compact
-                />
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Asosiy Ta&apos;m</label>
-                    <select
-                      value={cakeFlavor}
-                      onChange={(e) => setCakeFlavor(e.target.value)}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                    >
-                      <option value="Shokoladli">Shokoladli Truffle</option>
-                      <option value="Vanilli">Vanilli Qaymoqli</option>
-                      <option value="Mevali">Mevali Yogurt</option>
-                      <option value="Asalli Medovik">Asalli Medovik</option>
-                      <option value="Pistali">Xandon Pistali</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Ichki nachinka</label>
-                    <select
-                      value={cakeFilling}
-                      onChange={(e) => setCakeFilling(e.target.value)}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                    >
-                      {CAKE_FILLINGS.map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Bezak (Topping)</label>
-                    <select
-                      value={cakeTopping}
-                      onChange={(e) => setCakeTopping(e.target.value)}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                    >
-                      <option value="Mevali va Oltin">Mevalar va Oltin barg</option>
-                      <option value="Makaron va Gullar">Makaron va Gullar</option>
-                      <option value="Shokoladli Glazur">Qora shokolad glazur</option>
-                      <option value="Velvet Krem">Qizil baxmal krem</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-gray-700 mb-1">Shirinlik darajasi</label>
-                    <select
-                      value={cakeSweetness}
-                      onChange={(e) => setCakeSweetness(e.target.value)}
-                      className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                    >
-                      {CAKE_SWEETNESS_LEVELS.map((sw) => (
-                        <option key={sw} value={sw}>
-                          {sw}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Bayram / Tadbir</label>
-                  <select
-                    value={cakeOccasion}
-                    onChange={(e) => setCakeOccasion(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
-                  >
-                    <option value="Tug'ilgan kun">Tug&apos;ilgan kun</option>
-                    <option value="To'y va Marosim">To&apos;y va Marosim</option>
-                    <option value="Bayramona tantana">Bayramona tantana</option>
-                    <option value="VIP sovg'a">VIP sovg&apos;a</option>
-                  </select>
-                </div>
-
-                <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3 space-y-2.5">
-                  <div>
-                    <label className="block text-[11px] font-bold text-[#5B2E10] mb-1">
-                      Tort ustiga ism / tabrik yozuvi (ixtiyoriy)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={40}
-                      value={cakeInscription}
-                      onChange={(e) => setCakeInscription(e.target.value)}
-                      placeholder="Masalan: Aziza 25 yosh! yoki Tug'ilgan kuning bilan!"
-                      className="w-full bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-medium"
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {BIRTHDAY_INSCRIPTION_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setCakeInscription(preset)}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
-                          cakeInscription === preset
-                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                            : "bg-white text-[#5B2E10] border-[#E7D5C3]"
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="text-[10.5px] font-bold text-gray-700">Yozuv rangi:</span>
-                    <div className="flex items-center gap-1.5">
-                      {INSCRIPTION_COLORS.map((clr) => (
-                        <button
-                          key={clr.id}
-                          type="button"
-                          onClick={() => setInscriptionColor(clr.id)}
-                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer flex items-center gap-1 ${
-                            inscriptionColor === clr.id
-                              ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                              : "bg-white text-gray-700 border-[#E7D5C3]"
-                          }`}
-                        >
-                          <span
-                            className="w-2.5 h-2.5 rounded-full border border-black/15"
-                            style={{ backgroundColor: clr.hex }}
-                          />
-                          <span>{clr.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {(cakeOccasion === "Tug'ilgan kun" || birthdayExtras.length > 0 || showCartBirthdayExtras) ? (
-                    <div className="pt-1 border-t border-[#EADBC9]">
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-[10.5px] font-bold text-gray-700">Bayram qo&apos;shimchalari</span>
-                        {birthdayExtrasSummary.totalAmount > 0 && (
-                          <span className="text-[10.5px] font-extrabold text-[#6F3A17] tabular-nums">
-                            +{birthdayExtrasSummary.totalAmount.toLocaleString()} so&apos;m
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {BIRTHDAY_EXTRAS.map((extra) => {
-                          const selected = birthdayExtras.includes(extra.id);
-                          return (
-                            <button
-                              key={extra.id}
-                              type="button"
-                              onClick={() => toggleBirthdayExtra(extra.id)}
-                              className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition cursor-pointer tabular-nums ${
-                                selected
-                                  ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                                  : "bg-white text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
-                              }`}
-                            >
-                              {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setShowCartBirthdayExtras(true)}
-                      className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
-                    >
-                      + Sham, otkritka yoki lenta qo&apos;shish
-                    </button>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Qo&apos;shimcha dizayn tafsiloti (ixtiyoriy)</label>
-                  <textarea
-                    rows={2}
-                    value={customCakePrompt}
-                    onChange={(e) => setCustomCakePrompt(e.target.value)}
-                    placeholder="Masalan: oq krem ustida oltin bezaklar, qulupnay va malinali qatlam..."
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-medium resize-none"
-                  />
-                </div>
-
-                {/* Gemini AI Shirinlik Maslahatchisi */}
-                <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3 space-y-2">
-                  <label className="block text-[11px] font-extrabold text-[#5B2E10]">
-                    AI Shirinlik Maslahatchisi (Ta&apos;m va porsiya tanlash)
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={geminiAdvisorPrompt}
-                      onChange={(e) => setGeminiAdvisorPrompt(e.target.value)}
-                      placeholder="Masalan: 25 kishilik kam shakar tort tavsiya qil..."
-                      className="flex-1 bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs"
-                    />
-                    <button
-                      type="button"
-                      disabled={isAskingGemini}
-                      onClick={handleAskGeminiAdvisor}
-                      className="px-3 py-2 bg-[#5B2E10] text-white text-[11px] font-bold rounded-xl cursor-pointer disabled:opacity-60 shrink-0"
-                    >
-                      {isAskingGemini ? "..." : "So'rash"}
-                    </button>
-                  </div>
-                  {geminiAdvisorReply && (
-                    <p className="text-[11px] text-gray-700 leading-relaxed bg-white border border-[#EADBC9] rounded-xl p-2.5 whitespace-pre-line">
-                      {geminiAdvisorReply}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
-                    Namuna rasm yuklash (ixtiyoriy · faqat sizga ko&apos;rinadi)
-                  </label>
-                  <input
-                    ref={cakePhotoInputRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleBlobFileUpload(f, "custom_cake");
-                      e.target.value = "";
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => cakePhotoInputRef.current?.click()}
-                    className="w-full py-2.5 px-3 bg-amber-50/70 hover:bg-amber-100/70 border border-dashed border-amber-300 rounded-xl text-xs font-bold text-[#6F3A17] flex items-center justify-center gap-2 cursor-pointer transition"
-                  >
-                    <ImagePlus className="w-4 h-4" />
-                    <span>
-                      {refImageBase64
-                        ? "Namuna rasm biriktirildi (Almashtirish)"
-                        : "O'z namunangizni yuklang"}
-                    </span>
-                  </button>
-                  {(refImageBase64 || customCakeImageUrl) && (
-                    <div className="mt-2 relative rounded-xl overflow-hidden border border-amber-200 h-24">
-                      <img
-                        src={refImageBase64 || customCakeImageUrl || ""}
-                        alt="Tanlangan tort namunasi"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        disabled={customCakeMediaId !== null && deletingMediaId === customCakeMediaId}
-                        onClick={handleClearRefPreview}
-                        aria-label="Namuna rasmni o'chirish"
-                        className="absolute top-1.5 right-1.5 px-2 py-1 rounded-lg bg-rose-600/90 hover:bg-rose-700 text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>O&apos;chirish</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  disabled={isGeneratingAiCake}
-                  onClick={handleGenerateAiCake}
-                  className="w-full py-3.5 bg-gradient-to-r from-[#5B2E10] to-[#8E4D20] text-white font-extrabold text-xs rounded-2xl shadow-md cursor-pointer disabled:opacity-65 flex items-center justify-center gap-2 transition"
-                >
-                  {isGeneratingAiCake ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>AI tort rasmini yaratmoqda...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4 text-amber-300" />
-                      <span>AI Tort Rasmini Yaratish</span>
-                    </>
-                  )}
-                </button>
-
-                {aiCakeError && (
-                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-2 text-xs text-rose-700 font-semibold">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{aiCakeError}</span>
-                  </div>
-                )}
-              </div>
+              {/* Guided 4-Step Questionnaire + Drafts */}
+              <AiCakeStudioWizard
+                variant="mobile"
+                wizardStep={wizardStep}
+                setWizardStep={setWizardStep}
+                cakeCategory={cakeCategory}
+                setCakeCategory={setCakeCategory}
+                cakeFlavor={cakeFlavor}
+                setCakeFlavor={setCakeFlavor}
+                cakeSize={cakeSize}
+                setCakeSize={setCakeSize}
+                cakeSizeMode={cakeSizeMode}
+                setCakeSizeMode={setCakeSizeMode}
+                cakeHeightCm={cakeHeightCm}
+                setCakeHeightCm={setCakeHeightCm}
+                cakeWidthCm={cakeWidthCm}
+                setCakeWidthCm={setCakeWidthCm}
+                cakeShape={cakeShape}
+                setCakeShape={setCakeShape}
+                cakeFilling={cakeFilling}
+                setCakeFilling={setCakeFilling}
+                cakeSweetness={cakeSweetness}
+                setCakeSweetness={setCakeSweetness}
+                inscriptionColor={inscriptionColor}
+                setInscriptionColor={setInscriptionColor}
+                cakeTopping={cakeTopping}
+                setCakeTopping={setCakeTopping}
+                cakeOccasion={cakeOccasion}
+                setCakeOccasion={setCakeOccasion}
+                cakeInscription={cakeInscription}
+                setCakeInscription={setCakeInscription}
+                birthdayExtras={birthdayExtras}
+                toggleBirthdayExtra={toggleBirthdayExtra}
+                customCakePrompt={customCakePrompt}
+                setCustomCakePrompt={setCustomCakePrompt}
+                selectedAiModel={selectedAiModel}
+                setSelectedAiModel={setSelectedAiModel}
+                refImageBase64={refImageBase64}
+                customCakeImageUrl={customCakeImageUrl}
+                onUploadCakeRefImage={(file) => handleBlobFileUpload(file, "custom_cake")}
+                onClearRefPreview={handleClearRefPreview}
+                isGeneratingAiCake={isGeneratingAiCake}
+                aiCakeError={aiCakeError}
+                handleGenerateAiCake={handleGenerateAiCake}
+                geminiAdvisorPrompt={geminiAdvisorPrompt}
+                setGeminiAdvisorPrompt={setGeminiAdvisorPrompt}
+                geminiAdvisorReply={geminiAdvisorReply}
+                isAskingGemini={isAskingGemini}
+                handleAskGeminiAdvisor={handleAskGeminiAdvisor}
+                drafts={aiCakeDrafts}
+                activeDraftId={activeDraftId}
+                isSavingDraft={isSavingDraft}
+                onSaveDraft={handleSaveAiCakeDraft}
+                onLoadDraft={handleLoadAiCakeDraft}
+                onDeleteDraft={handleDeleteAiCakeDraft}
+                onNewDraft={handleNewAiCakeDraft}
+                birthdayReminders={birthdayReminders}
+              />
 
               {generatedCakeResult && generatedCakeResult.imageUrl && (
                 <div className="bg-white rounded-[26px] p-4 border-2 border-amber-200 shadow-md space-y-3 animate-fadeIn">
@@ -4152,6 +4086,37 @@ export default function App() {
                       >
                         O'zgartirish
                       </button>
+                    </div>
+
+                    {/* Working Delivery Phone Number (Required at Checkout) */}
+                    <div className="border-t border-gray-100 pt-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[10px] font-bold uppercase tracking-wide text-[#5B2E10]">
+                          Yetkazib berishda ishlab turgan telefon raqam *
+                        </label>
+                        {userPhone &&
+                          userPhone !== "Kiritilmagan" &&
+                          deliveryPhone.trim() !== userPhone.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => setDeliveryPhone(userPhone)}
+                              className="text-[10px] font-bold text-[#6F3A17] hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              Profil raqamini qo&apos;yish
+                            </button>
+                          )}
+                      </div>
+                      <input
+                        type="tel"
+                        required
+                        value={deliveryPhone}
+                        onChange={(e) => setDeliveryPhone(e.target.value)}
+                        placeholder="+998 90 123 45 67"
+                        className="w-full bg-[#FAF8F5] border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-bold tabular-nums focus:outline-none focus:border-[#5B2E10]"
+                      />
+                      <p className="text-[10px] text-gray-500">
+                        Kuryer yetib borganda bog&apos;lanishi uchun hozir ishlab turgan raqamingizni yozing.
+                      </p>
                     </div>
 
                     <div className="border-t border-gray-100 pt-3 space-y-2.5">
@@ -4856,10 +4821,10 @@ export default function App() {
                             </button>
                           </div>
 
-                          {ord.tolovgoPayUrl && ord.paymentStatus !== "paid" && (
+                          {toSafeHref(ord.tolovgoPayUrl) && ord.paymentStatus !== "paid" && (
                             <div className="flex items-center gap-2 pt-1">
                               <a
-                                href={ord.tolovgoPayUrl}
+                                href={toSafeHref(ord.tolovgoPayUrl)!}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition"
@@ -5486,10 +5451,36 @@ export default function App() {
                 </p>
               </div>
 
+              {/* Telegram Contact & Birthday Reminder Onboarding Trigger */}
+              {(!userPhone || userPhone === "Kiritilmagan" || !userBirthDate || !onboardingCompleted) && (
+                <button
+                  type="button"
+                  onClick={() => setShowOnboardingModal(true)}
+                  className="w-full p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-[#5B2E10] flex items-center justify-between gap-2 cursor-pointer hover:bg-amber-100/70 transition"
+                >
+                  <div className="flex items-center gap-2.5 text-left min-w-0">
+                    <Phone className="w-4 h-4 shrink-0 text-[#5B2E10]" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold truncate">
+                        {!userPhone || userPhone === "Kiritilmagan"
+                          ? "Telegram Contact ulash va tug'ilgan kun kiritish"
+                          : "Tug'ilgan kun va do'stlar eslatmalarini sozlash"}
+                      </p>
+                      <p className="text-[10px] text-[#6E5647] truncate">
+                        3 ta oddiy qadamda profilingizni to&apos;ldiring
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black bg-[#5B2E10] text-white px-2.5 py-1 rounded-xl shrink-0">
+                    To&apos;ldirish
+                  </span>
+                </button>
+              )}
+
               {/* Shaxsiy Ma'lumotlar Kartasi */}
               <div className="bg-white rounded-[24px] p-4 border border-[#EADBC9] shadow-xs space-y-3">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-black text-gray-900">Shaxsiy ma'lumotlar</h4>
+                  <h4 className="text-xs font-black text-gray-900">Shaxsiy ma&apos;lumotlar</h4>
                   <button
                     type="button"
                     onClick={openEditProfile}
@@ -5520,18 +5511,27 @@ export default function App() {
                   </div>
                   <div className="flex items-center justify-between py-1 border-b border-gray-50">
                     <span className="text-gray-500 flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-[#6F3A17]" /> Tug'ilgan kun:
+                      <Calendar className="w-3.5 h-3.5 text-[#6F3A17]" /> Tug&apos;ilgan kun:
                     </span>
-                    <span className="font-bold text-gray-900">{userBirthDate || "Kiritilmagan"}</span>
+                    <span className="font-bold text-gray-900 tabular-nums">{userBirthDate || "Kiritilmagan"}</span>
                   </div>
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-gray-500 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-[#6F3A17]" /> Sevimli ta'm:
+                      <Sparkles className="w-3.5 h-3.5 text-[#6F3A17]" /> Sevimli ta&apos;m:
                     </span>
                     <span className="font-bold text-gray-900 truncate max-w-[58%] text-right">{favoriteFlavor || "Tanlanmagan"}</span>
                   </div>
                 </div>
               </div>
+
+              {/* Friends & Family Birthday Reminders */}
+              <BirthdayRemindersCard
+                variant="mobile"
+                reminders={birthdayReminders}
+                onAddReminder={handleAddBirthdayReminder}
+                onDeleteReminder={handleDeleteBirthdayReminder}
+                onOrderCakeForFriend={handleOrderCakeForFriend}
+              />
 
               {/* Visual Cards Grid with Full Background Photos & Live Droplet Animation */}
               <div className="grid grid-cols-2 gap-3">

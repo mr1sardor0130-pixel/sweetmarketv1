@@ -110,6 +110,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT FALSE`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS admin_credentials (
@@ -325,6 +326,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS birthday_extras_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS birthday_extras_total INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS attachments_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS cashback_awarded INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS rewards_credited BOOLEAN NOT NULL DEFAULT FALSE`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
 
     await sql`
@@ -403,6 +406,15 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         redeemed_at TIMESTAMP NOT NULL DEFAULT NOW(),
         UNIQUE(promo_id, user_id)
       )
+    `;
+    await sql`
+      DELETE FROM promo_redemptions a
+      USING promo_redemptions b
+      WHERE a.id > b.id AND a.promo_id = b.promo_id AND a.user_id = b.user_id
+    `;
+    await sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_promo_redemptions_promo_user
+      ON promo_redemptions (promo_id, user_id)
     `;
 
     await sql`
@@ -522,6 +534,34 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         photo_url TEXT,
         telegram_message_id TEXT,
         admin_relay_message_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS ai_cake_drafts (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        step_index INTEGER NOT NULL DEFAULT 0,
+        payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS birthday_reminders (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        friend_name TEXT NOT NULL,
+        relation TEXT NOT NULL DEFAULT 'Do''st',
+        birth_date TEXT NOT NULL,
+        birth_month INTEGER NOT NULL,
+        birth_day INTEGER NOT NULL,
+        notify_days_before INTEGER NOT NULL DEFAULT 3,
+        notes TEXT,
+        last_notified_year INTEGER,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;

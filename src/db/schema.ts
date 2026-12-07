@@ -28,6 +28,7 @@ export const users = pgTable("users", {
   preferredPayment: text("preferred_payment").notNull().default("TolovGo (Click · Payme · Uzum)"),
   notifyOrders: boolean("notify_orders").notNull().default(true),
   notifyPromos: boolean("notify_promos").notNull().default(true),
+  onboardingCompleted: boolean("onboarding_completed").notNull().default(false),
   isBlocked: boolean("is_blocked").notNull().default(false),
   notes: text("notes"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -157,6 +158,8 @@ export const cartItems = pgTable("cart_items", {
 });
 
 export interface OrderItemSnapshot {
+  productId?: number | null;
+  aiCakeId?: number | null;
   name: string;
   quantity: number;
   unitPrice: number;
@@ -186,6 +189,8 @@ export const orders = pgTable("orders", {
   deliveryFee: integer("delivery_fee").notNull().default(0),
   scheduledDeliveryAt: text("scheduled_delivery_at"),
   pickupBonusAwarded: integer("pickup_bonus_awarded").notNull().default(0),
+  cashbackAwarded: integer("cashback_awarded").notNull().default(0),
+  rewardsCredited: boolean("rewards_credited").notNull().default(false),
   serviceFee: integer("service_fee").notNull().default(0),
   bonusUsed: integer("bonus_used").notNull().default(0),
   promoCode: text("promo_code"),
@@ -379,4 +384,53 @@ export const supportMessages = pgTable("support_messages", {
     .default([]),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+export interface AiCakeDraftPayload {
+  cakeCategory: string;
+  cakeShape: string;
+  cakeSizeMode: "preset" | "custom";
+  cakeHeightCm: number;
+  cakeWidthCm: number;
+  cakeSize: string;
+  cakeFlavor: string;
+  cakeFilling: string;
+  cakeTopping: string;
+  cakeSweetness: string;
+  cakeOccasion: string;
+  cakeInscription: string;
+  inscriptionColor: string;
+  birthdayExtras: string[];
+  customCakePrompt: string;
+  selectedAiModel: "black-forest-labs/FLUX.1-schnell" | "black-forest-labs/FLUX.1-dev" | "gpt-image-2.5-flare";
+  customCakeImageUrl?: string | null;
+}
+
+export const aiCakeDrafts = pgTable("ai_cake_drafts", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id")
+    .references(() => users.id, { onDelete: "cascade" })
+    .notNull(),
+  title: text("title").notNull(),
+  stepIndex: integer("step_index").notNull().default(0),
+  payloadJson: jsonb("payload_json").$type<AiCakeDraftPayload>().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const birthdayReminders = pgTable("birthday_reminders", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id")
+    .references(() => users.id, { onDelete: "cascade" })
+    .notNull(),
+  friendName: text("friend_name").notNull(),
+  relation: text("relation").notNull().default("Do'st"),
+  birthDate: text("birth_date").notNull(),
+  birthMonth: integer("birth_month").notNull(),
+  birthDay: integer("birth_day").notNull(),
+  notifyDaysBefore: integer("notify_days_before").notNull().default(3),
+  notes: text("notes"),
+  lastNotifiedYear: integer("last_notified_year"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
 

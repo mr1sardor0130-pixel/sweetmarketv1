@@ -23,8 +23,14 @@ import {
   setSessionCookie,
   verifyPassword,
 } from "../lib/auth.ts";
-import { isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
+import { isBlobConfigured, isValidBinarySignature, uploadImageToBlob } from "../lib/blob.ts";
 import { notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
+import {
+  createRateLimiter,
+  MAX_MONEY_UZS,
+  MAX_STORE_FEE_UZS,
+  parseStrictInt,
+} from "../lib/security.ts";
 import {
   isTelegramConfigured,
   resolvePublicHttpsOrigin,
@@ -61,6 +67,18 @@ function isSafeImageRef(url: string): boolean {
 
 export function createPartnerRouter(): Router {
   const router = Router();
+  const partnerLoginLimiter = createRateLimiter({
+    name: "partner_login",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 15,
+    message: "Juda ko'p kirish urinishi. 10 daqiqadan so'ng qayta urinib ko'ring.",
+  });
+  const partnerUploadLimiter = createRateLimiter({
+    name: "partner_upload",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 30,
+    message: "Rasm yuklash limiti to'ldi. Birozdan so'ng qayta urinib ko'ring.",
+  });
 
   // Public info for restaurant slug landing/login page (no sensitive fields)
   router.get("/public/:slug", async (req, res) => {
@@ -111,7 +129,7 @@ export function createPartnerRouter(): Router {
   });
 
   // Partner Restaurant Login (sets HttpOnly sw_partner_session cookie + returns memory token)
-  router.post("/login", async (req, res) => {
+  router.post("/login", partnerLoginLimiter, async (req, res) => {
     try {
       const slug = String(req.body?.slug || "").trim().toLowerCase();
       const login = String(req.body?.login || "").trim().toLowerCase();
@@ -237,8 +255,9 @@ export function createPartnerRouter(): Router {
         })
         .map((o) => {
           const cust = userMap.get(o.userId);
+          const { adminNote: _adminNote, ...safeOrder } = o;
           return {
-            ...o,
+            ...safeOrder,
             customerName: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
             customerPhone: o.phone || cust?.phone || null,
           };
@@ -292,7 +311,7 @@ export function createPartnerRouter(): Router {
   });
 
   // Upload image (logo, banner, or product) under partner session
-  router.post("/upload-image", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+  router.post("/upload-image", requirePartnerAuth, partnerUploadLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const { dataBase64, contentType, originalName, purpose } = req.body || {};
       if (typeof dataBase64 !== "string" || typeof contentType !== "string") {
@@ -337,11 +356,14 @@ export function createPartnerRouter(): Router {
           error: "Rasm hajmi 1.5 MB dan oshmasligi kerak (yoki BLOB_READ_WRITE_TOKEN sozlang).",
         });
       }
+      if (!isValidBinarySignature(buf, normalizedType)) {
+        return res.status(400).json({ error: "Yuklangan fayl haqiqiy rasm formatiga mos kelmadi." });
+      }
       const safeDataUrl = `data:${normalizedType};base64,${buf.toString("base64")}`;
       res.json({ url: safeDataUrl, storedInBlob: false });
     } catch (error: any) {
       console.error("Partner image upload error:", error);
-      res.status(400).json({ error: error?.message || "Rasmni yuklab bo'lmadi." });
+      res.status(400).json({ error: "Rasmni yuklab bo'lmadi." });
     }
   });
 
@@ -494,10 +516,25 @@ export function createPartnerRouter(): Router {
 
       const name = String(req.body?.name || "").trim().slice(0, 120);
       const category = String(req.body?.category || "Tortlar").trim().slice(0, 60);
-      const price = Math.max(1000, Math.round(Number(req.body?.price || 0)));
+      const parsedPrice = parseStrictInt(req.body?.price, {
+        min: 1000,
+        max: MAX_MONEY_UZS,
+        fieldLabel: "Mahsulot narxi",
+      });
+      if (!parsedPrice.ok) {
+        return res.status(400).json({ error: parsedPrice.error });
+      }
+      const price = parsedPrice.value;
       const weight = String(req.body?.weight || "1.0 kg").trim().slice(0, 40);
       const prepTime = String(req.body?.prepTime || "40 daqiqa").trim().slice(0, 40);
-      const stock = Math.max(0, Math.round(Number(req.body?.stock ?? 20)));
+      const parsedStock =
+        req.body?.stock != null
+          ? parseStrictInt(req.body.stock, { min: 0, max: 100000, fieldLabel: "Qoldiq" })
+          : ({ ok: true, value: 20 } as const);
+      if (!parsedStock.ok) {
+        return res.status(400).json({ error: parsedStock.error });
+      }
+      const stock = parsedStock.value;
       const description =
         typeof req.body?.description === "string" ? req.body.description.trim().slice(0, 500) : "";
       const rawImageUrl = String(
@@ -585,8 +622,16 @@ export function createPartnerRouter(): Router {
       if (typeof req.body?.category === "string" && req.body.category.trim()) {
         patch.category = req.body.category.trim().slice(0, 60);
       }
-      if (req.body?.price != null && Number.isFinite(Number(req.body.price))) {
-        patch.price = Math.max(1000, Math.round(Number(req.body.price)));
+      if (req.body?.price != null) {
+        const parsedPrice = parseStrictInt(req.body.price, {
+          min: 1000,
+          max: MAX_MONEY_UZS,
+          fieldLabel: "Mahsulot narxi",
+        });
+        if (!parsedPrice.ok) {
+          return res.status(400).json({ error: parsedPrice.error });
+        }
+        patch.price = parsedPrice.value;
       }
       if (typeof req.body?.weight === "string" && req.body.weight.trim()) {
         patch.weight = req.body.weight.trim().slice(0, 40);
@@ -594,8 +639,16 @@ export function createPartnerRouter(): Router {
       if (typeof req.body?.prepTime === "string" && req.body.prepTime.trim()) {
         patch.prepTime = req.body.prepTime.trim().slice(0, 40);
       }
-      if (req.body?.stock != null && Number.isFinite(Number(req.body.stock))) {
-        patch.stock = Math.max(0, Math.round(Number(req.body.stock)));
+      if (req.body?.stock != null) {
+        const parsedStock = parseStrictInt(req.body.stock, {
+          min: 0,
+          max: 100000,
+          fieldLabel: "Qoldiq",
+        });
+        if (!parsedStock.ok) {
+          return res.status(400).json({ error: parsedStock.error });
+        }
+        patch.stock = parsedStock.value;
       }
       if (typeof req.body?.description === "string") {
         patch.description = req.body.description.trim().slice(0, 500) || null;
@@ -615,6 +668,18 @@ export function createPartnerRouter(): Router {
         .set(patch)
         .where(eq(products.id, id))
         .returning();
+
+      if (patch.price != null && Number(patch.price) !== Number(existing.price)) {
+        await db.insert(auditLogs).values({
+          actor: `Hamkor: ${rest.name}`,
+          action: "partner_product_price_updated",
+          entityType: "products",
+          entityId: String(id),
+          details: `${updated[0].name}: ${Number(existing.price).toLocaleString()} -> ${Number(
+            updated[0].price
+          ).toLocaleString()} so'm`,
+        });
+      }
 
       res.json({ product: updated[0] });
     } catch (error) {
@@ -690,6 +755,11 @@ export function createPartnerRouter(): Router {
       if (cake.matchedRestaurantId !== rest.id) {
         return res.status(403).json({ error: "Bu ariza sizning restoraningizga biriktirilmagan." });
       }
+      if (cake.quoteStatus === "ordered") {
+        return res.status(409).json({
+          error: "Bu AI tort allaqachon buyurtma qilingan — narxini o'zgartirib bo'lmaydi.",
+        });
+      }
 
       const action = req.body?.action === "reject" ? "reject" : "quote";
       if (action === "reject") {
@@ -705,10 +775,15 @@ export function createPartnerRouter(): Router {
         return res.json({ quote: updated[0] });
       }
 
-      const quotedPrice = Math.round(Number(req.body?.quotedPrice || 0));
-      if (!Number.isFinite(quotedPrice) || quotedPrice < 50000 || quotedPrice > 50000000) {
-        return res.status(400).json({ error: "Yakuniy narx kamida 50,000 so'm bo'lishi kerak." });
+      const parsedQuote = parseStrictInt(req.body?.quotedPrice, {
+        min: 50000,
+        max: MAX_MONEY_UZS,
+        fieldLabel: "Yakuniy narx",
+      });
+      if (!parsedQuote.ok) {
+        return res.status(400).json({ error: parsedQuote.error });
       }
+      const quotedPrice = parsedQuote.value;
       const ownerPrepTime =
         typeof req.body?.ownerPrepTime === "string" && req.body.ownerPrepTime.trim()
           ? req.body.ownerPrepTime.trim().slice(0, 60)
@@ -782,11 +857,12 @@ export function createPartnerRouter(): Router {
       }
       const rest = rRows[0];
       const ord = oRows[0];
+      const productIdSet = new Set(restProducts.map((p) => p.id));
       const productNameSet = new Set(restProducts.map((p) => p.name));
       const itemsMatch =
         ord.restaurantId == null &&
         (Array.isArray(ord.itemsJson) ? ord.itemsJson : []).some(
-          (it) => productNameSet.has(it.name) || it.name.includes(rest.name)
+          (it) => (it.productId && productIdSet.has(it.productId)) || productNameSet.has(it.name)
         );
 
       if (ord.restaurantId !== rest.id && !itemsMatch) {
@@ -825,7 +901,8 @@ export function createPartnerRouter(): Router {
         }
       }
 
-      res.json({ order: updated });
+      const { adminNote: _adminNote, ...safeOrder } = updated;
+      res.json({ order: safeOrder });
     } catch (error) {
       console.error("Partner order status error:", error);
       res.status(500).json({ error: "Buyurtma holatini yangilab bo'lmadi." });
@@ -846,11 +923,23 @@ export function createPartnerRouter(): Router {
       if (typeof req.body?.isAcceptingOrders === "boolean") {
         patch.isAcceptingOrders = req.body.isAcceptingOrders;
       }
-      if (req.body?.minOrderAmount != null && Number.isFinite(Number(req.body.minOrderAmount))) {
-        patch.minOrderAmount = Math.max(0, Math.round(Number(req.body.minOrderAmount)));
+      if (req.body?.minOrderAmount != null) {
+        const parsedMin = parseStrictInt(req.body.minOrderAmount, {
+          min: 0,
+          max: MAX_STORE_FEE_UZS,
+          fieldLabel: "Minimal buyurtma summasi",
+        });
+        if (!parsedMin.ok) return res.status(400).json({ error: parsedMin.error });
+        patch.minOrderAmount = parsedMin.value;
       }
-      if (req.body?.prepCapacity != null && Number.isFinite(Number(req.body.prepCapacity))) {
-        patch.prepCapacity = Math.max(1, Math.min(200, Math.round(Number(req.body.prepCapacity))));
+      if (req.body?.prepCapacity != null) {
+        const parsedCap = parseStrictInt(req.body.prepCapacity, {
+          min: 1,
+          max: 200,
+          fieldLabel: "Kunlik sig'im",
+        });
+        if (!parsedCap.ok) return res.status(400).json({ error: parsedCap.error });
+        patch.prepCapacity = parsedCap.value;
       }
       if (typeof req.body?.phone === "string") {
         patch.phone = req.body.phone.trim().slice(0, 40) || null;
@@ -873,15 +962,18 @@ export function createPartnerRouter(): Router {
       if (typeof req.body?.bannerImageUrl === "string" && isSafeImageRef(req.body.bannerImageUrl)) {
         patch.bannerImageUrl = req.body.bannerImageUrl.trim();
       }
-      if (req.body?.customDeliveryHoursMin != null && Number.isFinite(Number(req.body.customDeliveryHoursMin))) {
+      if (req.body?.customDeliveryHoursMin != null) {
         const settingsRows = await db.select().from(storeSettings).limit(1);
         const minStd = Number(settingsRows[0]?.selfDeliveryMinHours ?? 3);
         const maxDays = Number(settingsRows[0]?.selfDeliveryMaxDays ?? 10);
         const maxAllowedHours = Math.max(24, maxDays * 24);
-        patch.customDeliveryHoursMin = Math.max(
-          minStd,
-          Math.min(maxAllowedHours, Math.round(Number(req.body.customDeliveryHoursMin)))
-        );
+        const parsedHours = parseStrictInt(req.body.customDeliveryHoursMin, {
+          min: minStd,
+          max: maxAllowedHours,
+          fieldLabel: "Minimal yetkazib berish soati",
+        });
+        if (!parsedHours.ok) return res.status(400).json({ error: parsedHours.error });
+        patch.customDeliveryHoursMin = parsedHours.value;
       }
 
       const updated = await db

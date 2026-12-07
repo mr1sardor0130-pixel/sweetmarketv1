@@ -1,6 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
 import {
-  AlertCircle,
   ArrowRight,
   ArrowUpDown,
   BadgeCheck,
@@ -18,7 +17,6 @@ import {
   FileText,
   Gift,
   Headphones,
-  ImagePlus,
   Layers,
   Loader2,
   LogOut,
@@ -49,23 +47,20 @@ import {
   Zap,
 } from "lucide-react";
 import {
-  AI_CAKE_CATEGORIES,
-  AI_CAKE_SIZES,
   ALLOWED_ONLINE_PAYMENTS,
   BIRTHDAY_EXTRAS,
   BIRTHDAY_INSCRIPTION_PRESETS,
-  CAKE_FILLINGS,
-  CAKE_SHAPES,
-  CAKE_SWEETNESS_LEVELS,
-  computeCakeVolumeAndWeight,
-  DIMENSION_PRESETS,
-  INSCRIPTION_COLORS,
 } from "../lib/cakeRules";
+import { toSafeHref } from "../lib/safeUrl";
+import AiCakeStudioWizard from "./AiCakeStudioWizard";
+import BirthdayRemindersCard from "./BirthdayRemindersCard";
 import CakeDesignerPreview from "./CakeDesignerPreview";
 import type {
   ActiveCheckoutPromo,
+  AiCakeDraftRecord,
   AiCakeRecord,
   BannerItem,
+  BirthdayReminderRecord,
   CartEntry,
   CategoryItem,
   MediaFileRecord,
@@ -225,6 +220,8 @@ export interface DesktopStorefrontProps {
   botUsername: string | null;
   userName: string;
   userPhone: string;
+  deliveryPhone: string;
+  setDeliveryPhone: (v: string) => void;
   userAddress: string;
   userBirthDate: string;
   favoriteFlavor: string;
@@ -241,6 +238,30 @@ export interface DesktopStorefrontProps {
   openAddressModal: () => void;
   openPromoModal: () => void;
   openTelegramAuthModal: () => void;
+  openOnboardingModal: () => void;
+  onStartTelegramContactLink: () => Promise<void>;
+  telegramContactDeepLink: string | null;
+  telegramContactCode: string | null;
+  isCreatingContactLink: boolean;
+  wizardStep: number;
+  setWizardStep: React.Dispatch<React.SetStateAction<number>>;
+  aiCakeDrafts: AiCakeDraftRecord[];
+  activeDraftId: number | null;
+  isSavingDraft: boolean;
+  onSaveDraft: (customTitle?: string) => Promise<void>;
+  onLoadDraft: (draft: AiCakeDraftRecord) => void;
+  onDeleteDraft: (draftId: number) => Promise<void>;
+  onNewDraft: () => void;
+  birthdayReminders: BirthdayReminderRecord[];
+  onAddBirthdayReminder: (input: {
+    friendName: string;
+    relation: string;
+    birthDate: string;
+    notifyDaysBefore: number;
+    notes?: string;
+  }) => Promise<boolean>;
+  onDeleteBirthdayReminder: (id: number) => Promise<void>;
+  onOrderCakeForFriend: (friendName: string) => void;
   openPartnerPortal: () => void;
   openAdminPanel: () => void;
   onLogout: () => void;
@@ -383,6 +404,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     botUsername,
     userName,
     userPhone,
+    deliveryPhone,
+    setDeliveryPhone,
     userAddress,
     userBirthDate,
     favoriteFlavor,
@@ -399,6 +422,24 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     openAddressModal,
     openPromoModal,
     openTelegramAuthModal,
+    openOnboardingModal,
+    onStartTelegramContactLink,
+    telegramContactDeepLink,
+    telegramContactCode,
+    isCreatingContactLink,
+    wizardStep,
+    setWizardStep,
+    aiCakeDrafts,
+    activeDraftId,
+    isSavingDraft,
+    onSaveDraft,
+    onLoadDraft,
+    onDeleteDraft,
+    onNewDraft,
+    birthdayReminders,
+    onAddBirthdayReminder,
+    onDeleteBirthdayReminder,
+    onOrderCakeForFriend,
     openPartnerPortal,
     openAdminPanel,
     onLogout,
@@ -416,7 +457,6 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
   const [showDesktopCartGuide, setShowDesktopCartGuide] = useState(false);
 
   const desktopAvatarInputRef = useRef<HTMLInputElement | null>(null);
-  const desktopCakeInputRef = useRef<HTMLInputElement | null>(null);
   const desktopOrderFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const favCount = useMemo(
@@ -649,6 +689,37 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               >
                 O&apos;zgartirish
               </button>
+            </div>
+
+            {/* Required Active Delivery Phone Number */}
+            <div className="bg-[#FAF6F0] rounded-xl p-4 border border-[#E6DACB] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-[#4B2510]">
+                  Yetkazib berishda ishlab turgan telefon raqam *
+                </label>
+                {userPhone &&
+                  userPhone !== "Kiritilmagan" &&
+                  deliveryPhone.trim() !== userPhone.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryPhone(userPhone)}
+                      className="text-[11.5px] font-bold text-[#4B2510] hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      Profil raqamini qo&apos;yish
+                    </button>
+                  )}
+              </div>
+              <input
+                type="tel"
+                required
+                value={deliveryPhone}
+                onChange={(e) => setDeliveryPhone(e.target.value)}
+                placeholder="+998 90 123 45 67"
+                className="w-full bg-white border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-bold text-[#23140B] tabular-nums focus:outline-none focus:border-[#4B2510]"
+              />
+              <p className="text-[11px] text-[#6E5647]">
+                Kuryer yetkazib berishda bog&apos;lanishi uchun hozir ishlayotgan raqamingizni kiriting.
+              </p>
             </div>
 
             {/* Delivery Speed & Pickup Tier */}
@@ -1835,531 +1906,65 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
             )}
 
             <div className="grid grid-cols-12 gap-8 items-start">
-              {/* Left Configurator (7 cols) */}
-              <div className="col-span-7 bg-white rounded-2xl p-7 border border-[#E6DACB] space-y-6">
-                <div>
-                  <label className="block text-[12px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2.5">
-                    AI Rasm Generatsiya Modeli
-                  </label>
-                  <div className="grid grid-cols-3 gap-3">
-                    {[
-                      {
-                        id: "black-forest-labs/FLUX.1-schnell" as const,
-                        name: "FLUX.1 Schnell",
-                        desc: "Tezkor Studio",
-                      },
-                      {
-                        id: "black-forest-labs/FLUX.1-dev" as const,
-                        name: "FLUX.1 Dev",
-                        desc: "Pro Sifat",
-                      },
-                      {
-                        id: "gpt-image-2.5-flare" as const,
-                        name: "GPT Image 2.5",
-                        desc: "OpenAI HD",
-                      },
-                    ].map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setSelectedAiModel(m.id)}
-                        className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
-                          selectedAiModel === m.id
-                            ? "bg-[#4B2510] text-white border-[#4B2510]"
-                            : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                        }`}
-                      >
-                        <span className="block text-[13.5px] font-bold">{m.name}</span>
-                        <span
-                          className={`text-[11.5px] block mt-0.5 ${
-                            selectedAiModel === m.id ? "text-amber-200" : "text-[#6E5647]"
-                          }`}
-                        >
-                          {m.desc}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[12px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
-                    Qandolat Turi
-                  </label>
-                  <div className="grid grid-cols-3 gap-2.5">
-                    {AI_CAKE_CATEGORIES.map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setCakeCategory(cat)}
-                        className={`py-2.5 px-3 rounded-xl border text-[13px] font-semibold transition cursor-pointer truncate ${
-                          cakeCategory === cat
-                            ? "bg-[#4B2510] text-white border-[#4B2510]"
-                            : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Custom Single-Tier Dimensions (Height sm x Width sm) & Shape */}
-                <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl p-4 space-y-3.5">
-                  <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <span className="text-[12.5px] font-bold text-[#3B1B0B]">
-                        1 qatli o&apos;lcham va shakl
-                      </span>
-                      <p className="text-[11.5px] text-[#6E5647]">
-                        Balandlik (5–22 sm) va kenglikni (16–65 sm) o&apos;zingiz kiriting
-                      </p>
-                    </div>
-                    <div className="inline-flex bg-white border border-[#E0D2C1] rounded-xl p-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setCakeSizeMode("custom")}
-                        className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold cursor-pointer ${
-                          cakeSizeMode === "custom" ? "bg-[#4B2510] text-white" : "text-[#6E5647]"
-                        }`}
-                      >
-                        Aniq sm
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCakeSizeMode("preset")}
-                        className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold cursor-pointer ${
-                          cakeSizeMode === "preset" ? "bg-[#4B2510] text-white" : "text-[#6E5647]"
-                        }`}
-                      >
-                        Tayyor vazn
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2.5">
-                    {CAKE_SHAPES.map((shp) => (
-                      <button
-                        key={shp}
-                        type="button"
-                        onClick={() => setCakeShape(shp)}
-                        className={`py-2 px-3 rounded-xl border text-[12.5px] font-semibold cursor-pointer transition ${
-                          cakeShape === shp
-                            ? "bg-[#4B2510] text-white border-[#4B2510]"
-                            : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                        }`}
-                      >
-                        {shp}
-                      </button>
-                    ))}
-                  </div>
-
-                  {cakeSizeMode === "custom" ? (
-                    <>
-                      <div className="flex flex-wrap gap-2">
-                        {DIMENSION_PRESETS.map((pr) => (
-                          <button
-                            key={pr.label}
-                            type="button"
-                            onClick={() => {
-                              setCakeHeightCm(pr.heightCm);
-                              setCakeWidthCm(pr.widthCm);
-                              setCakeShape(pr.shape);
-                            }}
-                            className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold border cursor-pointer tabular-nums ${
-                              cakeHeightCm === pr.heightCm && cakeWidthCm === pr.widthCm
-                                ? "bg-[#4B2510] text-white border-[#4B2510]"
-                                : "bg-white text-[#4B2510] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                            }`}
-                          >
-                            {pr.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                            Balandlik (5–22 sm)
-                          </label>
-                          <div className="flex items-center gap-2.5">
-                            <input
-                              type="number"
-                              min={5}
-                              max={22}
-                              value={cakeHeightCm}
-                              onChange={(e) =>
-                                setCakeHeightCm(Math.max(5, Math.min(22, Number(e.target.value) || 5)))
-                              }
-                              className="w-20 bg-white border border-[#E0D2C1] rounded-xl px-2.5 py-2 text-[13.5px] font-bold tabular-nums text-center"
-                            />
-                            <input
-                              type="range"
-                              min={5}
-                              max={22}
-                              value={cakeHeightCm}
-                              onChange={(e) => setCakeHeightCm(Number(e.target.value))}
-                              className="flex-1 accent-[#4B2510]"
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                            Kenglik (16–65 sm)
-                          </label>
-                          <div className="flex items-center gap-2.5">
-                            <input
-                              type="number"
-                              min={16}
-                              max={65}
-                              value={cakeWidthCm}
-                              onChange={(e) =>
-                                setCakeWidthCm(Math.max(16, Math.min(65, Number(e.target.value) || 16)))
-                              }
-                              className="w-20 bg-white border border-[#E0D2C1] rounded-xl px-2.5 py-2 text-[13.5px] font-bold tabular-nums text-center"
-                            />
-                            <input
-                              type="range"
-                              min={16}
-                              max={65}
-                              value={cakeWidthCm}
-                              onChange={(e) => setCakeWidthCm(Number(e.target.value))}
-                              className="flex-1 accent-[#4B2510]"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                      {(() => {
-                        const calc = computeCakeVolumeAndWeight({
-                          shape: cakeShape,
-                          heightCm: cakeHeightCm,
-                          widthCm: cakeWidthCm,
-                        });
-                        return (
-                          <p className="text-[12.5px] font-semibold text-[#3B1B0B] tabular-nums">
-                            {calc.heightCm} × {calc.widthCm} sm ({calc.shape}) · Taxminan {calc.estimatedKg} kg · {calc.minServings}–{calc.maxServings} kishiga yetadi
-                          </p>
-                        );
-                      })()}
-                    </>
-                  ) : (
-                    <select
-                      value={cakeSize}
-                      onChange={(e) => setCakeSize(e.target.value)}
-                      className="w-full bg-white border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
-                    >
-                      {AI_CAKE_SIZES.map((sz) => (
-                        <option key={sz.value} value={sz.value}>
-                          {sz.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                      Asosiy Ta&apos;m
-                    </label>
-                    <select
-                      value={cakeFlavor}
-                      onChange={(e) => setCakeFlavor(e.target.value)}
-                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
-                    >
-                      <option value="Shokoladli">Shokoladli Truffle</option>
-                      <option value="Vanilli">Vanilli Qaymoqli</option>
-                      <option value="Mevali">Mevali Yogurt</option>
-                      <option value="Asalli Medovik">Asalli Medovik</option>
-                      <option value="Pistali">Xandon Pistali</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                      Ichki nachinka
-                    </label>
-                    <select
-                      value={cakeFilling}
-                      onChange={(e) => setCakeFilling(e.target.value)}
-                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
-                    >
-                      {CAKE_FILLINGS.map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                      Bezak (Topping)
-                    </label>
-                    <select
-                      value={cakeTopping}
-                      onChange={(e) => setCakeTopping(e.target.value)}
-                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
-                    >
-                      <option value="Mevali va Oltin">Mevalar va Oltin barg</option>
-                      <option value="Makaron va Gullar">Makaron va Gullar</option>
-                      <option value="Shokoladli Glazur">Qora shokolad glazur</option>
-                      <option value="Velvet Krem">Qizil baxmal krem</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                      Shirinlik darajasi
-                    </label>
-                    <select
-                      value={cakeSweetness}
-                      onChange={(e) => setCakeSweetness(e.target.value)}
-                      className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
-                    >
-                      {CAKE_SWEETNESS_LEVELS.map((sw) => (
-                        <option key={sw} value={sw}>
-                          {sw}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                    Bayram / Tadbir
-                  </label>
-                  <select
-                    value={cakeOccasion}
-                    onChange={(e) => setCakeOccasion(e.target.value)}
-                    className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13.5px] font-semibold"
-                  >
-                    <option value="Tug'ilgan kun">Tug&apos;ilgan kun</option>
-                    <option value="To'y va Marosim">To&apos;y va Marosim</option>
-                    <option value="Bayramona tantana">Bayramona tantana</option>
-                    <option value="VIP sovg'a">VIP sovg&apos;a</option>
-                  </select>
-                </div>
-
-                <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl p-4 space-y-3">
-                  <div>
-                    <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                      Tort ustiga ism / tabrik yozuvi (ixtiyoriy)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={40}
-                      value={cakeInscription}
-                      onChange={(e) => setCakeInscription(e.target.value)}
-                      placeholder="Masalan: Aziza 25 yosh! yoki Tug'ilgan kuning bilan!"
-                      className="w-full bg-white border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 text-[13px] focus:outline-none focus:border-[#4B2510]"
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {BIRTHDAY_INSCRIPTION_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setCakeInscription(preset)}
-                        className={`px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border cursor-pointer ${
-                          cakeInscription === preset
-                            ? "bg-[#4B2510] text-white border-[#4B2510]"
-                            : "bg-white text-[#4B2510] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center justify-between gap-3 pt-1">
-                    <span className="text-[12px] font-bold text-[#3B1B0B]">Krem yozuv rangi:</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {INSCRIPTION_COLORS.map((clr) => (
-                        <button
-                          key={clr.id}
-                          type="button"
-                          onClick={() => setInscriptionColor(clr.id)}
-                          className={`px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border cursor-pointer flex items-center gap-1.5 ${
-                            inscriptionColor === clr.id
-                              ? "bg-[#4B2510] text-white border-[#4B2510]"
-                              : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                          }`}
-                        >
-                          <span
-                            className="w-3 h-3 rounded-full border border-black/15"
-                            style={{ backgroundColor: clr.hex }}
-                          />
-                          <span>{clr.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {(cakeOccasion === "Tug'ilgan kun" || birthdayExtras.length > 0 || showCartBirthdayExtras) ? (
-                    <div className="pt-2 border-t border-[#E6DACB]">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-[12px] font-bold text-[#3B1B0B]">
-                          Bayram qo&apos;shimchalari
-                        </span>
-                        {birthdayExtrasTotal > 0 && (
-                          <span className="text-[12px] font-bold text-[#4B2510] tabular-nums">
-                            +{formatPrice(birthdayExtrasTotal)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {BIRTHDAY_EXTRAS.map((extra) => {
-                          const selected = birthdayExtras.includes(extra.id);
-                          return (
-                            <button
-                              key={extra.id}
-                              type="button"
-                              onClick={() => toggleBirthdayExtra(extra.id)}
-                              className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border transition cursor-pointer tabular-nums ${
-                                selected
-                                  ? "bg-[#4B2510] text-white border-[#4B2510]"
-                                  : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                              }`}
-                            >
-                              {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setShowCartBirthdayExtras(true)}
-                      className="text-[12.5px] font-bold text-[#4B2510] hover:underline cursor-pointer"
-                    >
-                      + Sham, otkritka yoki sovg&apos;a lenta qo&apos;shish
-                    </button>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                    Qo&apos;shimcha dizayn tafsiloti (ixtiyoriy)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={customCakePrompt}
-                    onChange={(e) => setCustomCakePrompt(e.target.value)}
-                    placeholder="Masalan: oq krem ustida oltin bezaklar, qulupnay va malinali qatlam..."
-                    className="w-full bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl p-3.5 text-[13.5px] resize-none focus:outline-none focus:border-[#4B2510]"
-                  />
-                </div>
-
-                {/* Gemini AI Shirinlik Maslahatchisi */}
-                <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl p-4 space-y-2.5">
-                  <label className="block text-[12px] font-bold text-[#3B1B0B]">
-                    AI Shirinlik Maslahatchisi (Ta&apos;m va porsiya bo&apos;yicha maslahat)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={geminiAdvisorPrompt}
-                      onChange={(e) => setGeminiAdvisorPrompt(e.target.value)}
-                      placeholder="Masalan: 30 kishilik yubileyga qaysi ta'm va bezak mos?"
-                      className="flex-1 bg-white border border-[#E0D2C1] rounded-xl px-3.5 py-2 text-[13px]"
-                    />
-                    <button
-                      type="button"
-                      disabled={isAskingGemini}
-                      onClick={handleAskGeminiAdvisor}
-                      className="px-4 py-2 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[12.5px] font-semibold cursor-pointer disabled:opacity-60 shrink-0"
-                    >
-                      {isAskingGemini ? "Yozmoqda..." : "Maslahat olish"}
-                    </button>
-                  </div>
-                  {geminiAdvisorReply && (
-                    <p className="text-[12.5px] text-[#3B1B0B] leading-relaxed bg-white border border-[#E0D2C1] rounded-xl p-3 whitespace-pre-line">
-                      {geminiAdvisorReply}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[12px] font-bold text-[#3B1B0B] mb-1.5">
-                    Namuna rasm yuklash (ixtiyoriy · faqat sizga ko&apos;rinadi)
-                  </label>
-                  <input
-                    ref={desktopCakeInputRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) onUploadCakeRefImage(f);
-                      e.target.value = "";
-                    }}
-                  />
-                  <div className="flex items-center gap-4">
-                    <button
-                      type="button"
-                      onClick={() => desktopCakeInputRef.current?.click()}
-                      className="flex-1 py-3 px-4 bg-[#FAF6F0] hover:bg-[#F4ECE2] border border-dashed border-[#C7B39E] rounded-xl text-[13px] font-semibold text-[#4B2510] flex items-center justify-center gap-2 cursor-pointer transition"
-                    >
-                      <ImagePlus className="w-4 h-4" />
-                      <span>
-                        {refImageBase64
-                          ? "Namuna rasm biriktirildi (Almashtirish)"
-                          : "O'z namunangizni yuklang"}
-                      </span>
-                    </button>
-                    {(refImageBase64 || customCakeImageUrl) && (
-                      <div className="relative shrink-0">
-                        <img
-                          src={refImageBase64 || customCakeImageUrl || ""}
-                          alt="Namuna"
-                          referrerPolicy="no-referrer"
-                          className="w-16 h-12 rounded-xl object-cover border border-[#E0D2C1]"
-                        />
-                        <button
-                          type="button"
-                          onClick={onClearRefPreview}
-                          aria-label="Namuna rasmni o'chirish"
-                          className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow-xs cursor-pointer hover:bg-rose-700"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-xl p-3.5 flex items-start gap-2.5 text-[12.5px] text-[#5D473A]">
-                  <ShieldCheck className="w-4 h-4 text-[#4B2510] shrink-0 mt-0.5" />
-                  <span>
-                    Faqat 1 qatli tort, shirinlik va savat shirinliklari yaratiladi (2 qatli tort taqiqlangan). Yakuniy aniq narxni restoran egasi tasdiqlaydi.
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={isGeneratingAiCake}
-                  onClick={handleGenerateAiCake}
-                  className="w-full py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14.5px] font-semibold flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
-                >
-                  {isGeneratingAiCake ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>AI tort rasmini yaratmoqda...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4 text-amber-300" />
-                      <span>AI Tort Rasmini Yaratish</span>
-                    </>
-                  )}
-                </button>
-
-                {aiCakeError && (
-                  <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-[13px] text-rose-700 font-semibold">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{aiCakeError}</span>
-                  </div>
-                )}
+              {/* Left Guided 4-Step Configurator + Drafts (7 cols) */}
+              <div className="col-span-7">
+                <AiCakeStudioWizard
+                  variant="desktop"
+                  wizardStep={wizardStep}
+                  setWizardStep={setWizardStep}
+                  cakeCategory={cakeCategory}
+                  setCakeCategory={setCakeCategory}
+                  cakeFlavor={cakeFlavor}
+                  setCakeFlavor={setCakeFlavor}
+                  cakeSize={cakeSize}
+                  setCakeSize={setCakeSize}
+                  cakeSizeMode={cakeSizeMode}
+                  setCakeSizeMode={setCakeSizeMode}
+                  cakeHeightCm={cakeHeightCm}
+                  setCakeHeightCm={setCakeHeightCm}
+                  cakeWidthCm={cakeWidthCm}
+                  setCakeWidthCm={setCakeWidthCm}
+                  cakeShape={cakeShape}
+                  setCakeShape={setCakeShape}
+                  cakeFilling={cakeFilling}
+                  setCakeFilling={setCakeFilling}
+                  cakeSweetness={cakeSweetness}
+                  setCakeSweetness={setCakeSweetness}
+                  inscriptionColor={inscriptionColor}
+                  setInscriptionColor={setInscriptionColor}
+                  cakeTopping={cakeTopping}
+                  setCakeTopping={setCakeTopping}
+                  cakeOccasion={cakeOccasion}
+                  setCakeOccasion={setCakeOccasion}
+                  cakeInscription={cakeInscription}
+                  setCakeInscription={setCakeInscription}
+                  birthdayExtras={birthdayExtras}
+                  toggleBirthdayExtra={toggleBirthdayExtra}
+                  customCakePrompt={customCakePrompt}
+                  setCustomCakePrompt={setCustomCakePrompt}
+                  selectedAiModel={selectedAiModel}
+                  setSelectedAiModel={setSelectedAiModel}
+                  refImageBase64={refImageBase64}
+                  customCakeImageUrl={customCakeImageUrl}
+                  onUploadCakeRefImage={onUploadCakeRefImage}
+                  onClearRefPreview={onClearRefPreview}
+                  isGeneratingAiCake={isGeneratingAiCake}
+                  aiCakeError={aiCakeError}
+                  handleGenerateAiCake={handleGenerateAiCake}
+                  geminiAdvisorPrompt={geminiAdvisorPrompt}
+                  setGeminiAdvisorPrompt={setGeminiAdvisorPrompt}
+                  geminiAdvisorReply={geminiAdvisorReply}
+                  isAskingGemini={isAskingGemini}
+                  handleAskGeminiAdvisor={handleAskGeminiAdvisor}
+                  drafts={aiCakeDrafts}
+                  activeDraftId={activeDraftId}
+                  isSavingDraft={isSavingDraft}
+                  onSaveDraft={onSaveDraft}
+                  onLoadDraft={onLoadDraft}
+                  onDeleteDraft={onDeleteDraft}
+                  onNewDraft={onNewDraft}
+                  birthdayReminders={birthdayReminders}
+                />
               </div>
 
               {/* Right Result & Live Preview Panel (5 cols) */}
@@ -2777,15 +2382,17 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             <p className="text-[11.5px] text-[#6E5647] tabular-nums mt-0.5">
                               {purposeLabel} · {Math.max(1, Math.round(file.sizeBytes / 1024))} KB
                             </p>
-                            <a
-                              href={file.blobUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#4B2510] hover:underline mt-0.5"
-                            >
-                              <span>Ochish</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
+                            {toSafeHref(file.blobUrl) && (
+                              <a
+                                href={toSafeHref(file.blobUrl)!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#4B2510] hover:underline mt-0.5"
+                              >
+                                <span>Ochish</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
                           </div>
                         </div>
 
@@ -3123,10 +2730,10 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             </button>
                           </div>
 
-                          {ord.tolovgoPayUrl && ord.paymentStatus !== "paid" && (
+                          {toSafeHref(ord.tolovgoPayUrl) && ord.paymentStatus !== "paid" && (
                             <div className="flex items-center gap-2">
                               <a
-                                href={ord.tolovgoPayUrl}
+                                href={toSafeHref(ord.tolovgoPayUrl)!}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition"
@@ -3561,6 +3168,52 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
 
               {/* Right Details & Settings (7 cols) */}
               <div className="col-span-7 space-y-6">
+                {(!userPhone || userPhone === "Kiritilmagan" || !userBirthDate) && (
+                  <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-5 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <h4 className="text-[14px] font-bold text-[#4B2510]">
+                        Telegram Contact va Tug&apos;ilgan kun ma&apos;lumotlari
+                      </h4>
+                      <p className="text-[12.5px] text-[#6E5647] mt-0.5">
+                        {!userPhone || userPhone === "Kiritilmagan"
+                          ? "Telefon raqamingizni Telegram Contact orqali ulang va tug'ilgan kuningizni kiriting."
+                          : "O'z tug'ilgan kuningiz va yaqinlar eslatmalarini to'ldiring."}
+                      </p>
+                      {telegramContactDeepLink && toSafeHref(telegramContactDeepLink) && (
+                        <a
+                          href={toSafeHref(telegramContactDeepLink)!}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-xl bg-sky-500 text-white text-xs font-bold"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Telegram Botda Contact Ulashish ({telegramContactCode})</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {(!userPhone || userPhone === "Kiritilmagan") && !telegramContactDeepLink && (
+                        <button
+                          type="button"
+                          disabled={isCreatingContactLink}
+                          onClick={onStartTelegramContactLink}
+                          className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[12px] font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {isCreatingContactLink ? "..." : "Telegram Contact"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={openOnboardingModal}
+                        className="px-4 py-2 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[12.5px] font-bold cursor-pointer"
+                      >
+                        Sozlash
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-4">
                   <div className="flex items-center justify-between">
                     <h3 className="font-display text-xl font-semibold text-[#23140B]">
@@ -3602,7 +3255,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       <p className="text-[11px] font-bold uppercase text-[#8A6D5B]">
                         Tug&apos;ilgan kun
                       </p>
-                      <p className="font-semibold text-[#23140B] mt-0.5">
+                      <p className="font-semibold text-[#23140B] mt-0.5 tabular-nums">
                         {userBirthDate || "Kiritilmagan"}
                       </p>
                     </div>
@@ -3614,6 +3267,15 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     </div>
                   </div>
                 </div>
+
+                {/* Friends & Family Birthday Reminders */}
+                <BirthdayRemindersCard
+                  variant="desktop"
+                  reminders={birthdayReminders}
+                  onAddReminder={onAddBirthdayReminder}
+                  onDeleteReminder={onDeleteBirthdayReminder}
+                  onOrderCakeForFriend={onOrderCakeForFriend}
+                />
 
                 <div className="bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-4">
                   <h3 className="font-display text-xl font-semibold text-[#23140B] flex items-center gap-2">

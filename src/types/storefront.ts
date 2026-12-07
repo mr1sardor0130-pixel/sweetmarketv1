@@ -163,5 +163,53 @@ export interface OrderEntry {
   cakeInscription?: string | null;
   birthdayExtras?: string[];
   birthdayExtrasTotal?: number;
+  phone?: string | null;
   items: { name: string; quantity: number; unitPrice: number; image?: string }[];
 }
+
+export interface AiCakeDraftPayload {
+  cakeCategory: string;
+  cakeShape: string;
+  cakeSizeMode: "preset" | "custom";
+  cakeHeightCm: number;
+  cakeWidthCm: number;
+  cakeSize: string;
+  cakeFlavor: string;
+  cakeFilling: string;
+  cakeTopping: string;
+  cakeSweetness: string;
+  cakeOccasion: string;
+  cakeInscription: string;
+  inscriptionColor: string;
+  birthdayExtras: string[];
+  customCakePrompt: string;
+  selectedAiModel:
+    | "black-forest-labs/FLUX.1-schnell"
+    | "black-forest-labs/FLUX.1-dev"
+    | "gpt-image-2.5-flare";
+  customCakeImageUrl?: string | null;
+}
+
+export interface AiCakeDraftRecord {
+  id: number;
+  userId: number;
+  title: string;
+  stepIndex: number;
+  payloadJson: AiCakeDraftPayload;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+export interface BirthdayReminderRecord {
+  id: number;
+  userId: number;
+  friendName: string;
+  relation: string;
+  birthDate: string;
+  birthMonth: number;
+  birthDay: number;
+  notifyDaysBefore: number;
+  notes?: string | null;
+  createdAt?: string;
+}
+

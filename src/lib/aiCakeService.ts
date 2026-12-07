@@ -594,10 +594,21 @@ export async function submitAiCakeQuoteApplication(params: {
     throw Object.assign(new Error("AI tort topilmadi."), { statusCode: 404 });
   }
   const cake = cakeRows[0];
-  if (cake.userId && cake.userId !== userId) {
-    throw Object.assign(new Error("Bu tort dizayni boshqa foydalanuvchiga tegishli."), {
+  if (!cake.userId || cake.userId !== userId) {
+    throw Object.assign(new Error("Bu tort dizayni sizga tegishli emas."), {
       statusCode: 403,
     });
+  }
+  if (cake.deletedByUser) {
+    throw Object.assign(new Error("O'chirilgan AI tort dizayni uchun ariza yuborib bo'lmaydi."), {
+      statusCode: 400,
+    });
+  }
+  if (cake.quoteStatus === "ordered" || cake.quoteStatus === "quoted") {
+    throw Object.assign(
+      new Error("Bu AI tortga allaqachon narx qo'yilgan yoki buyurtma rasmiylashtirilgan."),
+      { statusCode: 409 }
+    );
   }
 
   const requestedRestId = params.restaurantId ? Number(params.restaurantId) : cake.matchedRestaurantId;
@@ -629,13 +640,12 @@ export async function submitAiCakeQuoteApplication(params: {
   const updated = await db
     .update(aiCakes)
     .set({
-      userId: cake.userId || userId,
       matchedRestaurantId: chosenRest?.id ?? cake.matchedRestaurantId,
       prompt: nextPrompt,
       quoteStatus: "pending_quote",
       status: "pending_quote",
     })
-    .where(eq(aiCakes.id, cakeId))
+    .where(and(eq(aiCakes.id, cakeId), eq(aiCakes.userId, userId)))
     .returning();
 
   const custRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);

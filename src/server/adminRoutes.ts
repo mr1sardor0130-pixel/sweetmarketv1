@@ -40,6 +40,14 @@ import {
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured } from "../lib/blob.ts";
 import { detectImageProvider, notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
+import { awardOrderCompletionRewards } from "../lib/orderService.ts";
+import {
+  createRateLimiter,
+  MAX_BONUS_COINS_UZS,
+  MAX_MONEY_UZS,
+  MAX_STORE_FEE_UZS,
+  parseStrictInt,
+} from "../lib/security.ts";
 import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
 import { sanitizeRestaurant } from "./partnerRoutes.ts";
 import {
@@ -86,6 +94,12 @@ async function logAudit(
 
 export function createAdminRouter() {
   const router = Router();
+  const adminLoginLimiter = createRateLimiter({
+    name: "admin_login",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 15,
+    message: "Juda ko'p kirish urinishi. 10 daqiqadan so'ng qayta urinib ko'ring.",
+  });
 
   async function resolveCallerAdminIdentity(
     req: AuthenticatedRequest,
@@ -248,7 +262,7 @@ export function createAdminRouter() {
   });
 
   // One-time atomic first-run admin password setup (locked once claimed or if ADMIN_PASSCODE is set)
-  router.post("/auth/setup", optionalAuth, async (req: AuthenticatedRequest, res) => {
+  router.post("/auth/setup", adminLoginLimiter, optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
       if (envPasscode) {
@@ -324,7 +338,7 @@ export function createAdminRouter() {
   });
 
   // Admin Login (verifies ADMIN_TELEGRAM_ID if set, ADMIN_PASSCODE / DB password, and TOTP 2FA if enabled)
-  router.post("/auth/login", optionalAuth, async (req: AuthenticatedRequest, res) => {
+  router.post("/auth/login", adminLoginLimiter, optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const secretInput =
         typeof req.body?.passcode === "string"
@@ -824,7 +838,47 @@ export function createAdminRouter() {
         .set(patch)
         .where(eq(orders.id, orderId))
         .returning();
-      const updated = updatedRows[0];
+      let updated = updatedRows[0];
+
+      // Post-payment reward settlement or clawback on cancellation/refund
+      if (updated.paymentStatus === "paid" && updated.status !== "cancelled") {
+        const rewardRes = await awardOrderCompletionRewards(orderId);
+        if (rewardRes.credited) {
+          updated = { ...updated, rewardsCredited: true };
+        }
+      } else if (
+        prevOrder.rewardsCredited &&
+        (updated.status === "cancelled" || updated.paymentStatus === "refunded")
+      ) {
+        const clawedRows = await db
+          .update(orders)
+          .set({ rewardsCredited: false, updatedAt: new Date() })
+          .where(and(eq(orders.id, orderId), eq(orders.rewardsCredited, true)))
+          .returning({ id: orders.id });
+
+        if (clawedRows.length > 0) {
+          const totalCredited =
+            Math.max(0, Number(prevOrder.cashbackAwarded || 0)) +
+            Math.max(0, Number(prevOrder.pickupBonusAwarded || 0));
+          if (totalCredited > 0) {
+            await db
+              .update(users)
+              .set({
+                bonusCoins: sql`GREATEST(0, ${users.bonusCoins} - ${totalCredited})`,
+                updatedAt: new Date(),
+              })
+              .where(eq(users.id, prevOrder.userId));
+          }
+          updated = { ...updated, rewardsCredited: false };
+          await logAudit(
+            "Admin",
+            "order_rewards_clawback",
+            "orders",
+            orderId,
+            `${updated.orderNumber}: -${totalCredited.toLocaleString()} so'm qaytarib olindi (${updated.status}/${updated.paymentStatus})`
+          );
+        }
+      }
 
       // Send automatic Telegram notification when status changes
       let notified = false;
@@ -893,7 +947,26 @@ export function createAdminRouter() {
 
       const name = String(req.body?.name || "").trim().slice(0, 120);
       const category = String(req.body?.category || "Tortlar").trim().slice(0, 60);
-      const price = Math.max(1000, Math.round(Number(req.body?.price || 0)));
+      const priceCheck = parseStrictInt(req.body?.price, {
+        min: 1000,
+        max: MAX_MONEY_UZS,
+        fieldLabel: "Mahsulot narxi",
+      });
+      if (!priceCheck.ok) {
+        return res.status(400).json({ error: priceCheck.error });
+      }
+      const price = priceCheck.value;
+
+      const stockCheck = parseStrictInt(req.body?.stock ?? 20, {
+        min: 0,
+        max: 100_000,
+        fieldLabel: "Ombor qoldig'i",
+      });
+      if (!stockCheck.ok) {
+        return res.status(400).json({ error: stockCheck.error });
+      }
+      const stock = stockCheck.value;
+
       const seller = String(req.body?.seller || "SweetMarket Lab").trim().slice(0, 80);
       const imageUrl = String(
         req.body?.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg"
@@ -905,7 +978,6 @@ export function createAdminRouter() {
       const weight = String(req.body?.weight || "1.0 kg").trim().slice(0, 40);
       const prepTime = String(req.body?.prepTime || "40 daqiqa").trim().slice(0, 40);
       const rating = String(req.body?.rating || "4.9").trim().slice(0, 10);
-      const stock = Math.max(0, Math.round(Number(req.body?.stock ?? 20)));
       const isSpecialOffer = Boolean(req.body?.isSpecialOffer);
       const isActive = req.body?.isActive !== false;
       const tags = Array.isArray(req.body?.tags)
@@ -954,6 +1026,12 @@ export function createAdminRouter() {
       await ensureDatabaseReady();
       const db = getDb();
 
+      const prevRows = await db.select().from(products).where(eq(products.id, id)).limit(1);
+      if (!prevRows.length) {
+        return res.status(404).json({ error: "Mahsulot topilmadi." });
+      }
+      const prevProd = prevRows[0];
+
       const patch: Record<string, unknown> = {};
       if (typeof req.body?.name === "string" && req.body.name.trim()) {
         patch.name = req.body.name.trim().slice(0, 120);
@@ -961,8 +1039,16 @@ export function createAdminRouter() {
       if (typeof req.body?.category === "string" && req.body.category.trim()) {
         patch.category = req.body.category.trim().slice(0, 60);
       }
-      if (req.body?.price != null && Number.isFinite(Number(req.body.price))) {
-        patch.price = Math.max(1000, Math.round(Number(req.body.price)));
+      if (req.body?.price !== undefined) {
+        const priceCheck = parseStrictInt(req.body.price, {
+          min: 1000,
+          max: MAX_MONEY_UZS,
+          fieldLabel: "Mahsulot narxi",
+        });
+        if (!priceCheck.ok) {
+          return res.status(400).json({ error: priceCheck.error });
+        }
+        patch.price = priceCheck.value;
       }
       if (typeof req.body?.seller === "string" && req.body.seller.trim()) {
         patch.seller = req.body.seller.trim().slice(0, 80);
@@ -982,8 +1068,16 @@ export function createAdminRouter() {
       if (typeof req.body?.rating === "string" && req.body.rating.trim()) {
         patch.rating = req.body.rating.trim().slice(0, 10);
       }
-      if (req.body?.stock != null && Number.isFinite(Number(req.body.stock))) {
-        patch.stock = Math.max(0, Math.round(Number(req.body.stock)));
+      if (req.body?.stock !== undefined) {
+        const stockCheck = parseStrictInt(req.body.stock, {
+          min: 0,
+          max: 100_000,
+          fieldLabel: "Ombor qoldig'i",
+        });
+        if (!stockCheck.ok) {
+          return res.status(400).json({ error: stockCheck.error });
+        }
+        patch.stock = stockCheck.value;
       }
       if (typeof req.body?.isActive === "boolean") {
         patch.isActive = req.body.isActive;
@@ -995,11 +1089,19 @@ export function createAdminRouter() {
         patch.tags = req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6);
       }
 
+      if (Object.keys(patch).length === 0) {
+        return res.json({ product: prevProd });
+      }
+
       const updated = await db.update(products).set(patch).where(eq(products.id, id)).returning();
       if (!updated.length) {
         return res.status(404).json({ error: "Mahsulot topilmadi." });
       }
-      await logAudit("Admin", "product_updated", "products", id, updated[0].name);
+      const priceDiff =
+        typeof patch.price === "number" && patch.price !== prevProd.price
+          ? ` (narx: ${Number(prevProd.price).toLocaleString()} -> ${patch.price.toLocaleString()} so'm)`
+          : "";
+      await logAudit("Admin", "product_updated", "products", id, `${updated[0].name}${priceDiff}`);
       res.json({ product: updated[0] });
     } catch (error) {
       console.error("Admin update product error:", error);
@@ -1156,8 +1258,16 @@ export function createAdminRouter() {
       );
 
       const patch: Record<string, unknown> = { updatedAt: new Date() };
-      if (req.body?.bonusCoins != null && Number.isFinite(Number(req.body.bonusCoins))) {
-        patch.bonusCoins = Math.max(0, Math.round(Number(req.body.bonusCoins)));
+      if (req.body?.bonusCoins !== undefined) {
+        const bonusCheck = parseStrictInt(req.body.bonusCoins, {
+          min: 0,
+          max: MAX_BONUS_COINS_UZS,
+          fieldLabel: "Bonus tangalar",
+        });
+        if (!bonusCheck.ok) {
+          return res.status(400).json({ error: bonusCheck.error });
+        }
+        patch.bonusCoins = bonusCheck.value;
       }
       if (
         typeof req.body?.role === "string" &&
@@ -1191,7 +1301,11 @@ export function createAdminRouter() {
 
       const updated = await db.update(users).set(patch).where(eq(users.id, id)).returning();
       const { totpSecret: _totp, authCode: _auth, ...safeUpdated } = updated[0];
-      await logAudit("Admin", "customer_updated", "users", id, updated[0].firstName);
+      const bonusDiff =
+        typeof patch.bonusCoins === "number" && patch.bonusCoins !== target.bonusCoins
+          ? ` (bonus: ${Number(target.bonusCoins).toLocaleString()} -> ${patch.bonusCoins.toLocaleString()} so'm)`
+          : "";
+      await logAudit("Admin", "customer_updated", "users", id, `${updated[0].firstName}${bonusDiff}`);
       res.json({ customer: safeUpdated });
     } catch (error) {
       console.error("Admin customer update error:", error);
@@ -1277,6 +1391,11 @@ export function createAdminRouter() {
         return res.status(404).json({ error: "AI tort arizasi topilmadi." });
       }
       const cake = rows[0];
+      if (cake.quoteStatus === "ordered") {
+        return res.status(409).json({
+          error: "Bu AI tort allaqachon buyurtma qilingan, narxini o'zgartirib bo'lmaydi.",
+        });
+      }
       const action = req.body?.action === "reject" ? "reject" : "quote";
       const nextRestaurantId = req.body?.matchedRestaurantId
         ? Number(req.body.matchedRestaurantId)
@@ -1301,10 +1420,15 @@ export function createAdminRouter() {
         return res.json({ aiCake: updated[0] });
       }
 
-      const quotedPrice = Math.round(Number(req.body?.quotedPrice || 0));
-      if (!Number.isFinite(quotedPrice) || quotedPrice < 50000 || quotedPrice > 50000000) {
-        return res.status(400).json({ error: "Yakuniy narx 50,000 so'm va 50,000,000 so'm oralig'ida bo'lishi kerak." });
+      const quotePriceCheck = parseStrictInt(req.body?.quotedPrice, {
+        min: 50000,
+        max: MAX_MONEY_UZS,
+        fieldLabel: "Yakuniy narx",
+      });
+      if (!quotePriceCheck.ok) {
+        return res.status(400).json({ error: quotePriceCheck.error });
       }
+      const quotedPrice = quotePriceCheck.value;
       const ownerPrepTime =
         typeof req.body?.ownerPrepTime === "string" && req.body.ownerPrepTime.trim()
           ? req.body.ownerPrepTime.trim().slice(0, 60)
@@ -1669,10 +1793,18 @@ export function createAdminRouter() {
       }
       const cake = rows[0];
       const name = String(req.body?.name || `AI Dizayn: ${cake.flavor} Tort`).slice(0, 120);
-      const price = Math.max(
-        50000,
-        Math.round(Number(req.body?.price || cake.ownerQuotedPrice || cake.estimatedMaxPrice || 250000))
+      const priceCheck = parseStrictInt(
+        req.body?.price ?? cake.ownerQuotedPrice ?? cake.estimatedMaxPrice ?? 250000,
+        {
+          min: 50000,
+          max: MAX_MONEY_UZS,
+          fieldLabel: "Mahsulot narxi",
+        }
       );
+      if (!priceCheck.ok) {
+        return res.status(400).json({ error: priceCheck.error });
+      }
+      const price = priceCheck.value;
       const slug = `${slugify(name)}-${cake.id}-${Date.now().toString().slice(-3)}`;
 
       const created = await db
@@ -1730,11 +1862,40 @@ export function createAdminRouter() {
         .slice(0, 32);
       const title = String(req.body?.title || "").trim().slice(0, 120);
       const discountType = ["bonus_coins", "percent", "fixed"].includes(req.body?.discountType)
-        ? req.body.discountType
+        ? (req.body.discountType as "bonus_coins" | "percent" | "fixed")
         : "bonus_coins";
-      const value = Math.max(1, Math.round(Number(req.body?.value || 0)));
-      const minOrderAmount = Math.max(0, Math.round(Number(req.body?.minOrderAmount || 0)));
-      const maxUses = Math.max(1, Math.round(Number(req.body?.maxUses || 100)));
+
+      const valueBounds =
+        discountType === "percent"
+          ? { min: 1, max: 95, fieldLabel: "Foiz chegirmasi (%)" }
+          : discountType === "bonus_coins"
+          ? { min: 100, max: 1_000_000, fieldLabel: "Bonus tangalar miqdori" }
+          : { min: 1000, max: MAX_MONEY_UZS, fieldLabel: "Chegirma summasi" };
+      const valueCheck = parseStrictInt(req.body?.value, valueBounds);
+      if (!valueCheck.ok) {
+        return res.status(400).json({ error: valueCheck.error });
+      }
+      const value = valueCheck.value;
+
+      const minOrderCheck = parseStrictInt(req.body?.minOrderAmount ?? 0, {
+        min: 0,
+        max: MAX_MONEY_UZS,
+        fieldLabel: "Minimal buyurtma summasi",
+      });
+      if (!minOrderCheck.ok) {
+        return res.status(400).json({ error: minOrderCheck.error });
+      }
+      const minOrderAmount = minOrderCheck.value;
+
+      const maxUsesCheck = parseStrictInt(req.body?.maxUses ?? 100, {
+        min: 1,
+        max: 100_000,
+        fieldLabel: "Maksimal foydalanish soni",
+      });
+      if (!maxUsesCheck.ok) {
+        return res.status(400).json({ error: maxUsesCheck.error });
+      }
+      const maxUses = maxUsesCheck.value;
 
       if (code.length < 3 || !title) {
         return res.status(400).json({ error: "Kod va tavsifni to'g'ri kiriting." });
@@ -1755,7 +1916,7 @@ export function createAdminRouter() {
         })
         .returning();
 
-      await logAudit("Admin", "promo_created", "promo_codes", inserted[0].id, code);
+      await logAudit("Admin", "promo_created", "promo_codes", inserted[0].id, `${code} (${discountType}: ${value})`);
       res.json({ promo: inserted[0] });
     } catch (error: any) {
       console.error("Create promo error:", error);
@@ -1772,16 +1933,61 @@ export function createAdminRouter() {
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Yaroqsiz ID." });
       await ensureDatabaseReady();
       const db = getDb();
+
+      const existingRows = await db.select().from(promoCodes).where(eq(promoCodes.id, id)).limit(1);
+      if (!existingRows.length) {
+        return res.status(404).json({ error: "Promokod topilmadi." });
+      }
+      const existingPromo = existingRows[0];
+
       const patch: Record<string, unknown> = {};
       if (typeof req.body?.isActive === "boolean") patch.isActive = req.body.isActive;
-      if (req.body?.value != null) patch.value = Math.max(1, Math.round(Number(req.body.value)));
-      if (req.body?.maxUses != null) patch.maxUses = Math.max(1, Math.round(Number(req.body.maxUses)));
+      if (req.body?.value !== undefined) {
+        const valueBounds =
+          existingPromo.discountType === "percent"
+            ? { min: 1, max: 95, fieldLabel: "Foiz chegirmasi (%)" }
+            : existingPromo.discountType === "bonus_coins"
+            ? { min: 100, max: 1_000_000, fieldLabel: "Bonus tangalar miqdori" }
+            : { min: 1000, max: MAX_MONEY_UZS, fieldLabel: "Chegirma summasi" };
+        const valueCheck = parseStrictInt(req.body.value, valueBounds);
+        if (!valueCheck.ok) {
+          return res.status(400).json({ error: valueCheck.error });
+        }
+        patch.value = valueCheck.value;
+      }
+      if (req.body?.minOrderAmount !== undefined) {
+        const minOrderCheck = parseStrictInt(req.body.minOrderAmount, {
+          min: 0,
+          max: MAX_MONEY_UZS,
+          fieldLabel: "Minimal buyurtma summasi",
+        });
+        if (!minOrderCheck.ok) {
+          return res.status(400).json({ error: minOrderCheck.error });
+        }
+        patch.minOrderAmount = minOrderCheck.value;
+      }
+      if (req.body?.maxUses !== undefined) {
+        const maxUsesCheck = parseStrictInt(req.body.maxUses, {
+          min: 1,
+          max: 100_000,
+          fieldLabel: "Maksimal foydalanish soni",
+        });
+        if (!maxUsesCheck.ok) {
+          return res.status(400).json({ error: maxUsesCheck.error });
+        }
+        patch.maxUses = maxUsesCheck.value;
+      }
+
+      if (Object.keys(patch).length === 0) {
+        return res.json({ promo: existingPromo });
+      }
 
       const updated = await db
         .update(promoCodes)
         .set(patch)
         .where(eq(promoCodes.id, id))
         .returning();
+      await logAudit("Admin", "promo_updated", "promo_codes", id, existingPromo.code);
       res.json({ promo: updated[0] });
     } catch (error) {
       console.error("Update promo error:", error);
@@ -1953,55 +2159,46 @@ export function createAdminRouter() {
       if (typeof req.body?.workingHours === "string" && req.body.workingHours.trim()) {
         patch.workingHours = req.body.workingHours.trim().slice(0, 80);
       }
-      if (req.body?.freeDeliveryThreshold != null) {
-        patch.freeDeliveryThreshold = Math.max(0, Math.round(Number(req.body.freeDeliveryThreshold)));
+      const numericRules: Array<[string, number, number, string]> = [
+        ["freeDeliveryThreshold", 0, MAX_MONEY_UZS, "Bepul yetkazib berish chegarasi"],
+        ["deliveryFee", 0, MAX_STORE_FEE_UZS, "Yetkazib berish narxi"],
+        ["expressDeliveryFee", 0, MAX_STORE_FEE_UZS, "Tez yetkazish narxi"],
+        ["standardDeliveryFee", 0, MAX_STORE_FEE_UZS, "Standart yetkazish narxi"],
+        ["slowDeliveryFee", 0, MAX_STORE_FEE_UZS, "Rejali yetkazish narxi"],
+        ["serviceFeePercent", 0, 25, "Xizmat haqi (%)"],
+        ["serviceFeeMax", 0, 1_000_000, "Maksimal xizmat haqi"],
+        ["cashbackPercent", 0, 30, "Keshbek (%)"],
+        ["pickupBonusAmount", 0, 500_000, "Olib ketish bonusi"],
+        ["scheduledDeliveryFee", 0, 1_000_000, "Belgilangan vaqt yetkazish narxi"],
+        ["readyCakeMinMinutes", 15, 180, "Tayyor tort minimal vaqti (daq)"],
+        ["selfDeliveryMinHours", 1, 72, "Minimal soat"],
+        ["selfDeliveryMaxDays", 1, 30, "Maksimal kun"],
+      ];
+
+      for (const [key, min, max, fieldLabel] of numericRules) {
+        if (req.body?.[key] !== undefined) {
+          const check = parseStrictInt(req.body[key], { min, max, fieldLabel });
+          if (!check.ok) {
+            return res.status(400).json({ error: check.error });
+          }
+          patch[key] = check.value;
+          if (key === "standardDeliveryFee") {
+            patch.deliveryFee = check.value;
+          }
+        }
       }
-      if (req.body?.deliveryFee != null) {
-        patch.deliveryFee = Math.max(0, Math.round(Number(req.body.deliveryFee)));
-      }
-      if (req.body?.expressDeliveryFee != null) {
-        patch.expressDeliveryFee = Math.max(0, Math.round(Number(req.body.expressDeliveryFee)));
-      }
-      if (req.body?.standardDeliveryFee != null) {
-        patch.standardDeliveryFee = Math.max(0, Math.round(Number(req.body.standardDeliveryFee)));
-        patch.deliveryFee = patch.standardDeliveryFee;
-      }
-      if (req.body?.slowDeliveryFee != null) {
-        patch.slowDeliveryFee = Math.max(0, Math.round(Number(req.body.slowDeliveryFee)));
-      }
-      if (req.body?.serviceFeePercent != null) {
-        patch.serviceFeePercent = Math.max(0, Math.min(25, Math.round(Number(req.body.serviceFeePercent))));
-      }
-      if (req.body?.serviceFeeMax != null) {
-        patch.serviceFeeMax = Math.max(0, Math.round(Number(req.body.serviceFeeMax)));
-      }
-      if (req.body?.cashbackPercent != null) {
-        patch.cashbackPercent = Math.max(0, Math.min(30, Math.round(Number(req.body.cashbackPercent))));
-      }
-      if (req.body?.pickupBonusAmount != null && Number.isFinite(Number(req.body.pickupBonusAmount))) {
-        patch.pickupBonusAmount = Math.max(0, Math.min(500000, Math.round(Number(req.body.pickupBonusAmount))));
-      }
-      if (req.body?.scheduledDeliveryFee != null && Number.isFinite(Number(req.body.scheduledDeliveryFee))) {
-        patch.scheduledDeliveryFee = Math.max(0, Math.min(500000, Math.round(Number(req.body.scheduledDeliveryFee))));
-      }
-      if (req.body?.readyCakeMinMinutes != null && Number.isFinite(Number(req.body.readyCakeMinMinutes))) {
-        patch.readyCakeMinMinutes = Math.max(15, Math.min(180, Math.round(Number(req.body.readyCakeMinMinutes))));
-      }
-      if (req.body?.selfDeliveryMinHours != null && Number.isFinite(Number(req.body.selfDeliveryMinHours))) {
-        patch.selfDeliveryMinHours = Math.max(1, Math.min(72, Math.round(Number(req.body.selfDeliveryMinHours))));
-      }
-      if (
-        req.body?.selfDeliveryStandardHoursMax != null &&
-        Number.isFinite(Number(req.body.selfDeliveryStandardHoursMax))
-      ) {
+
+      if (req.body?.selfDeliveryStandardHoursMax !== undefined) {
         const minH = Number(patch.selfDeliveryMinHours ?? rows[0]?.selfDeliveryMinHours ?? 3);
-        patch.selfDeliveryStandardHoursMax = Math.max(
-          minH,
-          Math.min(72, Math.round(Number(req.body.selfDeliveryStandardHoursMax)))
-        );
-      }
-      if (req.body?.selfDeliveryMaxDays != null && Number.isFinite(Number(req.body.selfDeliveryMaxDays))) {
-        patch.selfDeliveryMaxDays = Math.max(1, Math.min(30, Math.round(Number(req.body.selfDeliveryMaxDays))));
+        const check = parseStrictInt(req.body.selfDeliveryStandardHoursMax, {
+          min: minH,
+          max: 72,
+          fieldLabel: "Standart soatlar chegarasi",
+        });
+        if (!check.ok) {
+          return res.status(400).json({ error: check.error });
+        }
+        patch.selfDeliveryStandardHoursMax = check.value;
       }
       if (Array.isArray(req.body?.selfDeliveryTimeSlots)) {
         const cleanedSlots = req.body.selfDeliveryTimeSlots
@@ -2141,7 +2338,28 @@ export function createAdminRouter() {
         : filePath.toLowerCase().endsWith(".webp")
         ? "image/webp"
         : "image/jpeg";
+      const looksValid =
+        (contentType === "image/png" &&
+          buf.length >= 8 &&
+          buf[0] === 0x89 &&
+          buf[1] === 0x50 &&
+          buf[2] === 0x4e &&
+          buf[3] === 0x47) ||
+        (contentType === "image/webp" &&
+          buf.length >= 12 &&
+          buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+          buf.subarray(8, 12).toString("ascii") === "WEBP") ||
+        (contentType === "image/jpeg" &&
+          buf.length >= 3 &&
+          buf[0] === 0xff &&
+          buf[1] === 0xd8 &&
+          buf[2] === 0xff);
+      if (!looksValid) {
+        return res.status(415).json({ error: "Noto'g'ri rasm formati." });
+      }
       res.setHeader("Content-Type", contentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", "inline");
       res.setHeader("Cache-Control", "private, max-age=3600");
       res.send(buf);
     } catch (error) {

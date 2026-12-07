@@ -9,6 +9,7 @@ import {
   handleBotCallbackQuery,
   handleConversationalStateOrCommand,
   sendMainHub,
+  setBotState,
   showCheckoutAddressStep,
 } from "./telegramFlows.ts";
 import {
@@ -245,6 +246,9 @@ export async function verifyCodeSessionFromBot(
   }
 
   const user = await upsertTelegramUser(tgUser, phone || session.phone);
+  if (user.isBlocked) {
+    return null;
+  }
 
   await db
     .update(telegramAuthSessions)
@@ -281,6 +285,9 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     }
 
     const user = await upsertTelegramUser(tgUser);
+    if (user.isBlocked) {
+      return { handled: true, action: "blocked_user" };
+    }
     return await handleBotCallbackQuery({ cq, user, tgUser, publicOrigin });
   }
 
@@ -311,12 +318,30 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
   }
 
   const user = await upsertTelegramUser(tgUser);
+  if (user.isBlocked) {
+    await sendTelegramMessage(chatId, "⛔ Kechirasiz, hisobingiz bloklangan.");
+    return { handled: true, action: "blocked_user" };
+  }
 
-  // 2a. Contact shared (Telegram phone linking or checkout phone step)
+  // 2a. Contact shared (Telegram phone linking, onboarding contact link, or checkout phone step)
   if (message.contact && String(message.contact.user_id || "") === tgUser.id) {
     const sharedPhone = String(message.contact.phone_number || "").trim();
     const updatedUser = await upsertTelegramUser(tgUser, sharedPhone);
     const state = await getBotState(tgUser.id);
+
+    if (state.mode === "contact_link" && typeof state.draftJson?.code === "string") {
+      await verifyCodeSessionFromBot(state.draftJson.code, tgUser, sharedPhone);
+      await clearBotState(tgUser.id);
+      await sendTelegramMessage(
+        chatId,
+        `✅ Telefon raqamingiz (<b>${escapeTelegramHtml(
+          sharedPhone
+        )}</b>) Telegram Contact orqali ilovaga ulandi! Endi sahifaga qaytishingiz mumkin.`,
+        { reply_markup: { remove_keyboard: true } }
+      );
+      await sendTelegramMessage(chatId, "🎂 Ilovani ochish:", { reply_markup: webAppMarkup });
+      return { handled: true, action: "contact_linked_session" };
+    }
 
     await sendTelegramMessage(
       chatId,
@@ -327,17 +352,33 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     );
 
     if (state.mode === "checkout_phone") {
-      await showCheckoutAddressStep(chatId, updatedUser, tgUser.id);
+      await showCheckoutAddressStep(chatId, updatedUser, tgUser.id, sharedPhone);
     } else {
       await sendMainHub({ chatId, user: updatedUser, publicOrigin });
     }
     return { handled: true, action: "contact_linked" };
   }
 
-  // 2b. /start or /start auth_<code>
+  // 2b. /start, /start auth_<code>, or /start contact_<code>
   if (text.startsWith("/start")) {
     await clearBotState(tgUser.id);
     const arg = text.replace(/^\/start(@\S+)?/i, "").trim();
+    if (arg.startsWith("contact_")) {
+      const code = arg.slice(8).trim();
+      await setBotState(tgUser.id, "contact_link", { code });
+      await sendTelegramMessage(
+        chatId,
+        "📱 SweetMarket profilingizga telefon raqamingizni xavfsiz ulash uchun pastdagi <b>Telefon raqamni ulashish</b> tugmasini bosing:",
+        {
+          reply_markup: {
+            keyboard: [[{ text: "📱 Telefon raqamni ulashish", request_contact: true }]],
+            resize_keyboard: true,
+            one_time_keyboard: true,
+          },
+        }
+      );
+      return { handled: true, action: "contact_link_prompt" };
+    }
     if (arg.startsWith("auth_")) {
       const code = arg.slice(5).trim();
       const verified = await verifyCodeSessionFromBot(code, tgUser);

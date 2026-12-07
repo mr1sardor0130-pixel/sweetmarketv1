@@ -22,10 +22,12 @@ import {
   notifyCustomerAiCakeQuoted,
   submitAiCakeQuoteApplication,
 } from "./aiCakeService.ts";
+import { normalizeDeliverySpeed } from "./aiCakeMatcher.ts";
 import { getEnvAdminTelegramIds, isEnvAdminTelegramId } from "./auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
 import { normalizeOnlinePaymentMethod } from "./cakeRules.ts";
 import { createAuthoritativeOrderForUser, validatePromoPreview } from "./orderService.ts";
+import { MAX_MONEY_UZS } from "./security.ts";
 import {
   answerCallbackQuerySafe,
   buildWebAppKeyboard,
@@ -581,10 +583,15 @@ export async function showCartCard(params: {
   });
 }
 
-export async function showCheckoutAddressStep(chatId: string | number, user: any, tgId: string) {
+export async function showCheckoutAddressStep(
+  chatId: string | number,
+  user: any,
+  tgId: string,
+  deliveryPhoneOverride?: string | null
+) {
   await setBotState(tgId, "checkout_address", {
     address: user.address,
-    phone: user.phone,
+    phone: deliveryPhoneOverride || user.phone,
     deliverySpeed: "medium",
     useBonus: false,
     promoCode: null,
@@ -1491,6 +1498,13 @@ async function applyQuoteAndNotify(params: {
   publicOrigin: string | null;
 }) {
   const { chatId, tgUser, cakeId, quotedPrice, prepTime, publicOrigin } = params;
+  if (!Number.isInteger(quotedPrice) || quotedPrice < 50000 || quotedPrice > MAX_MONEY_UZS) {
+    await sendTelegramMessage(
+      chatId,
+      `❌ Narx 50,000 so'm va ${MAX_MONEY_UZS.toLocaleString()} so'm oralig'ida butun son bo'lishi kerak.`
+    );
+    return;
+  }
   const db = getDb();
   const rows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
   if (!rows.length) {
@@ -1500,6 +1514,10 @@ async function applyQuoteAndNotify(params: {
   const cake = rows[0];
   if (!(await canTelegramUserQuoteCake(tgUser.id, cake))) {
     await sendTelegramMessage(chatId, "⛔ Sizda ushbu arizaga narx qo'yish ruxsati yo'q.");
+    return;
+  }
+  if (cake.quoteStatus === "ordered") {
+    await sendTelegramMessage(chatId, "⚠️ Bu AI tort allaqachon buyurtma qilingan, narxini o'zgartirib bo'lmaydi.");
     return;
   }
 
@@ -1918,6 +1936,10 @@ export async function handleBotCallbackQuery(params: {
   if (data.startsWith("cart_add:")) {
     const [, prodIdRaw, catSlug, idxRaw] = data.split(":");
     const prodId = Number(prodIdRaw);
+    if (!Number.isInteger(prodId) || prodId <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Yaroqsiz mahsulot", true);
+      return { handled: true, action: "cart_add_invalid" };
+    }
     const db = getDb();
     const pRows = await db
       .select()
@@ -1929,6 +1951,11 @@ export async function handleBotCallbackQuery(params: {
       return { handled: true, action: "cart_add_missing" };
     }
     const p = pRows[0];
+    const availableStock = Number(p.stock || 0);
+    if (availableStock <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Mahsulot omborda tugagan", true);
+      return { handled: true, action: "cart_add_out_of_stock" };
+    }
     const existing = await db
       .select()
       .from(cartItems)
@@ -1938,7 +1965,7 @@ export async function handleBotCallbackQuery(params: {
       await db
         .update(cartItems)
         .set({
-          quantity: Math.min(50, existing[0].quantity + 1),
+          quantity: Math.min(50, availableStock, existing[0].quantity + 1),
           unitPrice: Number(p.price),
           customTitle: p.name,
           imageUrl: p.imageUrl,
@@ -1970,6 +1997,10 @@ export async function handleBotCallbackQuery(params: {
   if (data.startsWith("fav_toggle:")) {
     const [, prodIdRaw, catSlug, idxRaw] = data.split(":");
     const prodId = Number(prodIdRaw);
+    if (!Number.isInteger(prodId) || prodId <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Yaroqsiz mahsulot", true);
+      return { handled: true, action: "fav_toggle_invalid" };
+    }
     const db = getDb();
     const existing = await db
       .select()
@@ -1997,6 +2028,10 @@ export async function handleBotCallbackQuery(params: {
 
   if (data.startsWith("cart_add_ai:")) {
     const cakeId = Number(data.split(":")[1]);
+    if (!Number.isInteger(cakeId) || cakeId <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Yaroqsiz tort ID", true);
+      return { handled: true, action: "cart_add_ai_invalid" };
+    }
     const db = getDb();
     const cakeRows = await db.select().from(aiCakes).where(eq(aiCakes.id, cakeId)).limit(1);
     if (!cakeRows.length) {
@@ -2004,11 +2039,15 @@ export async function handleBotCallbackQuery(params: {
       return { handled: true, action: "cart_add_ai_missing" };
     }
     const cake = cakeRows[0];
-    if (cake.userId && cake.userId !== user.id) {
+    if (!cake.userId || cake.userId !== user.id) {
       await answerCallbackQuerySafe(cq.id, "Ruxsat yo'q.", true);
       return { handled: true, action: "cart_add_ai_forbidden" };
     }
-    if (cake.quoteStatus !== "quoted" || !cake.ownerQuotedPrice || Number(cake.ownerQuotedPrice) <= 0) {
+    if (cake.deletedByUser) {
+      await answerCallbackQuerySafe(cq.id, "Bu dizayn o'chirilgan.", true);
+      return { handled: true, action: "cart_add_ai_deleted" };
+    }
+    if (cake.quoteStatus !== "quoted" || !cake.ownerQuotedPrice || Number(cake.ownerQuotedPrice) < 50000) {
       await answerCallbackQuerySafe(cq.id, "Narx hali restoran tomonidan tasdiqlanmagan.", true);
       return { handled: true, action: "cart_add_ai_unquoted" };
     }
@@ -2097,23 +2136,53 @@ export async function handleBotCallbackQuery(params: {
       await sendTelegramMessage(chatId, "🛒 Savatchangiz bo'sh.");
       return { handled: true, action: "co_empty" };
     }
-    if (!user.phone) {
-      await setBotState(tgUser.id, "checkout_phone", {});
+    await setBotState(tgUser.id, "checkout_phone", {});
+    if (user.phone && String(user.phone).replace(/\D/g, "").length >= 9) {
       await sendTelegramMessage(
         chatId,
-        "📱 Buyurtma berish uchun avval telefon raqamingizni ulashing yoki yozib yuboring:",
+        `📞 <b>Yetkazib berish uchun ishlab turgan telefon raqam:</b>\n\nKuryer qo'ng'iroq qilishi uchun ayni damda ishlab turgan raqamingizni tasdiqlang yoki boshqa faol raqam yozib yuboring:\nHozirgi raqam: <b>${escapeTelegramHtml(
+          user.phone
+        )}</b>`,
         {
           reply_markup: {
-            keyboard: [[{ text: "📱 Telefon raqamni ulashish", request_contact: true }]],
-            resize_keyboard: true,
-            one_time_keyboard: true,
+            inline_keyboard: [
+              [{ text: `✅ Shu raqam ishlayapti (${user.phone})`, callback_data: "co:phone_keep" }],
+              [{ text: "❌ Bekor qilish", callback_data: "co:cancel" }],
+            ],
           },
         }
       );
-      return { handled: true, action: "co_phone_prompt" };
+      await sendTelegramMessage(chatId, "Yoki yangi raqam yozing / Telegram kontaktni ulashing:", {
+        reply_markup: {
+          keyboard: [[{ text: "📱 Telefon raqamni ulashish", request_contact: true }]],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      });
+      return { handled: true, action: "co_phone_confirm" };
     }
-    await showCheckoutAddressStep(chatId, user, tgUser.id);
-    return { handled: true, action: "co_start" };
+    await sendTelegramMessage(
+      chatId,
+      "📱 Yetkazib berishda kuryer bog'lanishi uchun ishlab turgan telefon raqamingizni ulashing yoki yozib yuboring (masalan: +998901234567):",
+      {
+        reply_markup: {
+          keyboard: [[{ text: "📱 Telefon raqamni ulashish", request_contact: true }]],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      }
+    );
+    return { handled: true, action: "co_phone_prompt" };
+  }
+
+  if (data === "co:phone_keep") {
+    await answerCallbackQuerySafe(cq.id);
+    if (!user.phone || String(user.phone).replace(/\D/g, "").length < 9) {
+      await sendTelegramMessage(chatId, "Iltimos, ishlab turgan telefon raqam kiriting (masalan: +998901234567).");
+      return { handled: true, action: "co_phone_missing" };
+    }
+    await showCheckoutAddressStep(chatId, user, tgUser.id, user.phone);
+    return { handled: true, action: "co_phone_keep" };
   }
 
   if (data === "co:addr_keep") {
@@ -2126,7 +2195,7 @@ export async function handleBotCallbackQuery(params: {
 
   if (data.startsWith("co:set_speed:")) {
     await answerCallbackQuerySafe(cq.id);
-    const speed = data.split(":")[2] || "medium";
+    const speed = normalizeDeliverySpeed(data.split(":")[2]);
     const state = await getBotState(tgUser.id);
     if (speed === "scheduled") {
       const draft = { ...state.draftJson, deliverySpeed: "scheduled" };
@@ -2147,8 +2216,11 @@ export async function handleBotCallbackQuery(params: {
   if (data.startsWith("co:set_schedule:")) {
     await answerCallbackQuerySafe(cq.id);
     const parts = data.split(":");
-    const offsetDays = Math.max(0, Number(parts[2] || 0));
-    const slotText = parts.slice(3).join(":") || "15:00 – 18:00";
+    const rawOffset = Number(parts[2] || 0);
+    const offsetDays = Number.isFinite(rawOffset)
+      ? Math.max(0, Math.min(30, Math.floor(rawOffset)))
+      : 0;
+    const slotText = (parts.slice(3).join(":") || "15:00 – 18:00").slice(0, 40);
     const dateStr = getTashkentDateStrOffset(offsetDays);
     const state = await getBotState(tgUser.id);
     const draft = {
@@ -2231,7 +2303,9 @@ export async function handleBotCallbackQuery(params: {
       await clearBotState(tgUser.id);
       const pickupGiftNote =
         result.pickupBonusAwarded > 0
-          ? `\n🎁 O'zim olib ketaman bonusi: <b>+${result.pickupBonusAwarded.toLocaleString()} so'm</b> hisobingizga qo'shildi!`
+          ? result.rewardsPendingPayment
+            ? `\n🎁 O'zim olib ketaman bonusi (+${result.pickupBonusAwarded.toLocaleString()} so'm) to'lov tasdiqlangach hisobingizga tushadi.`
+            : `\n🎁 O'zim olib ketaman bonusi: <b>+${result.pickupBonusAwarded.toLocaleString()} so'm</b> hisobingizga qo'shildi!`
           : "";
       const inlineRows: Array<Array<Record<string, unknown>>> = [];
       if (result.payUrl) {
@@ -2459,17 +2533,18 @@ export async function handleBotCallbackQuery(params: {
 
     for (const item of ordRows[0].itemsJson || []) {
       const matchedProd = prodByName.get(String(item.name || "").toLowerCase());
-      if (matchedProd) {
+      if (matchedProd && Number(matchedProd.stock) > 0) {
         const existing = await db
           .select()
           .from(cartItems)
           .where(and(eq(cartItems.userId, user.id), eq(cartItems.productId, matchedProd.id)))
           .limit(1);
+        const maxAllowed = Math.min(50, Number(matchedProd.stock));
         if (existing.length > 0) {
           await db
             .update(cartItems)
             .set({
-              quantity: Math.min(50, existing[0].quantity + Math.max(1, item.quantity)),
+              quantity: Math.min(maxAllowed, existing[0].quantity + Math.max(1, item.quantity)),
               unitPrice: Number(matchedProd.price),
             })
             .where(eq(cartItems.id, existing[0].id));
@@ -2480,7 +2555,7 @@ export async function handleBotCallbackQuery(params: {
             customTitle: matchedProd.name,
             imageUrl: matchedProd.imageUrl,
             unitPrice: Number(matchedProd.price),
-            quantity: Math.max(1, Math.min(50, item.quantity)),
+            quantity: Math.max(1, Math.min(maxAllowed, item.quantity)),
           });
         }
         added += 1;
@@ -2488,7 +2563,7 @@ export async function handleBotCallbackQuery(params: {
     }
 
     if (added === 0) {
-      await answerCallbackQuerySafe(cq.id, "Bu buyurtmadagi mahsulotlar katalogda topilmadi.", true);
+      await answerCallbackQuerySafe(cq.id, "Bu buyurtmadagi mahsulotlar katalogda yoki omborda topilmadi.", true);
       return { handled: true, action: "ord_reorder_empty" };
     }
     await answerCallbackQuerySafe(cq.id, `✅ ${added} ta mahsulot savatga qo'shildi!`);
@@ -2531,7 +2606,13 @@ export async function handleBotCallbackQuery(params: {
     const [, cakeIdRaw, priceRaw] = data.split(":");
     const cakeId = Number(cakeIdRaw);
     const quotedPrice = Math.round(Number(priceRaw || 0));
-    if (cakeId > 0 && quotedPrice >= 50000) {
+    if (
+      Number.isInteger(cakeId) &&
+      cakeId > 0 &&
+      Number.isFinite(quotedPrice) &&
+      quotedPrice >= 50000 &&
+      quotedPrice <= MAX_MONEY_UZS
+    ) {
       await answerCallbackQuerySafe(cq.id, "Narx tasdiqlanmoqda...");
       await applyQuoteAndNotify({
         chatId,
@@ -2895,20 +2976,22 @@ export async function handleConversationalStateOrCommand(params: {
 
   if (state.mode === "checkout_phone" && text) {
     const cleanPhone = text.trim().slice(0, 32);
-    if (cleanPhone.replace(/[^\d]/g, "").length >= 7) {
-      const db = getDb();
-      await db
-        .update(users)
-        .set({ phone: cleanPhone, updatedAt: new Date() })
-        .where(eq(users.id, user.id));
-      user.phone = cleanPhone;
-      await sendTelegramMessage(chatId, `✅ Telefon saqlandi: <b>${escapeTelegramHtml(cleanPhone)}</b>`, {
+    if (cleanPhone.replace(/[^\d]/g, "").length >= 9) {
+      if (!user.phone) {
+        const db = getDb();
+        await db
+          .update(users)
+          .set({ phone: cleanPhone, updatedAt: new Date() })
+          .where(eq(users.id, user.id));
+        user.phone = cleanPhone;
+      }
+      await sendTelegramMessage(chatId, `✅ Yetkazib berish raqami: <b>${escapeTelegramHtml(cleanPhone)}</b>`, {
         reply_markup: { remove_keyboard: true },
       });
-      await showCheckoutAddressStep(chatId, user, tgUser.id);
+      await showCheckoutAddressStep(chatId, user, tgUser.id, cleanPhone);
       return { handled: true, action: "co_phone_text" };
     }
-    await sendTelegramMessage(chatId, "Iltimos, to'g'ri telefon raqam kiriting (masalan: +998901234567).");
+    await sendTelegramMessage(chatId, "Iltimos, ishlab turgan to'g'ri telefon raqam kiriting (kamida 9 ta raqam, masalan: +998901234567).");
     return { handled: true, action: "co_phone_invalid" };
   }
 
