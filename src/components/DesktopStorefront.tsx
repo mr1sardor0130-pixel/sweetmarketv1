@@ -471,6 +471,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
   const [selectedProductModal, setSelectedProductModal] = useState<Product | null>(null);
   const [catalogSort, setCatalogSort] = useState<"default" | "price_asc" | "price_desc" | "rating">("default");
   const [onlySpecialOffers, setOnlySpecialOffers] = useState(false);
+  const [partnerTypeFilter, setPartnerTypeFilter] = useState<"all" | "Pishiriqchi" | "Restoran" | "Sexchi">("all");
   const [showUtilityBanner, setShowUtilityBanner] = useState(true);
   const [showDesktopStudioGuide, setShowDesktopStudioGuide] = useState(false);
   const [showDesktopCartGuide, setShowDesktopCartGuide] = useState(false);
@@ -1641,8 +1642,19 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             : "bg-white text-[#3B1B0B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
                         }`}
                       >
-                        <span>{r.name}</span>
-                        {r.isVerified && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
+                      <span>{r.name}</span>
+                      {r.partnerCategory && (
+                        <span
+                          className={`text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
+                            selectedRestaurantId === r.id
+                              ? "bg-white/20 text-white"
+                              : "bg-[#FAF6F0] text-[#7B5233]"
+                          }`}
+                        >
+                          {r.partnerCategory}
+                        </span>
+                      )}
+                      {r.isVerified && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
                       </button>
                     ))}
                   </div>
@@ -2526,30 +2538,63 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
         {/* ================= RESTAURANTS VIEW ================= */}
         {activeTab === "restaurants" && (
           <section className="max-w-[1380px] mx-auto px-8 py-10 space-y-8">
-            <div className="border-b border-[#E6DACB] pb-6 flex items-end justify-between gap-6">
+            <div className="border-b border-[#E6DACB] pb-6 flex flex-wrap items-end justify-between gap-6">
               <div>
                 <p className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8A6D5B]">
                   Tasdiqlangan Hamkorlar
                 </p>
                 <h1 className="font-display text-4xl font-semibold text-[#23140B] mt-1">
-                  Qandolatchilik Restoranlari
+                  Pishiriqchilar, Restoranlar va Sexlar
                 </h1>
               </div>
-              {(isRestaurantPartner || canAccessAdmin) && (
-                <button
-                  type="button"
-                  onClick={openPartnerPortal}
-                  className="px-5 py-2.5 rounded-xl bg-[#4B2510] text-white text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Store className="w-4 h-4" />
-                  <span>Restoran Arizalari Kabineti</span>
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1 bg-[#F4ECE2] p-1 rounded-xl border border-[#E6DACB]">
+                  {[
+                    { id: "all" as const, label: "Barchasi" },
+                    { id: "Pishiriqchi" as const, label: "Pishiriqchilar" },
+                    { id: "Restoran" as const, label: "Restoranlar" },
+                    { id: "Sexchi" as const, label: "Sexchilar" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPartnerTypeFilter(tab.id)}
+                      className={`px-3.5 py-1.5 rounded-lg text-[12.5px] font-semibold transition cursor-pointer ${
+                        partnerTypeFilter === tab.id
+                          ? "bg-white text-[#23140B] shadow-2xs"
+                          : "text-[#6E5647] hover:text-[#23140B]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                {(isRestaurantPartner || canAccessAdmin) && (
+                  <button
+                    type="button"
+                    onClick={openPartnerPortal}
+                    className="px-5 py-2.5 rounded-xl bg-[#4B2510] text-white text-[13.5px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Store className="w-4 h-4" />
+                    <span>Hamkor Kabineti</span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            {restaurantsList.length > 0 ? (
+            {restaurantsList.filter(
+              (r) =>
+                partnerTypeFilter === "all" ||
+                (r.partnerCategory || "Restoran").toLowerCase() === partnerTypeFilter.toLowerCase()
+            ).length > 0 ? (
               <div className="grid grid-cols-3 gap-7">
-                {restaurantsList.map((rest) => (
+                {restaurantsList
+                  .filter(
+                    (r) =>
+                      partnerTypeFilter === "all" ||
+                      (r.partnerCategory || "Restoran").toLowerCase() === partnerTypeFilter.toLowerCase()
+                  )
+                  .map((rest) => (
                   <article
                     key={rest.id}
                     className="bg-white rounded-2xl p-6 border border-[#E6DACB] flex flex-col justify-between space-y-5"
@@ -2568,12 +2613,12 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             <Store className="w-5 h-5" />
                           </div>
                         )}
-                        <div className="text-right">
+                        <div className="text-right space-y-1">
                           <span className="text-[13px] font-bold text-[#3B1B0B] tabular-nums block">
                             {rest.rating} ★
                           </span>
-                          <span className="text-[11px] font-mono text-[#8A6D5B]">
-                            /{rest.slug}
+                          <span className="inline-block px-2 py-0.5 rounded bg-[#FAF6F0] border border-[#E0D2C1] text-[10.5px] font-bold text-[#6E5647]">
+                            {rest.partnerCategory || "Restoran"}
                           </span>
                         </div>
                       </div>
@@ -2581,7 +2626,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                         <h3 className="font-display text-2xl font-semibold text-[#23140B] flex items-center gap-2">
                           <span className="truncate">{rest.name}</span>
                           {rest.isVerified && (
-                            <BadgeCheck className="w-5 h-5 text-sky-600 shrink-0" aria-label="Tasdiqlangan restoran" />
+                            <BadgeCheck className="w-5 h-5 text-sky-600 shrink-0" aria-label="Tasdiqlangan hamkor" />
                           )}
                         </h3>
                         {rest.description && (
@@ -3268,24 +3313,6 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     </div>
                     <ExternalLink className="w-4 h-4" />
                   </button>
-                )}
-
-                {(userRole === "courier" || canAccessAdmin) && (
-                  <a
-                    href="/courier"
-                    className="w-full p-4 rounded-2xl bg-white border-2 border-emerald-200 text-emerald-950 flex items-center justify-between cursor-pointer hover:bg-emerald-50 transition"
-                  >
-                    <div className="flex items-center gap-3 text-left">
-                      <Truck className="w-5 h-5 text-emerald-700" />
-                      <div>
-                        <p className="text-[14px] font-bold">Kuryer Kabineti</p>
-                        <p className="text-[12px] text-emerald-700">
-                          Yetkazib berish buyurtmalarini boshqarish
-                        </p>
-                      </div>
-                    </div>
-                    <ExternalLink className="w-4 h-4 text-emerald-700" />
-                  </a>
                 )}
 
                 {canAccessAdmin && (

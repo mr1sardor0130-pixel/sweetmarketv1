@@ -275,6 +275,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_attempts INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_category TEXT NOT NULL DEFAULT 'Restoran'`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurants_login_username ON restaurants (login_username) WHERE login_username IS NOT NULL`;
 
     await sql`
@@ -503,6 +504,13 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS self_delivery_standard_hours_max INTEGER NOT NULL DEFAULT 24`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS self_delivery_max_days INTEGER NOT NULL DEFAULT 10`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS self_delivery_time_slots JSONB NOT NULL DEFAULT '["09:00 – 12:00","12:00 – 15:00","15:00 – 18:00","18:00 – 21:00","21:00 – 23:00"]'::jsonb`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_commission_mode TEXT NOT NULL DEFAULT 'percent'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_commission_percent DOUBLE PRECISION NOT NULL DEFAULT 5`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_commission_fixed INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS turnover_tax_name TEXT NOT NULL DEFAULT 'Aylanma (oborot) solig''i'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS turnover_tax_percent DOUBLE PRECISION NOT NULL DEFAULT 4`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS turnover_tax_base TEXT NOT NULL DEFAULT 'gross_turnover'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS extra_taxes_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS media_files (
@@ -659,6 +667,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE partner_applications ADD COLUMN IF NOT EXISTS partner_category TEXT NOT NULL DEFAULT 'Pishiriqchi'`;
 
     // Seed categories if empty
     const catCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM categories`;

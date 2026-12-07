@@ -36,7 +36,6 @@ import {
   optionalAuth,
   requireAdmin,
   requireAuth,
-  requireCourierOrAdmin,
   setSessionCookie,
   timingSafeStringMatch,
 } from "../lib/auth.ts";
@@ -241,7 +240,11 @@ export function createApiApp() {
   // Mount Dedicated Partner Restaurant Portal API router (cookie-authenticated)
   app.use("/api/partner/portal", createPartnerRouter());
 
-  // SEO Robots & Dynamic Sitemap
+  // Google Search Console verification + SEO Robots & Dynamic Sitemap
+  app.get("/google5053840b9156b3d0.html", (_req, res) => {
+    res.type("text/html; charset=utf-8").send("google-site-verification: google5053840b9156b3d0.html");
+  });
+
   app.get("/robots.txt", (req, res) => {
     const origin = getOriginFromReq(req) || "https://sweetmarket.uz";
     res.type("text/plain").send(
@@ -252,7 +255,6 @@ export function createApiApp() {
         "Allow: /become-partner",
         "Disallow: /admin",
         "Disallow: /partner",
-        "Disallow: /courier",
         "Disallow: /api/",
         `Sitemap: ${origin}/sitemap.xml`,
       ].join("\n")
@@ -358,6 +360,7 @@ export function createApiApp() {
             id: restaurants.id,
             slug: restaurants.slug,
             name: restaurants.name,
+            partnerCategory: restaurants.partnerCategory,
             description: restaurants.description,
             address: restaurants.address,
             phone: restaurants.phone,
@@ -2747,129 +2750,12 @@ MUHIM QOIDALAR:
     }
   });
 
-  // Courier Workspace Endpoints (Role-gated: courier | admin | manager)
-  app.get("/api/courier/orders", requireCourierOrAdmin, async (_req: AuthenticatedRequest, res) => {
-    try {
-      await ensureDatabaseReady();
-      const db = getDb();
-      const [allOrders, allUsers, allRestaurants] = await Promise.all([
-        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(150),
-        db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, phone: users.phone }).from(users),
-        db.select({ id: restaurants.id, name: restaurants.name, address: restaurants.address, phone: restaurants.phone }).from(restaurants),
-      ]);
-      const userMap = new Map(allUsers.map((u) => [u.id, u]));
-      const restMap = new Map(allRestaurants.map((r) => [r.id, r]));
-
-      const activeList = allOrders
-        .filter((o) => o.status !== "cancelled")
-        .map((o) => {
-          const cust = userMap.get(o.userId);
-          const rest = o.restaurantId ? restMap.get(o.restaurantId) : null;
-          const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = o;
-          return {
-            ...safeOrder,
-            customerName: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
-            customerPhone: o.phone || cust?.phone || null,
-            restaurantName: rest?.name || "SweetMarket",
-            restaurantAddress: rest?.address || "Toshkent sh.",
-            restaurantPhone: rest?.phone || null,
-          };
-        });
-
-      res.json({ orders: activeList });
-    } catch (error) {
-      console.error("Courier orders list error:", error);
-      res.status(500).json({ error: "Kuryer buyurtmalarini yuklab bo'lmadi." });
-    }
-  });
-
-  app.patch("/api/courier/orders/:id/status", requireCourierOrAdmin, async (req: AuthenticatedRequest, res) => {
-    try {
-      const orderId = Number(req.params.id);
-      if (!Number.isInteger(orderId) || orderId <= 0) {
-        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
-      }
-      const nextStatus = String(req.body?.status || "").trim();
-      if (!["delivering", "completed"].includes(nextStatus)) {
-        return res.status(400).json({ error: "Kuryer faqat Yo'lda yoki Yetkazildi holatini o'rnata oladi." });
-      }
-
-      await ensureDatabaseReady();
-      const db = getDb();
-      const oRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
-      if (!oRows.length) {
-        return res.status(404).json({ error: "Buyurtma topilmadi." });
-      }
-      const ord = oRows[0];
-      if (ord.status === "cancelled") {
-        return res.status(409).json({ error: "Bekor qilingan buyurtmani yetkazib bo'lmaydi." });
-      }
-
-      let actorCourierName = ord.courierName;
-      if (!actorCourierName && req.auth?.userId) {
-        const cRows = await db
-          .select({ firstName: users.firstName, lastName: users.lastName })
-          .from(users)
-          .where(eq(users.id, req.auth.userId))
-          .limit(1);
-        if (cRows[0]) {
-          actorCourierName = `${cRows[0].firstName}${cRows[0].lastName ? " " + cRows[0].lastName : ""}`;
-        }
-      }
-
-      const markPaidCod =
-        nextStatus === "completed" &&
-        (req.body?.markCashPaid === true || ord.paymentMethod?.toLowerCase().includes("naqd"));
-
-      const updatedRows = await db
-        .update(orders)
-        .set({
-          status: nextStatus,
-          courierName: actorCourierName || "SweetMarket Kuryer",
-          ...(markPaidCod ? { paymentStatus: "paid" } : {}),
-          updatedAt: new Date(),
-        })
-        .where(eq(orders.id, orderId))
-        .returning();
-      let updated = updatedRows[0];
-
-      if (updated.paymentStatus === "paid") {
-        const rewardRes = await awardOrderCompletionRewards(orderId);
-        if (rewardRes.credited) {
-          updated = { ...updated, rewardsCredited: true };
-        }
-      }
-
-      if (nextStatus !== ord.status && isTelegramConfigured()) {
-        const custRows = await db.select().from(users).where(eq(users.id, ord.userId)).limit(1);
-        if (custRows[0]?.telegramId && custRows[0].notifyOrders) {
-          const msg =
-            nextStatus === "delivering"
-              ? `🚚 <b>Kuryer yo'lga chiqdi!</b>\n\n🧾 Buyurtma: <b>${escapeTelegramHtml(ord.orderNumber)}</b>\n🛵 Kuryer: ${escapeTelegramHtml(actorCourierName || "Kuryer")}\n📍 Manzil: ${escapeTelegramHtml(ord.deliveryAddress)}`
-              : `✅ <b>Buyurtmangiz yetkazildi!</b>\n\n🧾 Buyurtma: <b>${escapeTelegramHtml(ord.orderNumber)}</b>\nYoqimli ishtaha tilaymiz! Ilovada baho qoldirishingiz mumkin.`;
-          await sendTelegramMessage(custRows[0].telegramId, msg).catch(() => {});
-        }
-      }
-
-      await db.insert(auditLogs).values({
-        actor: `Kuryer: ${actorCourierName || `#${req.auth?.userId}`}`,
-        action: "courier_order_status",
-        entityType: "orders",
-        entityId: String(orderId),
-        details: `${ord.orderNumber}: ${ord.status} -> ${nextStatus}`,
-      });
-
-      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = updated;
-      res.json({ order: safeOrder });
-    } catch (error) {
-      console.error("Courier status update error:", error);
-      res.status(500).json({ error: "Buyurtma holatini yangilab bo'lmadi." });
-    }
-  });
-
   // Public Partner Onboarding Application ("Hamkor bo'ling") with AES-256 Encryption + Telegram Admin Alert
   app.post("/api/partner-applications", partnerApplyLimiter, async (req, res) => {
     try {
+      const partnerCategory = ["Pishiriqchi", "Restoran", "Sexchi"].includes(req.body?.partnerCategory)
+        ? String(req.body.partnerCategory)
+        : "Pishiriqchi";
       const entityType = ["YaTT", "MChJ", "Oilaviy"].includes(req.body?.entityType)
         ? String(req.body.entityType)
         : "YaTT";
@@ -2930,6 +2816,7 @@ MUHIM QOIDALAR:
 
       await db.insert(partnerApplications).values({
         applicationCode,
+        partnerCategory,
         businessType: entityType,
         businessName,
         legalName: encryptField(legalName) ?? legalName,
@@ -2951,7 +2838,7 @@ MUHIM QOIDALAR:
         action: "partner_application_submitted",
         entityType: "partner_applications",
         entityId: applicationCode,
-        details: `${entityType} | ${cityAddress} (YaTT/MChJ ma'lumotlari AES-256 shifrlandi)`,
+        details: `${partnerCategory} · ${entityType} | ${cityAddress} (YaTT/MChJ ma'lumotlari AES-256 shifrlandi)`,
       });
 
       if (isTelegramConfigured()) {
@@ -2959,7 +2846,8 @@ MUHIM QOIDALAR:
         const origin = getOriginFromReq(req);
         const msg =
           `🤝 <b>Yangi Hamkorlik Arizasi! (${escapeTelegramHtml(applicationCode)})</b>\n\n` +
-          `🏪 Brend: <b>${escapeTelegramHtml(businessName)}</b> (${escapeTelegramHtml(entityType)})\n` +
+          `🏷 Yo'nalish: <b>${escapeTelegramHtml(partnerCategory)}</b> (${escapeTelegramHtml(entityType)})\n` +
+          `🏪 Brend: <b>${escapeTelegramHtml(businessName)}</b>\n` +
           `👤 Mas'ul: <b>${escapeTelegramHtml(ownerName)}</b>${
             telegramUsername ? ` (@${escapeTelegramHtml(telegramUsername)})` : ""
           }\n` +
@@ -2985,6 +2873,7 @@ MUHIM QOIDALAR:
         ok: true,
         applicationCode,
         businessName,
+        partnerCategory,
         entityType,
         status: "pending",
       });
@@ -3009,6 +2898,7 @@ MUHIM QOIDALAR:
         .select({
           applicationCode: partnerApplications.applicationCode,
           businessName: partnerApplications.businessName,
+          partnerCategory: partnerApplications.partnerCategory,
           entityType: partnerApplications.businessType,
           status: partnerApplications.status,
           createdAt: partnerApplications.createdAt,

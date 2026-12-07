@@ -62,6 +62,7 @@ export interface PartnerRestaurant {
   id: number;
   slug: string;
   name: string;
+  partnerCategory?: string | null;
   description?: string | null;
   address: string;
   phone?: string | null;

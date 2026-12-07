@@ -60,6 +60,7 @@ type AdminSection =
   | "customers"
   | "restaurants"
   | "payouts"
+  | "monitoring"
   | "ai_cakes"
   | "chats"
   | "marketing"
@@ -90,6 +91,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   customers: "Mijozlar CRM & Rollar",
   restaurants: "Hamkor Restoranlar & Arizalar",
   payouts: "Hamkor Hisob-Kitoblari (Payouts)",
+  monitoring: "Oborot Monitoringi, Sof Foyda & Soliqlar",
   ai_cakes: "AI Tort Arizalari & Narxlash",
   chats: "Mijozlar Chati (Telegram Live Support)",
   marketing: "Promokodlar, Bonuslar va Bannerlar",
@@ -204,6 +206,27 @@ export default function AdminPanel({
   const [isRunningReminders, setIsRunningReminders] = useState(false);
   const [downloadingReceiptId, setDownloadingReceiptId] = useState<number | null>(null);
 
+  const [monitoringData, setMonitoringData] = useState<any | null>(null);
+  const [monitoringPeriod, setMonitoringPeriod] = useState<
+    "today" | "7d" | "30d" | "month" | "all" | "custom"
+  >("30d");
+  const [monitoringStatusMode, setMonitoringStatusMode] = useState<"active" | "paid">("active");
+  const [monitoringFrom, setMonitoringFrom] = useState("");
+  const [monitoringTo, setMonitoringTo] = useState("");
+  const [monitoringLoading, setMonitoringLoading] = useState(false);
+  const [showMonitoringConfig, setShowMonitoringConfig] = useState(false);
+  const [newTaxDraft, setNewTaxDraft] = useState<{
+    name: string;
+    type: "percent" | "fixed";
+    rate: string;
+    base: "gross_turnover" | "platform_commission";
+  }>({
+    name: "",
+    type: "percent",
+    rate: "1",
+    base: "gross_turnover",
+  });
+
   const [lastCreatedCredentials, setLastCreatedCredentials] = useState<{
     name: string;
     url: string;
@@ -213,6 +236,7 @@ export default function AdminPanel({
   const [restForm, setRestForm] = useState({
     name: "",
     slug: "",
+    partnerCategory: "Restoran",
     description: "",
     address: "",
     phone: "",
@@ -423,6 +447,21 @@ export default function AdminPanel({
         const pData = await apiFetch("/api/admin/payouts");
         setPayoutSummaries(pData.summaries || []);
         setPayoutRecords(pData.payouts || []);
+      } else if (targetSection === "monitoring") {
+        const params = new URLSearchParams({
+          period: monitoringPeriod,
+          statusMode: monitoringStatusMode,
+        });
+        if (monitoringPeriod === "custom") {
+          if (monitoringFrom) params.set("from", monitoringFrom);
+          if (monitoringTo) params.set("to", monitoringTo);
+        }
+        const [mData, sData] = await Promise.all([
+          apiFetch(`/api/admin/monitoring?${params.toString()}`),
+          apiFetch("/api/admin/settings"),
+        ]);
+        setMonitoringData(mData);
+        if (sData?.settings) setSettings(sData.settings);
       } else if (targetSection === "ai_cakes") {
         const data = await apiFetch("/api/admin/ai-cakes");
         setAiCakes(data.aiCakes || []);
@@ -455,6 +494,31 @@ export default function AdminPanel({
       showToast(err.message || "Ma'lumotlarni yuklab bo'lmadi");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const refreshMonitoring = async (
+    nextPeriod = monitoringPeriod,
+    nextStatus = monitoringStatusMode,
+    nextFrom = monitoringFrom,
+    nextTo = monitoringTo
+  ) => {
+    setMonitoringLoading(true);
+    try {
+      const params = new URLSearchParams({
+        period: nextPeriod,
+        statusMode: nextStatus,
+      });
+      if (nextPeriod === "custom") {
+        if (nextFrom) params.set("from", nextFrom);
+        if (nextTo) params.set("to", nextTo);
+      }
+      const mData = await apiFetch(`/api/admin/monitoring?${params.toString()}`);
+      setMonitoringData(mData);
+    } catch (err: any) {
+      showToast(err.message || "Monitoringni yangilab bo'lmadi");
+    } finally {
+      setMonitoringLoading(false);
     }
   };
 
@@ -1065,6 +1129,7 @@ export default function AdminPanel({
                     Number(dashboard?.kpis?.pendingApplicationsCount || 0),
               },
               { id: "payouts", label: "Hisob-kitoblar", icon: Banknote, badge: 0 },
+              { id: "monitoring", label: "Monitoring & Foyda", icon: BarChart3, badge: 0 },
               { id: "ai_cakes", label: "AI Tort Arizalari", icon: Sparkles, badge: 0 },
               {
                 id: "chats",
@@ -2065,6 +2130,7 @@ export default function AdminPanel({
                       const payload: Record<string, unknown> = {
                         name: restForm.name,
                         slug: cleanSlug || undefined,
+                        partnerCategory: restForm.partnerCategory || "Restoran",
                         description: restForm.description,
                         address: restForm.address,
                         phone: restForm.phone,
@@ -2119,6 +2185,7 @@ export default function AdminPanel({
                       setRestForm({
                         name: "",
                         slug: "",
+                        partnerCategory: "Restoran",
                         description: "",
                         address: "",
                         phone: "",
@@ -2170,6 +2237,26 @@ export default function AdminPanel({
                       placeholder="Masalan: Asalli Tortlar"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Hamkor toifasi</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(["Pishiriqchi", "Restoran", "Sexchi"] as const).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setRestForm((p) => ({ ...p, partnerCategory: cat }))}
+                          className={`py-2 px-2 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                            restForm.partnerCategory === cat
+                              ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                              : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div>
@@ -2415,6 +2502,7 @@ export default function AdminPanel({
                           setRestForm({
                             name: "",
                             slug: "",
+                            partnerCategory: "Restoran",
                             description: "",
                             address: "",
                             phone: "",
@@ -2507,6 +2595,9 @@ export default function AdminPanel({
                               <div className="flex items-center gap-2">
                                 <span className="font-mono font-bold text-[#5B2E10]">
                                   {app.applicationCode}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 font-bold text-[#5B2E10]">
+                                  {app.partnerCategory || "Pishiriqchi"}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-semibold text-slate-700">
                                   {app.entityType}
@@ -2679,8 +2770,8 @@ export default function AdminPanel({
                       const hasPendingBrand = rest.brandStatus === "pending";
                       const portalUrl =
                         typeof window !== "undefined"
-                          ? `${window.location.origin}/${rest.slug}`
-                          : `/${rest.slug}`;
+                          ? `${window.location.origin}/partner/${rest.slug}`
+                          : `/partner/${rest.slug}`;
 
                       return (
                         <div
@@ -2719,15 +2810,20 @@ export default function AdminPanel({
                                   <p className="text-[11px] text-slate-500 truncate">{rest.address}</p>
                                 </div>
                               </div>
-                              <span
-                                className={`px-2 py-0.5 rounded border text-[10px] font-bold shrink-0 ${
-                                  rest.isActive
-                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                    : "bg-slate-100 text-slate-500 border-slate-200"
-                                }`}
-                              >
-                                {rest.isActive ? `${rest.rating}★ Faol` : "Nofaol"}
-                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="px-2 py-0.5 rounded border text-[10px] font-bold bg-amber-50 text-[#5B2E10] border-amber-200">
+                                  {rest.partnerCategory || "Restoran"}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                    rest.isActive
+                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                      : "bg-slate-100 text-slate-500 border-slate-200"
+                                  }`}
+                                >
+                                  {rest.isActive ? `${rest.rating}★ Faol` : "Nofaol"}
+                                </span>
+                              </div>
                             </div>
 
                             {/* Dedicated Link & Credentials Box */}
@@ -2735,21 +2831,21 @@ export default function AdminPanel({
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-mono text-[11px] text-slate-800 truncate flex items-center gap-1">
                                   <Link2 className="w-3 h-3 text-slate-400 shrink-0" />
-                                  <span>/{rest.slug}</span>
+                                  <span>/partner/{rest.slug}</span>
                                 </span>
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
                                     onClick={() => {
                                       navigator.clipboard.writeText(portalUrl);
-                                      showToast(`/${rest.slug} havolasi nusxalandi`);
+                                      showToast(`/partner/${rest.slug} havolasi nusxalandi`);
                                     }}
                                     className="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 text-[10.5px] font-semibold text-slate-700 cursor-pointer"
                                   >
                                     Nusxa
                                   </button>
                                   <a
-                                    href={`/${rest.slug}`}
+                                    href={`/partner/${rest.slug}`}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="px-2 py-0.5 rounded bg-[#5B2E10] text-white text-[10.5px] font-semibold inline-flex items-center gap-1"
@@ -2943,6 +3039,7 @@ export default function AdminPanel({
                                   setRestForm({
                                     name: rest.name || "",
                                     slug: rest.slug || "",
+                                    partnerCategory: rest.partnerCategory || "Restoran",
                                     description: rest.description || "",
                                     address: rest.address || "",
                                     phone: rest.phone || "",
@@ -3130,6 +3227,522 @@ export default function AdminPanel({
                             <td className="px-4 py-2.5 text-slate-500">{p.referenceNote || "-"}</td>
                             <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-700 tabular-nums">
                               {Number(p.amount || 0).toLocaleString()} so&apos;m
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4D. FINANCIAL MONITORING, NET PROFIT & TAX SYSTEM */}
+          {section === "monitoring" && (
+            <div className="space-y-6">
+              {/* Top Filter & Controls */}
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs">
+                    {[
+                      { id: "today" as const, label: "Bugun" },
+                      { id: "7d" as const, label: "7 kun" },
+                      { id: "30d" as const, label: "30 kun" },
+                      { id: "month" as const, label: "Ushbu oy" },
+                      { id: "all" as const, label: "Barchasi" },
+                      { id: "custom" as const, label: "Sana" },
+                    ].map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setMonitoringPeriod(p.id);
+                          refreshMonitoring(p.id, monitoringStatusMode, monitoringFrom, monitoringTo);
+                        }}
+                        className={`px-3 py-1.5 rounded-md font-semibold cursor-pointer transition ${
+                          monitoringPeriod === p.id
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {monitoringPeriod === "custom" && (
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <input
+                        type="date"
+                        value={monitoringFrom}
+                        onChange={(e) => setMonitoringFrom(e.target.value)}
+                        className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg"
+                      />
+                      <span className="text-slate-400">—</span>
+                      <input
+                        type="date"
+                        value={monitoringTo}
+                        onChange={(e) => setMonitoringTo(e.target.value)}
+                        className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          refreshMonitoring("custom", monitoringStatusMode, monitoringFrom, monitoringTo)
+                        }
+                        className="px-3 py-1.5 bg-[#5B2E10] text-white rounded-lg font-semibold cursor-pointer"
+                      >
+                        Ko&apos;rish
+                      </button>
+                    </div>
+                  )}
+
+                  <select
+                    value={monitoringStatusMode}
+                    onChange={(e) => {
+                      const val = e.target.value as "active" | "paid";
+                      setMonitoringStatusMode(val);
+                      refreshMonitoring(monitoringPeriod, val, monitoringFrom, monitoringTo);
+                    }}
+                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700"
+                  >
+                    <option value="active">Barcha faol zakazlar</option>
+                    <option value="paid">Faqat to&apos;langan / yetkazilgan</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowMonitoringConfig((v) => !v)}
+                    className="px-3 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#5B2E10] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    <span>Foyda & Soliq Stavkasi</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rows = monitoringData?.orders || [];
+                      downloadCsvFile(
+                        `sweetmarket-monitoring-${new Date().toISOString().slice(0, 10)}.csv`,
+                        [
+                          "Buyurtma",
+                          "Sana",
+                          "Hamkor",
+                          "Toifa",
+                          "Oborot",
+                          "Platforma ulushi",
+                          "Aylanma soliq",
+                          "Qo'shimcha soliq",
+                          "Jami soliq",
+                          "Sof foyda",
+                          "To'lov holati",
+                        ],
+                        rows.map((o: any) => [
+                          o.orderNumber,
+                          new Date(o.createdAt).toLocaleString("uz-UZ"),
+                          o.restaurantName,
+                          o.partnerCategory,
+                          o.grossTurnover,
+                          o.platformCut,
+                          o.turnoverTax,
+                          o.extraTaxes,
+                          o.totalTaxes,
+                          o.netProfit,
+                          o.paymentStatus,
+                        ])
+                      );
+                    }}
+                    className="px-3.5 py-2 bg-[#5B2E10] hover:bg-[#462109] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV Eksport</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Inline Quick Settings for Profit Margin & Taxes */}
+              {showMonitoringConfig && settings && (
+                <div className="bg-amber-50/50 border border-amber-200 rounded-xl p-5 space-y-4 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Tezkor Foyda Kesish va Soliqlar Sozlamasi
+                      </h3>
+                      <p className="text-[11px] text-slate-600">
+                        Bu yerda kiritilgan foiz/summa va soliqlar barcha monitoring hisob-kitoblarida darhol qo&apos;llanadi.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSection("settings")}
+                      className="text-xs font-semibold text-[#5B2E10] hover:underline cursor-pointer"
+                    >
+                      To&apos;liq Sozlamalarga o&apos;tish →
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Platforma Foyda Kesish Usuli
+                      </label>
+                      <select
+                        value={settings.platformCommissionMode || "percent"}
+                        onChange={(e) =>
+                          setSettings({ ...settings, platformCommissionMode: e.target.value })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-semibold"
+                      >
+                        <option value="percent">Oborotdan foiz (%)</option>
+                        <option value="fixed">Har buyurtmadan aniq summa (so&apos;m)</option>
+                        <option value="both">Foiz (%) + Aniq summa (so&apos;m)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Foyda Foizi (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0}
+                        max={80}
+                        value={settings.platformCommissionPercent ?? 5}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            platformCommissionPercent: Number(e.target.value),
+                          })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg tabular-nums font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Aniq Summa (so&apos;m / zakaz)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={settings.platformCommissionFixed ?? 0}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            platformCommissionFixed: Number(e.target.value),
+                          })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg tabular-nums font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Asosiy Soliq Nomi
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.turnoverTaxName ?? "Aylanma (oborot) solig'i"}
+                        onChange={(e) =>
+                          setSettings({ ...settings, turnoverTaxName: e.target.value })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Oborot Solig&apos;i Stavkasi (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0}
+                        max={60}
+                        value={settings.turnoverTaxPercent ?? 4}
+                        onChange={(e) =>
+                          setSettings({ ...settings, turnoverTaxPercent: Number(e.target.value) })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg tabular-nums font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Soliq Hisoblash Bazasi
+                      </label>
+                      <select
+                        value={settings.turnoverTaxBase || "gross_turnover"}
+                        onChange={(e) =>
+                          setSettings({ ...settings, turnoverTaxBase: e.target.value })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-semibold"
+                      >
+                        <option value="gross_turnover">Jami oborotdan (Aylanma)</option>
+                        <option value="platform_commission">Platforma yalpi foydasidan</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await apiFetch("/api/admin/settings", {
+                            method: "PATCH",
+                            body: JSON.stringify({
+                              platformCommissionMode: settings.platformCommissionMode,
+                              platformCommissionPercent: settings.platformCommissionPercent,
+                              platformCommissionFixed: settings.platformCommissionFixed,
+                              turnoverTaxName: settings.turnoverTaxName,
+                              turnoverTaxPercent: settings.turnoverTaxPercent,
+                              turnoverTaxBase: settings.turnoverTaxBase,
+                              extraTaxesJson: settings.extraTaxesJson || [],
+                            }),
+                          });
+                          setSettings(res.settings);
+                          showToast("Foyda va soliq stavkalari yangilandi!");
+                          await refreshMonitoring();
+                        } catch (err: any) {
+                          showToast(err.message);
+                        }
+                      }}
+                      className="px-4 py-2 bg-[#5B2E10] text-white font-semibold rounded-lg cursor-pointer"
+                    >
+                      Saqlash va Qayta Hisoblash
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 4 KPI Summary Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Jami Oborot (Aylanma)
+                  </p>
+                  <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                    {Number(monitoringData?.summary?.grossTurnover || 0).toLocaleString()} so&apos;m
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {monitoringData?.summary?.ordersCount || 0} ta zakaz · O&apos;rtacha:{" "}
+                    {Number(monitoringData?.summary?.avgOrderValue || 0).toLocaleString()} so&apos;m
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Kesib Qolingan Foyda (Yalpi)
+                    </p>
+                    <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-[#5B2E10]">
+                      {monitoringData?.config?.platformCommissionMode === "fixed"
+                        ? `${Number(monitoringData?.config?.platformCommissionFixed || 0).toLocaleString()} so'm`
+                        : monitoringData?.config?.platformCommissionMode === "both"
+                        ? `${monitoringData?.config?.platformCommissionPercent || 0}% + ${Number(
+                            monitoringData?.config?.platformCommissionFixed || 0
+                          ).toLocaleString()}`
+                        : `${monitoringData?.config?.platformCommissionPercent ?? 5}%`}
+                    </span>
+                  </div>
+                  <p className="text-2xl font-bold text-[#5B2E10] mt-1 tabular-nums">
+                    {Number(monitoringData?.summary?.platformRevenue || 0).toLocaleString()} so&apos;m
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Hamkorlar ulushi:{" "}
+                    {Number(monitoringData?.summary?.partnerShareTotal || 0).toLocaleString()} so&apos;m
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Jami Soliqlar (Oborot & Boshqa)
+                  </p>
+                  <p className="text-2xl font-bold text-rose-700 mt-1 tabular-nums">
+                    -{Number(monitoringData?.summary?.totalTaxes || 0).toLocaleString()} so&apos;m
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Oborot solig&apos;i:{" "}
+                    {Number(monitoringData?.summary?.turnoverTaxTotal || 0).toLocaleString()} · Qo&apos;shimcha:{" "}
+                    {Number(monitoringData?.summary?.extraTaxesTotal || 0).toLocaleString()}
+                  </p>
+                </div>
+
+                <div
+                  className={`rounded-xl p-4 border ${
+                    Number(monitoringData?.summary?.netProfit || 0) >= 0
+                      ? "bg-emerald-50/70 border-emerald-200"
+                      : "bg-rose-50 border-rose-200"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                      Sof Foyda (Net Profit)
+                    </p>
+                    <span className="px-2 py-0.5 rounded bg-white border border-emerald-200 text-[10.5px] font-bold text-emerald-800 tabular-nums">
+                      {monitoringData?.summary?.profitMarginPercent ?? 0}%
+                    </span>
+                  </div>
+                  <p
+                    className={`text-2xl font-bold mt-1 tabular-nums ${
+                      Number(monitoringData?.summary?.netProfit || 0) >= 0
+                        ? "text-emerald-800"
+                        : "text-rose-700"
+                    }`}
+                  >
+                    {Number(monitoringData?.summary?.netProfit || 0).toLocaleString()} so&apos;m
+                  </p>
+                  <p className="text-[11px] text-emerald-800/80 mt-1">
+                    Formula: Kesib qolingan foyda − Jami soliqlar
+                  </p>
+                </div>
+              </div>
+
+              {/* Taxes Breakdown + Partner Category Breakdown */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      Soliqlar Tizimi Kesimi
+                    </h3>
+                    {monitoringLoading && (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-slate-400" />
+                    )}
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">Soliq nomi</th>
+                        <th className="px-4 py-2.5">Stavka</th>
+                        <th className="px-4 py-2.5">Baza</th>
+                        <th className="px-4 py-2.5 text-right">Summa</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(monitoringData?.taxBreakdown || []).map((tx: any) => (
+                        <tr key={tx.id}>
+                          <td className="px-4 py-2.5 font-semibold text-slate-900">{tx.name}</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-700">
+                            {tx.type === "fixed"
+                              ? `${Number(tx.rate).toLocaleString()} so'm/zakaz`
+                              : `${tx.rate}%`}
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-500">
+                            {tx.base === "platform_commission" ? "Platforma foydasi" : "Jami oborot"}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-bold text-rose-700 tabular-nums">
+                            {Number(tx.totalAmount || 0).toLocaleString()} so&apos;m
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-200">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      Pishiriqchi, Restoran va Sexchilar Kesimi
+                    </h3>
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">Toifa</th>
+                        <th className="px-4 py-2.5">Zakaz</th>
+                        <th className="px-4 py-2.5 text-right">Oborot</th>
+                        <th className="px-4 py-2.5 text-right">Sof foyda</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(monitoringData?.byCategory || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="px-4 py-8 text-center text-slate-400">
+                            Tanlangan davrda buyurtmalar yo&apos;q
+                          </td>
+                        </tr>
+                      ) : (
+                        (monitoringData?.byCategory || []).map((c: any) => (
+                          <tr key={c.category}>
+                            <td className="px-4 py-2.5 font-bold text-slate-900">{c.category}</td>
+                            <td className="px-4 py-2.5 tabular-nums text-slate-600">
+                              {c.ordersCount}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
+                              {Number(c.grossTurnover || 0).toLocaleString()} so&apos;m
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono font-bold tabular-nums text-emerald-700">
+                              {Number(c.netProfit || 0).toLocaleString()} so&apos;m
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Per-order Profit & Tax Ledger */}
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Buyurtmalar Bo&apos;yicha Foyda va Soliq Jurnali
+                  </h3>
+                  <span className="text-[11px] text-slate-400">Oxirgi 150 ta buyurtma</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2.5">Zakaz</th>
+                        <th className="px-4 py-2.5">Hamkor & Toifa</th>
+                        <th className="px-4 py-2.5 text-right">Oborot</th>
+                        <th className="px-4 py-2.5 text-right">Platforma</th>
+                        <th className="px-4 py-2.5 text-right">Soliq</th>
+                        <th className="px-4 py-2.5 text-right">Sof Foyda</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(monitoringData?.orders || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                            Tanlangan davrda buyurtmalar topilmadi
+                          </td>
+                        </tr>
+                      ) : (
+                        (monitoringData?.orders || []).map((ord: any) => (
+                          <tr key={ord.id}>
+                            <td className="px-4 py-2.5">
+                              <span className="font-mono font-bold text-slate-900 block">
+                                {ord.orderNumber}
+                              </span>
+                              <span className="text-[10.5px] text-slate-400">
+                                {new Date(ord.createdAt).toLocaleDateString("uz-UZ")} ·{" "}
+                                {ord.paymentStatus === "paid" ? "To'langan" : "Kutilmoqda"}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <span className="font-semibold text-slate-900 block">
+                                {ord.restaurantName}
+                              </span>
+                              <span className="text-[10.5px] text-slate-500">
+                                {ord.partnerCategory}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
+                              {Number(ord.grossTurnover || 0).toLocaleString()}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#5B2E10] font-semibold">
+                              +{Number(ord.platformCut || 0).toLocaleString()}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-rose-600">
+                              -{Number(ord.totalTaxes || 0).toLocaleString()}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono font-bold tabular-nums text-emerald-700">
+                              {Number(ord.netProfit || 0).toLocaleString()} so&apos;m
                             </td>
                           </tr>
                         ))
@@ -4335,6 +4948,266 @@ export default function AdminPanel({
                         />
                       </div>
                     </div>
+                    {/* Platforma Foyda (Komissiya) va Soliqlar Tizimi */}
+                    <div className="pt-4 border-t border-slate-200 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#5B2E10]">
+                          Monitoring: Platforma Foyda Kesishi & Soliqlar Tizimi
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setSection("monitoring")}
+                          className="text-[11px] font-semibold text-[#5B2E10] hover:underline cursor-pointer"
+                        >
+                          Monitoringni ochish →
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Oborotdan foyda olish usuli
+                          </label>
+                          <select
+                            value={settings.platformCommissionMode || "percent"}
+                            onChange={(e) =>
+                              setSettings({ ...settings, platformCommissionMode: e.target.value })
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold"
+                          >
+                            <option value="percent">Foiz (%) kesish</option>
+                            <option value="fixed">Aniq summa (so&apos;m)</option>
+                            <option value="both">Foiz (%) + Aniq summa</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Platforma foyda foizi (%)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            max={80}
+                            value={settings.platformCommissionPercent ?? 5}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                platformCommissionPercent: Number(e.target.value),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-amber-50/40 border border-amber-200 rounded-lg tabular-nums font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Har zakazdan aniq summa (so&apos;m)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={settings.platformCommissionFixed ?? 0}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                platformCommissionFixed: Math.max(0, Number(e.target.value)),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-amber-50/40 border border-amber-200 rounded-lg tabular-nums font-bold"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Asosiy soliq nomi
+                          </label>
+                          <input
+                            type="text"
+                            value={settings.turnoverTaxName ?? "Aylanma (oborot) solig'i"}
+                            onChange={(e) =>
+                              setSettings({ ...settings, turnoverTaxName: e.target.value })
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Oborot solig&apos;i (%)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            max={60}
+                            value={settings.turnoverTaxPercent ?? 4}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                turnoverTaxPercent: Number(e.target.value),
+                              })
+                            }
+                            className="w-full px-3 py-2 bg-rose-50/40 border border-rose-200 rounded-lg tabular-nums font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Soliq bazasi
+                          </label>
+                          <select
+                            value={settings.turnoverTaxBase || "gross_turnover"}
+                            onChange={(e) =>
+                              setSettings({ ...settings, turnoverTaxBase: e.target.value })
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold"
+                          >
+                            <option value="gross_turnover">Jami oborotdan (Aylanma)</option>
+                            <option value="platform_commission">Platforma foydasidan</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Custom Extra Taxes List */}
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
+                        <p className="text-[11px] font-bold text-slate-700">
+                          Qo&apos;shimcha Soliqlar / Majburiy To&apos;lovlar (QQS, Daromad solig&apos;i, Ekquiring)
+                        </p>
+                        {Array.isArray(settings.extraTaxesJson) &&
+                          settings.extraTaxesJson.length > 0 && (
+                            <div className="space-y-1.5">
+                              {settings.extraTaxesJson.map((tx: any) => (
+                                <div
+                                  key={tx.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-md px-3 py-1.5"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={tx.isActive !== false}
+                                      onChange={(e) => {
+                                        const next = (settings.extraTaxesJson || []).map((x: any) =>
+                                          x.id === tx.id
+                                            ? { ...x, isActive: e.target.checked }
+                                            : x
+                                        );
+                                        setSettings({ ...settings, extraTaxesJson: next });
+                                      }}
+                                    />
+                                    <span className="font-semibold text-slate-900">{tx.name}</span>
+                                    <span className="font-mono text-[11px] text-rose-700 font-bold">
+                                      {tx.type === "fixed"
+                                        ? `${Number(tx.rate).toLocaleString()} so'm/zakaz`
+                                        : `${tx.rate}%`}
+                                    </span>
+                                    <span className="text-[10.5px] text-slate-500">
+                                      ({tx.base === "platform_commission" ? "Foydadan" : "Oborotdan"})
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = (settings.extraTaxesJson || []).filter(
+                                        (x: any) => x.id !== tx.id
+                                      );
+                                      setSettings({ ...settings, extraTaxesJson: next });
+                                    }}
+                                    className="text-rose-600 hover:text-rose-800 p-1 cursor-pointer"
+                                    aria-label="O'chirish"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={newTaxDraft.name}
+                            onChange={(e) =>
+                              setNewTaxDraft((p) => ({ ...p, name: e.target.value }))
+                            }
+                            placeholder="Soliq nomi (masalan: QQS)"
+                            className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-slate-200 rounded-md"
+                          />
+                          <select
+                            value={newTaxDraft.type}
+                            onChange={(e) =>
+                              setNewTaxDraft((p) => ({
+                                ...p,
+                                type: e.target.value as "percent" | "fixed",
+                              }))
+                            }
+                            className="px-2 py-1.5 bg-white border border-slate-200 rounded-md"
+                          >
+                            <option value="percent">Foiz (%)</option>
+                            <option value="fixed">Aniq (so&apos;m)</option>
+                          </select>
+                          <select
+                            value={newTaxDraft.base}
+                            onChange={(e) =>
+                              setNewTaxDraft((p) => ({
+                                ...p,
+                                base: e.target.value as "gross_turnover" | "platform_commission",
+                              }))
+                            }
+                            disabled={newTaxDraft.type === "fixed"}
+                            className="px-2 py-1.5 bg-white border border-slate-200 rounded-md disabled:opacity-50"
+                          >
+                            <option value="gross_turnover">Oborotdan</option>
+                            <option value="platform_commission">Foydadan</option>
+                          </select>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            value={newTaxDraft.rate}
+                            onChange={(e) =>
+                              setNewTaxDraft((p) => ({ ...p, rate: e.target.value }))
+                            }
+                            placeholder="Stavka"
+                            className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-md tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cleanName = newTaxDraft.name.trim();
+                              if (!cleanName) {
+                                showToast("Soliq nomini kiriting");
+                                return;
+                              }
+                              const nextList = [
+                                ...(Array.isArray(settings.extraTaxesJson)
+                                  ? settings.extraTaxesJson
+                                  : []),
+                                {
+                                  id: `tax_${Date.now().toString(36)}`,
+                                  name: cleanName,
+                                  type: newTaxDraft.type,
+                                  rate: Number(newTaxDraft.rate || 0),
+                                  base: newTaxDraft.base,
+                                  isActive: true,
+                                },
+                              ];
+                              setSettings({ ...settings, extraTaxesJson: nextList });
+                              setNewTaxDraft({
+                                name: "",
+                                type: "percent",
+                                rate: "1",
+                                base: "gross_turnover",
+                              });
+                            }}
+                            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-semibold rounded-md inline-flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Qo&apos;shish</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
                     <button
                       type="submit"
                       className="px-4 py-2 bg-[#5B2E10] text-white font-semibold rounded-lg cursor-pointer"

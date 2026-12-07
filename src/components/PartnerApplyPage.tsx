@@ -27,6 +27,9 @@ const SPECIALTY_OPTIONS = [
 export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
   onBackToMarket,
 }) => {
+  const [partnerCategory, setPartnerCategory] = useState<"Pishiriqchi" | "Restoran" | "Sexchi">(
+    "Pishiriqchi"
+  );
   const [entityType, setEntityType] = useState<"YaTT" | "MChJ" | "Oilaviy">("YaTT");
   const [businessName, setBusinessName] = useState("");
   const [legalName, setLegalName] = useState("");
@@ -51,6 +54,7 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
   const [lookupResult, setLookupResult] = useState<{
     applicationCode: string;
     businessName: string;
+    partnerCategory?: string;
     entityType: string;
     status: string;
     createdAt: string;
@@ -60,7 +64,8 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
   // Dynamic SEO Head Sync for /hamkor-bolish
   useEffect(() => {
     const prevTitle = document.title;
-    document.title = "Hamkor bo'ling — SweetMarket Qandolatxona va Restoranlar Platformasi";
+    document.title =
+      "Hamkor bo'ling — Pishiriqchilar, Restoranlar va Qandolat Sexlari | SweetMarket";
 
     const canonicalHref = `${window.location.origin}/hamkor-bolish`;
     let canonical = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
@@ -73,12 +78,24 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
 
     const metaDesc = document.querySelector('meta[name="description"]');
     const prevDesc = metaDesc?.getAttribute("content") || "";
+    const applyDesc =
+      "SweetMarket hamkori bo'ling: pishiriqchilar, restoranlar va qandolat sexlari uchun AI tort buyurtmalari, rasmiy QR cheklar va himoyalangan kabinet.";
     if (metaDesc) {
-      metaDesc.setAttribute(
-        "content",
-        "SweetMarket hamkori bo'ling: qandolatxona, novvoyxona va tort studiyalari uchun tayyor mijozlar oqimi, AI buyurtmalar, rasmiy QR-kodli fiskal cheklar va himoyalangan kabinet."
-      );
+      metaDesc.setAttribute("content", applyDesc);
     }
+
+    let ogUrl = document.querySelector('meta[property="og:url"]') as HTMLMetaElement | null;
+    if (!ogUrl) {
+      ogUrl = document.createElement("meta");
+      ogUrl.setAttribute("property", "og:url");
+      document.head.appendChild(ogUrl);
+    }
+    ogUrl.setAttribute("content", window.location.origin + window.location.pathname);
+
+    const ogTitle = document.querySelector('meta[property="og:title"]');
+    if (ogTitle) ogTitle.setAttribute("content", document.title);
+    const ogDesc = document.querySelector('meta[property="og:description"]');
+    if (ogDesc) ogDesc.setAttribute("content", applyDesc);
 
     const faqScript = document.createElement("script");
     faqScript.type = "application/ld+json";
@@ -129,6 +146,7 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          partnerCategory,
           entityType,
           businessName: businessName.trim(),
           legalName: legalName.trim(),
@@ -256,18 +274,18 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
         <div className="grid items-center gap-10 lg:grid-cols-12">
           <div className="lg:col-span-6">
             <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-[#8E5B37]">
-              Qandolatxonalar va Tort Studiyalari uchun
+              Pishiriqchilar, Restoranlar va Qandolat Sexlari uchun
             </p>
             <h1
               className="text-4xl font-bold leading-[1.08] tracking-tight text-[#23140B] sm:text-5xl"
               style={{ fontFamily: "'Fraunces', serif" }}
             >
-              Qandolat biznesingizni raqamli savdo oqimiga ulang
+              Pishiriqchilik, restoran va sex biznesingizni savdoga ulang
             </h1>
             <p className="mt-5 max-w-xl text-base leading-relaxed text-[#5A4232]">
-              SweetMarket orqali tayyor mahsulotlar sotuvi, mijozlar AI studiyada yaratgan maxsus
-              buyurtma tort arizalari, QR-kodli rasmiy fiskal cheklar va adolatli hisob-kitoblarni
-              bitta himoyalangan kabinetda boshqaring.
+              SweetMarket orqali uy pishiriqchilari, restoran va kafelar hamda qandolat sexlari
+              (sexchilar) tayyor mahsulot sotuvi, mijozlar AI studiyada yaratgan tort buyurtmalari
+              va QR-kodli rasmiy cheklarni bitta himoyalangan kabinetda boshqaradi.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -532,7 +550,8 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
                 <div className="mt-3 rounded-xl border border-[#E6DCD0] bg-[#FAF6F0] p-3 text-xs">
                   <div className="flex items-center justify-between font-bold text-[#23140B]">
                     <span>
-                      {lookupResult.businessName} ({lookupResult.entityType})
+                      {lookupResult.businessName} ({lookupResult.partnerCategory || "Hamkor"} ·{" "}
+                      {lookupResult.entityType})
                     </span>
                     <span className="font-mono text-[#4B2510]">
                       {lookupResult.status === "approved"
@@ -618,6 +637,51 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-5">
+                  <div>
+                    <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-[#6E5645]">
+                      Hamkor yo&apos;nalishi (Kim sifatida qo&apos;shilasiz?) *
+                    </label>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      {[
+                        {
+                          id: "Pishiriqchi" as const,
+                          title: "Pishiriqchi",
+                          desc: "Uyda yoki studiyada pishiruvchi usta",
+                        },
+                        {
+                          id: "Restoran" as const,
+                          title: "Restoran / Kafe",
+                          desc: "Restoran va kafe shirinlik bo'limi",
+                        },
+                        {
+                          id: "Sexchi" as const,
+                          title: "Qandolat sexi (Sexchi)",
+                          desc: "Qandolat sexi va ishlab chiqarish",
+                        },
+                      ].map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setPartnerCategory(cat.id)}
+                          className={`rounded-xl border p-3 text-left transition ${
+                            partnerCategory === cat.id
+                              ? "border-[#4B2510] bg-[#4B2510] text-white"
+                              : "border-[#DFD3C5] bg-[#FAF6F0] text-[#4B2510] hover:bg-[#F3ECE2]"
+                          }`}
+                        >
+                          <span className="block text-xs font-bold">{cat.title}</span>
+                          <span
+                            className={`mt-0.5 block text-[10.5px] leading-snug ${
+                              partnerCategory === cat.id ? "text-amber-100" : "text-[#6E5645]"
+                            }`}
+                          >
+                            {cat.desc}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div>
                     <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-[#6E5645]">
                       Huquqiy shakl (YaTT / MChJ)

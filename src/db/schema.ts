@@ -1,5 +1,6 @@
 import {
   boolean,
+  doublePrecision,
   integer,
   jsonb,
   pgTable,
@@ -107,6 +108,7 @@ export const restaurants = pgTable("restaurants", {
   id: serial("id").primaryKey(),
   slug: text("slug").notNull().unique(),
   name: text("name").notNull(),
+  partnerCategory: text("partner_category").notNull().default("Restoran"), // Pishiriqchi | Restoran | Sexchi
   description: text("description"),
   address: text("address").notNull().default("Toshkent sh."),
   phone: text("phone"),
@@ -352,6 +354,25 @@ export const storeSettings = pgTable("store_settings", {
     .notNull()
     .default(["09:00 – 12:00", "12:00 – 15:00", "15:00 – 18:00", "18:00 – 21:00", "21:00 – 23:00"]),
   aiImageModel: text("ai_image_model").notNull().default("black-forest-labs/FLUX.1-schnell"),
+  platformCommissionMode: text("platform_commission_mode").notNull().default("percent"), // percent | fixed | both
+  platformCommissionPercent: doublePrecision("platform_commission_percent").notNull().default(5),
+  platformCommissionFixed: integer("platform_commission_fixed").notNull().default(0),
+  turnoverTaxName: text("turnover_tax_name").notNull().default("Aylanma (oborot) solig'i"),
+  turnoverTaxPercent: doublePrecision("turnover_tax_percent").notNull().default(4),
+  turnoverTaxBase: text("turnover_tax_base").notNull().default("gross_turnover"), // gross_turnover | platform_commission
+  extraTaxesJson: jsonb("extra_taxes_json")
+    .$type<
+      Array<{
+        id: string;
+        name: string;
+        type: "percent" | "fixed";
+        rate: number;
+        base: "gross_turnover" | "platform_commission";
+        isActive: boolean;
+      }>
+    >()
+    .notNull()
+    .default([]),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
@@ -506,6 +527,7 @@ export const partnerApplications = pgTable("partner_applications", {
   id: serial("id").primaryKey(),
   applicationCode: text("application_code").notNull().unique(),
   businessName: text("business_name").notNull(),
+  partnerCategory: text("partner_category").notNull().default("Pishiriqchi"), // Pishiriqchi | Restoran | Sexchi
   businessType: text("business_type").notNull().default("YaTT"), // YaTT | MChJ | Oilaviy
   legalName: text("legal_name").notNull(), // AES-256-GCM encrypted
   stirInn: text("stir_inn").notNull(), // AES-256-GCM encrypted

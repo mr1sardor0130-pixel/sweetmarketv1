@@ -57,7 +57,6 @@ import AdminPanel from "./components/AdminPanel";
 import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
-import CourierView from "./components/CourierView";
 import DesktopStorefront from "./components/DesktopStorefront";
 import OnboardingModal from "./components/OnboardingModal";
 import PartnerApplyPage from "./components/PartnerApplyPage";
@@ -176,15 +175,9 @@ function isPartnerApplyLocation(): boolean {
   return p === "/hamkor-bolish" || p === "/become-partner";
 }
 
-function isCourierLocation(): boolean {
-  if (typeof window === "undefined") return false;
-  const p = window.location.pathname.replace(/\/+$/, "");
-  return p === "/courier";
-}
-
 function getPartnerSlugFromLocation(): string | null {
   if (typeof window === "undefined") return null;
-  if (isAdminLocation() || isPartnerApplyLocation() || isCourierLocation()) return null;
+  if (isAdminLocation() || isPartnerApplyLocation()) return null;
   const rawPath = window.location.pathname.replace(/\/+$/, "");
   if (!rawPath || rawPath === "/") return null;
 
@@ -207,7 +200,6 @@ export default function App() {
   const { isDesktop, isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
   const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
-  const [isCourierRoute, setIsCourierRoute] = useState<boolean>(isCourierLocation);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
   const [activeTab, setActiveTab] = useState<string>("home");
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
@@ -399,7 +391,6 @@ export default function App() {
     const onPopState = () => {
       setIsAdminMode(isAdminLocation());
       setIsPartnerApplyRoute(isPartnerApplyLocation());
-      setIsCourierRoute(isCourierLocation());
       setPartnerSlug(getPartnerSlugFromLocation());
     };
     window.addEventListener("popstate", onPopState);
@@ -435,7 +426,6 @@ export default function App() {
       window.history.pushState({}, "", "/");
     }
     setIsPartnerApplyRoute(false);
-    setIsCourierRoute(false);
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
   };
@@ -835,6 +825,23 @@ export default function App() {
 
     init();
   }, []);
+
+  useEffect(() => {
+    if (isAdminMode || isPartnerApplyRoute || partnerSlug) return;
+    if (typeof window === "undefined") return;
+    const currentUrl = `${window.location.origin}${window.location.pathname === "/" ? "/" : window.location.pathname}`;
+    let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement("link");
+      canonical.rel = "canonical";
+      document.head.appendChild(canonical);
+    }
+    canonical.href = currentUrl;
+    const ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (ogUrl) {
+      ogUrl.content = currentUrl;
+    }
+  }, [isAdminMode, isPartnerApplyRoute, partnerSlug]);
 
   useEffect(() => {
     if (!showTelegramAuthModal || !telegramAuthSession?.sessionToken) return;
@@ -2248,10 +2255,6 @@ export default function App() {
     return <PartnerApplyPage onBackToMarket={exitSubPage} />;
   }
 
-  if (isCourierRoute) {
-    return <CourierView onExitCourier={exitSubPage} />;
-  }
-
   if (partnerSlug) {
     return <PartnerPortal slug={partnerSlug} onExitPortal={exitPartnerPortal} />;
   }
@@ -3414,6 +3417,17 @@ export default function App() {
                           }`}
                         >
                           <span>{r.name}</span>
+                          {r.partnerCategory && (
+                            <span
+                              className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${
+                                selectedRestaurantId === r.id
+                                  ? "bg-white/20 text-white"
+                                  : "bg-[#FAF6F0] text-[#7B5233]"
+                              }`}
+                            >
+                              {r.partnerCategory}
+                            </span>
+                          )}
                           {r.isVerified && <BadgeCheck className="w-3 h-3 text-sky-400 shrink-0" />}
                         </button>
                       ))}
@@ -5651,29 +5665,6 @@ export default function App() {
                     Arizalar
                   </span>
                 </button>
-              )}
-
-              {/* Courier Workspace Link (Only for couriers & admins) */}
-              {(userRole === "courier" || canAccessAdmin) && (
-                <a
-                  href="/courier"
-                  className="w-full p-3.5 rounded-[22px] bg-white border-2 border-emerald-200 text-emerald-950 shadow-xs flex items-center justify-between gap-3 cursor-pointer hover:bg-emerald-50 transition"
-                >
-                  <div className="flex items-center gap-3 text-left min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                      <Truck className="w-4.5 h-4.5" />
-                    </div>
-                    <div className="min-w-0">
-                      <h4 className="text-xs font-black truncate">Kuryer Kabineti</h4>
-                      <p className="text-[10px] text-emerald-700 truncate">
-                        Yetkazib berish buyurtmalarini boshqarish
-                      </p>
-                    </div>
-                  </div>
-                  <span className="text-[10px] font-black bg-emerald-700 text-white px-3 py-1.5 rounded-xl shrink-0">
-                    Kirish
-                  </span>
-                </a>
               )}
 
               {/* Admin-Only Web Brauzer CRM Launch Card (Hidden from normal customers & guests) */}

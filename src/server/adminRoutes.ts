@@ -1635,12 +1635,16 @@ export function createAdminRouter() {
           ? encryptField(req.body.fiscalTerminalId.trim().slice(0, 60))
           : null;
       const vatRate = [0, 12, 15].includes(Number(req.body?.vatRate)) ? Number(req.body.vatRate) : 0;
+      const partnerCategory = ["Pishiriqchi", "Restoran", "Sexchi"].includes(req.body?.partnerCategory)
+        ? String(req.body.partnerCategory)
+        : "Restoran";
 
       const created = await db
         .insert(restaurants)
         .values({
           slug,
           name,
+          partnerCategory,
           description,
           address,
           phone,
@@ -1775,6 +1779,9 @@ export function createAdminRouter() {
       }
       if (req.body?.vatRate != null && [0, 12, 15].includes(Number(req.body.vatRate))) {
         patch.vatRate = Number(req.body.vatRate);
+      }
+      if (["Pishiriqchi", "Restoran", "Sexchi"].includes(req.body?.partnerCategory)) {
+        patch.partnerCategory = String(req.body.partnerCategory);
       }
 
       const updated = await db
@@ -2325,6 +2332,71 @@ export function createAdminRouter() {
       ) {
         patch.aiImageModel = req.body.aiImageModel;
       }
+      if (
+        typeof req.body?.platformCommissionMode === "string" &&
+        ["percent", "fixed", "both"].includes(req.body.platformCommissionMode)
+      ) {
+        patch.platformCommissionMode = req.body.platformCommissionMode;
+      }
+      if (req.body?.platformCommissionPercent !== undefined) {
+        const val = Number(req.body.platformCommissionPercent);
+        if (!Number.isFinite(val) || val < 0 || val > 80) {
+          return res.status(400).json({ error: "Platforma foyda foizi 0% dan 80% gacha bo'lishi kerak." });
+        }
+        patch.platformCommissionPercent = Math.round(val * 100) / 100;
+      }
+      if (req.body?.platformCommissionFixed !== undefined) {
+        const check = parseStrictInt(req.body.platformCommissionFixed, {
+          min: 0,
+          max: 5_000_000,
+          fieldLabel: "Har buyurtmadan olinadigan aniq summa",
+        });
+        if (!check.ok) {
+          return res.status(400).json({ error: check.error });
+        }
+        patch.platformCommissionFixed = check.value;
+      }
+      if (typeof req.body?.turnoverTaxName === "string" && req.body.turnoverTaxName.trim()) {
+        patch.turnoverTaxName = req.body.turnoverTaxName.trim().slice(0, 80);
+      }
+      if (req.body?.turnoverTaxPercent !== undefined) {
+        const val = Number(req.body.turnoverTaxPercent);
+        if (!Number.isFinite(val) || val < 0 || val > 60) {
+          return res.status(400).json({ error: "Aylanma soliq stavkasi 0% dan 60% gacha bo'lishi kerak." });
+        }
+        patch.turnoverTaxPercent = Math.round(val * 100) / 100;
+      }
+      if (
+        typeof req.body?.turnoverTaxBase === "string" &&
+        ["gross_turnover", "platform_commission"].includes(req.body.turnoverTaxBase)
+      ) {
+        patch.turnoverTaxBase = req.body.turnoverTaxBase;
+      }
+      if (Array.isArray(req.body?.extraTaxesJson)) {
+        const sanitizedTaxes = req.body.extraTaxesJson
+          .slice(0, 20)
+          .map((item: any, idx: number) => {
+            const name = String(item?.name || "").trim().slice(0, 80);
+            if (!name) return null;
+            const type = item?.type === "fixed" ? "fixed" : "percent";
+            const rawRate = Number(item?.rate ?? 0);
+            const rate =
+              type === "percent"
+                ? Math.max(0, Math.min(60, Math.round((Number.isFinite(rawRate) ? rawRate : 0) * 100) / 100))
+                : Math.max(0, Math.min(5_000_000, Math.round(Number.isFinite(rawRate) ? rawRate : 0)));
+            const base = item?.base === "platform_commission" ? "platform_commission" : "gross_turnover";
+            return {
+              id: String(item?.id || `tax_${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) || `tax_${idx + 1}`,
+              name,
+              type,
+              rate,
+              base,
+              isActive: item?.isActive !== false,
+            };
+          })
+          .filter(Boolean);
+        patch.extraTaxesJson = sanitizedTaxes;
+      }
 
       let updated;
       if (rows.length > 0) {
@@ -2863,7 +2935,10 @@ export function createAdminRouter() {
         .values({
           slug: protectedSlug,
           name: appRow.businessName,
-          description: appRow.description || `${appRow.businessType} rasmiy hamkori`,
+          partnerCategory: appRow.partnerCategory || "Pishiriqchi",
+          description:
+            appRow.description ||
+            `${appRow.partnerCategory || "Pishiriqchi"} (${appRow.businessType}) rasmiy hamkori`,
           address: appRow.cityAddress,
           phone: decryptedPhone || null,
           specialties: Array.isArray(appRow.specialties) ? appRow.specialties : ["Tortlar"],
@@ -3044,6 +3119,263 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Run reminders error:", error);
       res.status(500).json({ error: "Eslatmalarni tekshirib bo'lmadi." });
+    }
+  });
+
+  // Financial Monitoring: Turnover, Configured Commission Markup (%/Fixed), Taxes & Net Profit
+  router.get("/monitoring", async (req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const period = String(req.query.period || "30d");
+      const statusMode = String(req.query.statusMode || "active"); // active | paid
+      const fromParam = typeof req.query.from === "string" ? req.query.from : "";
+      const toParam = typeof req.query.to === "string" ? req.query.to : "";
+
+      const now = new Date();
+      let startDate: Date | null = null;
+      let endDate: Date | null = null;
+
+      if (period === "today") {
+        startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      } else if (period === "7d") {
+        startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      } else if (period === "30d") {
+        startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+      } else if (period === "month") {
+        startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      } else if (period === "custom") {
+        if (fromParam) {
+          const parsed = new Date(`${fromParam}T00:00:00`);
+          if (!Number.isNaN(parsed.getTime())) startDate = parsed;
+        }
+        if (toParam) {
+          const parsed = new Date(`${toParam}T23:59:59.999`);
+          if (!Number.isNaN(parsed.getTime())) endDate = parsed;
+        }
+      }
+
+      const [settingsRows, allOrders, allRestaurants] = await Promise.all([
+        db.select().from(storeSettings).limit(1),
+        db.select().from(orders).orderBy(desc(orders.createdAt)),
+        db.select().from(restaurants),
+      ]);
+
+      const cfg = settingsRows[0] || ({} as any);
+      const commissionMode: "percent" | "fixed" | "both" =
+        cfg.platformCommissionMode === "fixed"
+          ? "fixed"
+          : cfg.platformCommissionMode === "both"
+          ? "both"
+          : "percent";
+      const commissionPercent = Number(cfg.platformCommissionPercent ?? cfg.serviceFeePercent ?? 5);
+      const commissionFixed = Number(cfg.platformCommissionFixed ?? 0);
+      const turnoverTaxName = String(cfg.turnoverTaxName || "Aylanma (oborot) solig'i");
+      const turnoverTaxPercent = Number(cfg.turnoverTaxPercent ?? 4);
+      const turnoverTaxBase: "gross_turnover" | "platform_commission" =
+        cfg.turnoverTaxBase === "platform_commission" ? "platform_commission" : "gross_turnover";
+      const extraTaxes: Array<{
+        id: string;
+        name: string;
+        type: "percent" | "fixed";
+        rate: number;
+        base: "gross_turnover" | "platform_commission";
+        isActive: boolean;
+      }> = Array.isArray(cfg.extraTaxesJson) ? cfg.extraTaxesJson : [];
+
+      const restMap = new Map(allRestaurants.map((r) => [r.id, r]));
+
+      const filteredOrders = allOrders.filter((o) => {
+        if (o.status === "cancelled") return false;
+        if (statusMode === "paid" && o.paymentStatus !== "paid" && o.status !== "completed") {
+          return false;
+        }
+        const dt = new Date(o.createdAt);
+        if (startDate && dt < startDate) return false;
+        if (endDate && dt > endDate) return false;
+        return true;
+      });
+
+      const cancelledCount = allOrders.filter((o) => {
+        if (o.status !== "cancelled") return false;
+        const dt = new Date(o.createdAt);
+        if (startDate && dt < startDate) return false;
+        if (endDate && dt > endDate) return false;
+        return true;
+      }).length;
+
+      let grossTurnover = 0;
+      let itemsGross = 0;
+      let deliveryCollected = 0;
+      let serviceFeeCollected = 0;
+      let platformRevenueTotal = 0;
+      let turnoverTaxTotal = 0;
+      let extraTaxesTotal = 0;
+      let partnerShareTotal = 0;
+
+      const extraTaxAccumulator = new Map<
+        string,
+        { id: string; name: string; type: string; rate: number; base: string; totalAmount: number }
+      >();
+      for (const tx of extraTaxes) {
+        if (tx.isActive) {
+          extraTaxAccumulator.set(tx.id, {
+            id: tx.id,
+            name: tx.name,
+            type: tx.type,
+            rate: Number(tx.rate || 0),
+            base: tx.base,
+            totalAmount: 0,
+          });
+        }
+      }
+
+      const categoryMap = new Map<
+        string,
+        { category: string; ordersCount: number; grossTurnover: number; platformRevenue: number; totalTaxes: number; netProfit: number }
+      >();
+      for (const cat of ["Pishiriqchi", "Restoran", "Sexchi", "SweetMarket"]) {
+        categoryMap.set(cat, {
+          category: cat,
+          ordersCount: 0,
+          grossTurnover: 0,
+          platformRevenue: 0,
+          totalTaxes: 0,
+          netProfit: 0,
+        });
+      }
+
+      const orderRows = filteredOrders.map((ord) => {
+        const rest = ord.restaurantId ? restMap.get(ord.restaurantId) : null;
+        const categoryName = rest?.partnerCategory || "SweetMarket";
+
+        const gross = Number(ord.totalAmount || 0);
+        const subtotalItems = Number(ord.subtotalAmount || 0) + Number(ord.birthdayExtrasTotal || 0);
+        const delivery = Number(ord.deliveryFee || 0);
+        const collectedSvc = Number(ord.serviceFee || 0);
+
+        let platformCut = 0;
+        if (commissionMode === "percent") {
+          platformCut = Math.round(gross * (commissionPercent / 100));
+        } else if (commissionMode === "fixed") {
+          platformCut = commissionFixed;
+        } else {
+          platformCut = Math.round(gross * (commissionPercent / 100)) + commissionFixed;
+        }
+
+        const turnoverBaseAmt = turnoverTaxBase === "platform_commission" ? platformCut : gross;
+        const turnoverTaxAmt = Math.round(turnoverBaseAmt * (turnoverTaxPercent / 100));
+
+        let orderExtraTaxAmt = 0;
+        for (const tx of extraTaxes) {
+          if (!tx.isActive) continue;
+          const baseAmt = tx.base === "platform_commission" ? platformCut : gross;
+          const amt =
+            tx.type === "percent"
+              ? Math.round(baseAmt * (Number(tx.rate || 0) / 100))
+              : Math.round(Number(tx.rate || 0));
+          orderExtraTaxAmt += amt;
+          const acc = extraTaxAccumulator.get(tx.id);
+          if (acc) acc.totalAmount += amt;
+        }
+
+        const orderTotalTaxes = turnoverTaxAmt + orderExtraTaxAmt;
+        const orderNetProfit = platformCut - orderTotalTaxes;
+        const partnerShare = Math.max(0, gross - platformCut - delivery);
+
+        grossTurnover += gross;
+        itemsGross += subtotalItems;
+        deliveryCollected += delivery;
+        serviceFeeCollected += collectedSvc;
+        platformRevenueTotal += platformCut;
+        turnoverTaxTotal += turnoverTaxAmt;
+        extraTaxesTotal += orderExtraTaxAmt;
+        partnerShareTotal += partnerShare;
+
+        const catBucket =
+          categoryMap.get(categoryName) ||
+          categoryMap.get("SweetMarket")!;
+        catBucket.ordersCount += 1;
+        catBucket.grossTurnover += gross;
+        catBucket.platformRevenue += platformCut;
+        catBucket.totalTaxes += orderTotalTaxes;
+        catBucket.netProfit += orderNetProfit;
+
+        return {
+          id: ord.id,
+          orderNumber: ord.orderNumber,
+          createdAt: ord.createdAt,
+          status: ord.status,
+          paymentStatus: ord.paymentStatus,
+          paymentMethod: ord.paymentMethod,
+          restaurantName: rest?.name || "SweetMarket",
+          partnerCategory: categoryName,
+          grossTurnover: gross,
+          deliveryFee: delivery,
+          collectedServiceFee: collectedSvc,
+          platformCut,
+          turnoverTax: turnoverTaxAmt,
+          extraTaxes: orderExtraTaxAmt,
+          totalTaxes: orderTotalTaxes,
+          netProfit: orderNetProfit,
+          partnerShare,
+        };
+      });
+
+      const totalTaxes = turnoverTaxTotal + extraTaxesTotal;
+      const netProfit = platformRevenueTotal - totalTaxes;
+      const profitMarginPercent =
+        grossTurnover > 0 ? Math.round((netProfit / grossTurnover) * 10000) / 100 : 0;
+
+      const taxBreakdown = [
+        {
+          id: "turnover_tax",
+          name: turnoverTaxName,
+          type: "percent",
+          rate: turnoverTaxPercent,
+          base: turnoverTaxBase,
+          totalAmount: turnoverTaxTotal,
+        },
+        ...Array.from(extraTaxAccumulator.values()),
+      ];
+
+      res.json({
+        period,
+        statusMode,
+        summary: {
+          ordersCount: filteredOrders.length,
+          cancelledCount,
+          grossTurnover,
+          itemsGross,
+          deliveryCollected,
+          serviceFeeCollected,
+          platformRevenue: platformRevenueTotal,
+          turnoverTaxTotal,
+          extraTaxesTotal,
+          totalTaxes,
+          netProfit,
+          profitMarginPercent,
+          partnerShareTotal,
+          avgOrderValue:
+            filteredOrders.length > 0 ? Math.round(grossTurnover / filteredOrders.length) : 0,
+        },
+        taxBreakdown,
+        byCategory: Array.from(categoryMap.values()).filter((c) => c.ordersCount > 0 || c.category !== "SweetMarket"),
+        orders: orderRows.slice(0, 150),
+        config: {
+          platformCommissionMode: commissionMode,
+          platformCommissionPercent: commissionPercent,
+          platformCommissionFixed: commissionFixed,
+          turnoverTaxName,
+          turnoverTaxPercent,
+          turnoverTaxBase,
+          extraTaxesJson: extraTaxes,
+        },
+      });
+    } catch (error) {
+      console.error("Admin monitoring error:", error);
+      res.status(500).json({ error: "Monitoring ma'lumotlarini hisoblab bo'lmadi." });
     }
   });
 
