@@ -7,6 +7,7 @@ import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts
 import {
   adminCredentials,
   aiCakes,
+  apiKeys,
   auditLogs,
   banners,
   birthdayReminders,
@@ -3411,6 +3412,72 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Admin monitoring error:", error);
       res.status(500).json({ error: "Monitoring ma'lumotlarini hisoblab bo'lmadi." });
+    }
+  });
+
+  // Native Android & Partner API Keys Management
+  router.get("/api-keys", requireAdmin, async (_req, res) => {
+    try {
+      const db = getDb();
+      const rows = await db.select().from(apiKeys).orderBy(desc(apiKeys.createdAt));
+      res.json({ ok: true, apiKeys: rows });
+    } catch (err) {
+      console.error("List API keys error:", err);
+      res.status(500).json({ ok: false, error: "API kalitlarini yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/api-keys", requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const { name, bundleId, rateLimitPerMinute } = req.body || {};
+      const keyName = String(name || "Android Native App").trim();
+      const bId = String(bundleId || "uz.sweetmarket.app").trim();
+      const limit = Math.max(10, Math.min(2000, Number(rateLimitPerMinute || 120)));
+
+      const randomToken = "sm_live_" + crypto.randomBytes(16).toString("hex");
+      const db = getDb();
+      const inserted = await db.insert(apiKeys).values({
+        key: randomToken,
+        name: keyName,
+        bundleId: bId,
+        rateLimitPerMinute: limit,
+        isActive: true,
+      }).returning();
+
+      await logAudit(
+        (req as any).adminSession?.label || "Admin",
+        "CREATE_API_KEY",
+        "api_key",
+        inserted[0]?.id != null ? String(inserted[0].id) : null,
+        `Created API key: ${keyName} (${bId})`
+      );
+
+      res.json({ ok: true, apiKey: inserted[0] });
+    } catch (err) {
+      console.error("Create API key error:", err);
+      res.status(500).json({ ok: false, error: "API kalitini yaratib bo'lmadi." });
+    }
+  });
+
+  router.delete("/api-keys/:id", requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const keyId = Number(req.params.id) || 0;
+      if (!keyId || keyId <= 0) {
+        return res.status(400).json({ ok: false, error: "Noto'g'ri API kalit ID." });
+      }
+      const db = getDb();
+      await db.delete(apiKeys).where(eq(apiKeys.id, keyId));
+      await logAudit(
+        (req as any).adminSession?.label || "Admin",
+        "DELETE_API_KEY",
+        "api_key",
+        String(keyId),
+        `Revoked API key ID ${keyId}`
+      );
+      res.json({ ok: true, message: "API kaliti muvaffaqiyatli o'chirildi." });
+    } catch (err) {
+      console.error("Delete API key error:", err);
+      res.status(500).json({ ok: false, error: "API kalitini o'chirib bo'lmadi." });
     }
   });
 

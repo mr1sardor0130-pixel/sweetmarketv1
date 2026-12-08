@@ -557,3 +557,14 @@ export const partnerApplications = pgTable("partner_applications", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+export const apiKeys = pgTable("api_keys", {
+  id: serial("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  name: text("name").notNull(),
+  bundleId: text("bundle_id").notNull().default("uz.sweetmarket.app"),
+  rateLimitPerMinute: integer("rate_limit_per_minute").notNull().default(120),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+

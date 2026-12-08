@@ -677,6 +677,27 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     `;
     await sql`ALTER TABLE partner_applications ADD COLUMN IF NOT EXISTS partner_category TEXT NOT NULL DEFAULT 'Pishiriqchi'`;
 
+    await sql`
+      CREATE TABLE IF NOT EXISTS api_keys (
+        id SERIAL PRIMARY KEY,
+        key TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        bundle_id TEXT NOT NULL DEFAULT 'uz.sweetmarket.app',
+        rate_limit_per_minute INTEGER NOT NULL DEFAULT 120,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    const apiKeyCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM api_keys`;
+    if (Number((apiKeyCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
+      await sql`
+        INSERT INTO api_keys (key, name, bundle_id, rate_limit_per_minute, is_active)
+        VALUES ('sm_live_android_dev_key_2026', 'Kotlin Android Native App Key', 'uz.sweetmarket.app', 180, TRUE)
+        ON CONFLICT (key) DO NOTHING
+      `;
+    }
+
     // Seed categories if empty
     const catCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM categories`;
     if (Number((catCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
