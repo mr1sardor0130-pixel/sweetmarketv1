@@ -892,11 +892,11 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
                       </span>
                       <p className="text-[11px] text-[#7D6655]">
                         Ariza yuborish orqali siz{" "}
-                        <a href="/offer" target="_blank" rel="noreferrer" className="font-bold text-[#4B2510] underline">
+                        <a href="/offer" className="font-bold text-[#4B2510] underline">
                           Ommaviy oferta
                         </a>{" "}
                         va{" "}
-                        <a href="/privacy" target="_blank" rel="noreferrer" className="font-bold text-[#4B2510] underline">
+                        <a href="/privacy" className="font-bold text-[#4B2510] underline">
                           Maxfiylik siyosati
                         </a>{" "}
                         shartlariga rozilik bildirasiz.

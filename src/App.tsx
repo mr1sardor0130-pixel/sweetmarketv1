@@ -218,7 +218,6 @@ export default function App() {
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
   const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
   const [legalRoute, setLegalRoute] = useState<LegalDocKind | null>(getLegalDocFromLocation);
-  const [activeLegalModal, setActiveLegalModal] = useState<LegalDocKind | null>(null);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
   const [activeTab, setActiveTab] = useState<string>("home");
   const [detailProductId, setDetailProductId] = useState<string | null>(null);
@@ -461,6 +460,19 @@ export default function App() {
     setLegalRoute(null);
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
+  };
+
+  const openLegalDocPage = (doc: LegalDocKind, e?: React.MouseEvent) => {
+    if (e) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+    }
+    const nextPath = doc === "privacy" ? "/privacy" : "/offer";
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", nextPath);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    setLegalRoute(doc);
   };
 
   const scrollViewportToTop = () => {
@@ -2701,8 +2713,8 @@ export default function App() {
     return (
       <LegalDocumentView
         initialDoc={legalRoute}
-        mode="page"
         storeSettings={storeSettings}
+        onBack={exitSubPage}
         onDocChange={(doc) => {
           setLegalRoute(doc);
           if (typeof window !== "undefined") {
@@ -3335,7 +3347,7 @@ export default function App() {
           preferredAiRestaurantId={preferredAiRestaurantId}
           setPreferredAiRestaurantId={setPreferredAiRestaurantId}
           readyCartPrepMinutes={readyCartPrepMinutes}
-          onOpenLegalDoc={(doc) => setActiveLegalModal(doc)}
+          onOpenLegalDoc={openLegalDocPage}
           detailProduct={activeDetailProduct}
           detailRestaurant={activeDetailRestaurant}
           portfolioRestaurant={activePortfolioRestaurant}
@@ -5374,21 +5386,21 @@ export default function App() {
                     </button>
                     <p className="text-[10px] text-center text-gray-500 pt-1 leading-relaxed">
                       Buyurtma berish orqali{" "}
-                      <button
-                        type="button"
-                        onClick={() => setActiveLegalModal("offer")}
+                      <a
+                        href="/offer"
+                        onClick={(e) => openLegalDocPage("offer", e)}
                         className="font-bold text-[#5B2E10] underline cursor-pointer"
                       >
                         Ommaviy oferta
-                      </button>{" "}
+                      </a>{" "}
                       va{" "}
-                      <button
-                        type="button"
-                        onClick={() => setActiveLegalModal("privacy")}
+                      <a
+                        href="/privacy"
+                        onClick={(e) => openLegalDocPage("privacy", e)}
                         className="font-bold text-[#5B2E10] underline cursor-pointer"
                       >
                         Maxfiylik siyosati
-                      </button>{" "}
+                      </a>{" "}
                       shartlariga rozilik bildirasiz.
                     </p>
                   </div>
@@ -6626,20 +6638,20 @@ export default function App() {
                   </a>
                 </div>
                 <div className="flex items-center justify-center gap-4 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setActiveLegalModal("privacy")}
+                  <a
+                    href="/privacy"
+                    onClick={(e) => openLegalDocPage("privacy", e)}
                     className="font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2 cursor-pointer"
                   >
                     Maxfiylik siyosati
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveLegalModal("offer")}
+                  </a>
+                  <a
+                    href="/offer"
+                    onClick={(e) => openLegalDocPage("offer", e)}
                     className="font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2 cursor-pointer"
                   >
                     Ommaviy oferta
-                  </button>
+                  </a>
                 </div>
               </div>
             </div>
@@ -6882,16 +6894,6 @@ export default function App() {
             </button>
           </div>
         </div>
-      )}
-
-      {activeLegalModal && (
-        <LegalDocumentView
-          initialDoc={activeLegalModal}
-          mode="modal"
-          storeSettings={storeSettings}
-          onClose={() => setActiveLegalModal(null)}
-          onDocChange={(doc) => setActiveLegalModal(doc)}
-        />
       )}
     </>
   );

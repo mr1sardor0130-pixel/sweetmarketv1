@@ -6,7 +6,6 @@ import {
   FileText,
   Printer,
   ShieldCheck,
-  X,
 } from "lucide-react";
 import {
   LegalDocumentsPayload,
@@ -18,17 +17,15 @@ export type LegalDocKind = "privacy" | "offer";
 
 interface LegalDocumentViewProps {
   initialDoc: LegalDocKind;
-  mode?: "page" | "modal";
   storeSettings?: Partial<StoreSettingsData> | null;
-  onClose?: () => void;
+  onBack?: () => void;
   onDocChange?: (doc: LegalDocKind) => void;
 }
 
 export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
   initialDoc,
-  mode = "page",
   storeSettings,
-  onClose,
+  onBack,
   onDocChange,
 }) => {
   const [activeDoc, setActiveDoc] = useState<LegalDocKind>(initialDoc);
@@ -74,8 +71,10 @@ export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
     setActiveDoc(next);
     if (onDocChange) {
       onDocChange(next);
-    } else if (mode === "page" && typeof window !== "undefined") {
+    } else if (typeof window !== "undefined") {
       window.history.replaceState(null, "", next === "privacy" ? "/privacy" : "/offer");
+    }
+    if (typeof document !== "undefined") {
       document.title =
         next === "privacy"
           ? `Maxfiylik siyosati | ${legal.storeName}`
@@ -115,9 +114,13 @@ export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
       <div className="border-b border-[#EFE7DC] bg-[#FAF6F0] px-5 py-5 sm:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleSwitchDoc("privacy")}
+            <a
+              href="/privacy"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                handleSwitchDoc("privacy");
+              }}
               className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
                 activeDoc === "privacy"
                   ? "bg-[#4B2510] text-white shadow-sm"
@@ -126,10 +129,14 @@ export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
             >
               <ShieldCheck className="h-4 w-4" />
               Maxfiylik siyosati
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSwitchDoc("offer")}
+            </a>
+            <a
+              href="/offer"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                handleSwitchDoc("offer");
+              }}
               className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
                 activeDoc === "offer"
                   ? "bg-[#4B2510] text-white shadow-sm"
@@ -138,14 +145,14 @@ export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
             >
               <FileText className="h-4 w-4" />
               Ommaviy oferta
-            </button>
+            </a>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleCopyLink}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#DFD3C5] bg-white px-3 py-2 text-xs font-semibold text-[#4B2510] hover:bg-[#F5EFE6]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#DFD3C5] bg-white px-3 py-2 text-xs font-semibold text-[#4B2510] hover:bg-[#F5EFE6] cursor-pointer"
             >
               {copied ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : <Copy className="h-3.5 w-3.5" />}
               {copied ? "Nusxalandi" : "Havola"}
@@ -153,21 +160,11 @@ export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="hidden sm:inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#DFD3C5] bg-white px-3 py-2 text-xs font-semibold text-[#4B2510] hover:bg-[#F5EFE6]"
+              className="hidden sm:inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#DFD3C5] bg-white px-3 py-2 text-xs font-semibold text-[#4B2510] hover:bg-[#F5EFE6] cursor-pointer"
             >
               <Printer className="h-3.5 w-3.5" />
               Chop etish / PDF
             </button>
-            {mode === "modal" && onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Yopish"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#DFD3C5] bg-white text-[#4B2510] hover:bg-[#F5EFE6]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
           </div>
         </div>
 
@@ -263,30 +260,31 @@ export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
     </div>
   );
 
-  if (mode === "modal") {
-    return (
-      <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55 p-3 sm:p-6 backdrop-blur-sm">
-        <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-[26px]">
-          {contentCard}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-[#23140B]">
       <header className="sticky top-0 z-30 border-b border-[#E6DCD0] bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <a
             href="/"
+            onClick={(e) => {
+              if (!onBack || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              onBack();
+            }}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#DFD3C5] bg-[#FAF6F0] px-3.5 py-2 text-xs font-bold text-[#4B2510] hover:bg-[#F2EAE0]"
           >
             <ArrowLeft className="h-4 w-4" />
-            Do'konga qaytish
+            Do&apos;konga qaytish
           </a>
-          <div className="flex items-center gap-2 text-xs font-bold text-[#6E5645]">
+          <div className="flex items-center gap-3 text-xs font-bold text-[#6E5645]">
+            <a href="/privacy" onClick={(e) => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); handleSwitchDoc("privacy"); } }} className="hover:text-[#4B2510] hover:underline hidden sm:inline">
+              Maxfiylik
+            </a>
+            <a href="/offer" onClick={(e) => { if (!e.metaKey && !e.ctrlKey) { e.preventDefault(); handleSwitchDoc("offer"); } }} className="hover:text-[#4B2510] hover:underline hidden sm:inline">
+              Oferta
+            </a>
             <a href="/hamkor-bolish" className="hover:text-[#4B2510] hover:underline">
-              Hamkor bo'lish
+              Hamkor bo&apos;lish
             </a>
           </div>
         </div>

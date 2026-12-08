@@ -294,7 +294,7 @@ export interface DesktopStorefrontProps {
   preferredAiRestaurantId: number | null;
   setPreferredAiRestaurantId: (id: number | null) => void;
   readyCartPrepMinutes: number;
-  onOpenLegalDoc: (doc: "privacy" | "offer") => void;
+  onOpenLegalDoc: (doc: "privacy" | "offer", e?: React.MouseEvent) => void;
   detailProduct: Product | null;
   detailRestaurant: PartnerRestaurant | null;
   portfolioRestaurant: PartnerRestaurant | null;
@@ -1341,21 +1341,27 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
             </button>
             <p className="text-[11px] text-center text-[#6E5647] leading-relaxed">
               Tasdiqlash orqali{" "}
-              <button
-                type="button"
-                onClick={() => onOpenLegalDoc("offer")}
+              <a
+                href="/offer"
+                onClick={(e) => {
+                  setIsCartDrawerOpen(false);
+                  onOpenLegalDoc("offer", e);
+                }}
                 className="font-semibold text-[#4B2510] underline cursor-pointer"
               >
                 Ommaviy oferta
-              </button>{" "}
+              </a>{" "}
               va{" "}
-              <button
-                type="button"
-                onClick={() => onOpenLegalDoc("privacy")}
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  setIsCartDrawerOpen(false);
+                  onOpenLegalDoc("privacy", e);
+                }}
                 className="font-semibold text-[#4B2510] underline cursor-pointer"
               >
                 Maxfiylik siyosati
-              </button>{" "}
+              </a>{" "}
               bilan tanishganingizni tasdiqlaysiz.
             </p>
           </div>
@@ -4020,20 +4026,20 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               >
                 Hamkor bo&apos;ling
               </a>
-              <button
-                type="button"
-                onClick={() => onOpenLegalDoc("privacy")}
+              <a
+                href="/privacy"
+                onClick={(e) => onOpenLegalDoc("privacy", e)}
                 className="text-amber-200 hover:text-white underline cursor-pointer text-[12.5px]"
               >
                 Maxfiylik siyosati
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenLegalDoc("offer")}
+              </a>
+              <a
+                href="/offer"
+                onClick={(e) => onOpenLegalDoc("offer", e)}
                 className="text-amber-200 hover:text-white underline cursor-pointer text-[12.5px]"
               >
                 Ommaviy oferta
-              </button>
+              </a>
               {canAccessAdmin && (
                 <button
                   type="button"
@@ -4050,10 +4056,18 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
           <div className="max-w-[1380px] mx-auto px-8 py-4 flex flex-wrap items-center justify-between gap-3 text-[12px] text-[#A8927D]">
             <span>© {new Date().getFullYear()} {storeSettings.storeName}. Barcha huquqlar himoyalangan.</span>
             <div className="flex items-center gap-4">
-              <a href="/privacy" className="hover:text-white underline">
+              <a
+                href="/privacy"
+                onClick={(e) => onOpenLegalDoc("privacy", e)}
+                className="hover:text-white underline"
+              >
                 Maxfiylik siyosati
               </a>
-              <a href="/offer" className="hover:text-white underline">
+              <a
+                href="/offer"
+                onClick={(e) => onOpenLegalDoc("offer", e)}
+                className="hover:text-white underline"
+              >
                 Ommaviy oferta
               </a>
               <span>TolovGo.uz · Payme · Click · Uzum · Uzcard / Humo</span>
