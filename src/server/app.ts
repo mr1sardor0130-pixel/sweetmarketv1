@@ -1311,6 +1311,10 @@ export function createApiApp() {
         typeof req.body?.customTitle === "string"
           ? req.body.customTitle.trim().slice(0, 120)
           : null;
+      const rawQty = Number(req.body?.quantity);
+      const requestedQty = Number.isFinite(rawQty)
+        ? Math.max(1, Math.min(20, Math.floor(rawQty)))
+        : 1;
 
       await ensureDatabaseReady();
       const db = getDb();
@@ -1428,7 +1432,7 @@ export function createApiApp() {
           .limit(1);
 
         if (existing.length > 0) {
-          const nextQty = Math.min(50, availableStock, existing[0].quantity + 1);
+          const nextQty = Math.min(50, availableStock, existing[0].quantity + requestedQty);
           const updated = await db
             .update(cartItems)
             .set({ quantity: nextQty, unitPrice: resolvedPrice })
@@ -1446,13 +1450,16 @@ export function createApiApp() {
         if (existingAi.length > 0) {
           const updated = await db
             .update(cartItems)
-            .set({ quantity: Math.min(20, existingAi[0].quantity + 1), unitPrice: resolvedPrice })
+            .set({ quantity: Math.min(20, existingAi[0].quantity + requestedQty), unitPrice: resolvedPrice })
             .where(eq(cartItems.id, existingAi[0].id))
             .returning();
           return res.json({ item: updated[0] });
         }
       }
 
+      const initialQty = resolvedProductId
+        ? Math.min(50, availableStock, requestedQty)
+        : Math.min(20, requestedQty);
       const inserted = await db
         .insert(cartItems)
         .values({
@@ -1462,7 +1469,7 @@ export function createApiApp() {
           customTitle: resolvedTitle,
           imageUrl: resolvedImage,
           unitPrice: resolvedPrice,
-          quantity: 1,
+          quantity: initialQty,
         })
         .returning();
       res.json({ item: inserted[0] });

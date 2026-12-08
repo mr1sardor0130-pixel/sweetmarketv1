@@ -63,6 +63,8 @@ import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView"
 import OnboardingModal from "./components/OnboardingModal";
 import PartnerApplyPage from "./components/PartnerApplyPage";
 import PartnerPortal from "./components/PartnerPortal";
+import ProductDetailView, { BrandNavigationTarget } from "./components/ProductDetailView";
+import RestaurantPortfolioView from "./components/RestaurantPortfolioView";
 import { downloadOfficialReceiptPdf } from "./lib/receiptPdf";
 import { toSafeHref } from "./lib/safeUrl";
 import {
@@ -219,6 +221,11 @@ export default function App() {
   const [activeLegalModal, setActiveLegalModal] = useState<LegalDocKind | null>(null);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
   const [activeTab, setActiveTab] = useState<string>("home");
+  const [detailProductId, setDetailProductId] = useState<string | null>(null);
+  const [portfolioTarget, setPortfolioTarget] = useState<BrandNavigationTarget | null>(null);
+  const [viewHistory, setViewHistory] = useState<
+    Array<{ tab: string; detailProductId: string | null; portfolioTarget: BrandNavigationTarget | null }>
+  >([]);
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
   const [dbConnected, setDbConnected] = useState<boolean>(true);
 
@@ -384,11 +391,11 @@ export default function App() {
   const [activeDraftId, setActiveDraftId] = useState<number | null>(null);
   const [isSavingDraft, setIsSavingDraft] = useState<boolean>(false);
 
-  // Guides, Mobile Quick Product Customizer & Gemini AI Confectionery Advisor
+  // Guides & Gemini AI Confectionery Advisor
   const [showHomeGuide, setShowHomeGuide] = useState<boolean>(false);
   const [showStudioGuide, setShowStudioGuide] = useState<boolean>(false);
   const [showCartGuide, setShowCartGuide] = useState<boolean>(false);
-  const [selectedMobileProduct, setSelectedMobileProduct] = useState<Product | null>(null);
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
   const [geminiAdvisorPrompt, setGeminiAdvisorPrompt] = useState<string>("");
   const [geminiAdvisorReply, setGeminiAdvisorReply] = useState<string>("");
   const [isAskingGemini, setIsAskingGemini] = useState<boolean>(false);
@@ -455,6 +462,128 @@ export default function App() {
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
   };
+
+  const scrollViewportToTop = () => {
+    if (isDesktop && typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else if (mobileScrollRef.current) {
+      mobileScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const resolveRestaurantForBrand = (target: BrandNavigationTarget): PartnerRestaurant => {
+    if (target.restaurantId && Number(target.restaurantId) > 0) {
+      const byId = restaurantsList.find((r) => Number(r.id) === Number(target.restaurantId));
+      if (byId) return byId;
+    }
+    const norm = String(target.sellerName || "").trim().toLowerCase();
+    const byName = restaurantsList.find((r) => r.name.trim().toLowerCase() === norm);
+    if (byName) return byName;
+
+    return {
+      id: target.restaurantId && Number(target.restaurantId) > 0 ? Number(target.restaurantId) : -1,
+      slug: "",
+      name: target.sellerName || "Hamkor qandolatxona",
+      partnerCategory: "Qandolatxona",
+      description:
+        "SweetMarket hamkor qandolatxona va mualliflik shirinliklar ustaxonasi. Har bir mahsulot sifat nazoratidan o'tgan.",
+      address: "Toshkent shahri",
+      phone: storeSettings.supportPhone,
+      logoUrl: target.sellerLogoUrl ?? null,
+      bannerImageUrl: null,
+      isVerified: Boolean(target.sellerVerified),
+      workingHours: storeSettings.workingHours,
+      isAcceptingOrders: true,
+      minOrderAmount: 0,
+      pickupAddressNote: null,
+      selfDeliveryEnabled: true,
+      customDeliveryHoursMin: 3,
+      acceptsCustomAiCakes: true,
+      specialties: ["Tortlar", "Pishiriqlar", "Sovg'a to'plamlari"],
+      rating: "4.9",
+      isActive: true,
+    };
+  };
+
+  const resolveBrandForProduct = (p: Product): BrandNavigationTarget => {
+    const matched = p.restaurantId
+      ? restaurantsList.find((r) => Number(r.id) === Number(p.restaurantId))
+      : restaurantsList.find(
+          (r) => r.name.trim().toLowerCase() === String(p.seller || "").trim().toLowerCase()
+        );
+    return {
+      restaurantId: matched?.id ?? p.restaurantId ?? null,
+      sellerName: matched?.name || p.seller || "Hamkor qandolatxona",
+      sellerLogoUrl: p.sellerLogoUrl || matched?.logoUrl || null,
+      sellerVerified: Boolean(matched?.isVerified ?? p.sellerVerified),
+    };
+  };
+
+  const getBrandInitials = (name: string) => {
+    const parts = String(name || "SM")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return String(name || "SM").slice(0, 2).toUpperCase();
+  };
+
+  const openProductPage = (product: Product) => {
+    setViewHistory((prev) => [
+      ...prev.slice(-9),
+      { tab: activeTab, detailProductId, portfolioTarget },
+    ]);
+    setDetailProductId(product.id);
+    setActiveTab("product_detail");
+    requestAnimationFrame(scrollViewportToTop);
+  };
+
+  const openRestaurantPortfolio = (target: BrandNavigationTarget) => {
+    setViewHistory((prev) => [
+      ...prev.slice(-9),
+      { tab: activeTab, detailProductId, portfolioTarget },
+    ]);
+    setPortfolioTarget(target);
+    setActiveTab("store_portfolio");
+    requestAnimationFrame(scrollViewportToTop);
+  };
+
+  const handleNavigateBack = () => {
+    setViewHistory((prev) => {
+      if (prev.length === 0) {
+        setDetailProductId(null);
+        setPortfolioTarget(null);
+        setActiveTab("home");
+        return prev;
+      }
+      const last = prev[prev.length - 1];
+      setDetailProductId(last.detailProductId);
+      setPortfolioTarget(last.portfolioTarget);
+      setActiveTab(last.tab);
+      return prev.slice(0, -1);
+    });
+    requestAnimationFrame(scrollViewportToTop);
+  };
+
+  const handleOrderAiCakeAtStore = (restaurantId: number | null, restaurantName: string) => {
+    if (restaurantId && restaurantId > 0) {
+      setPreferredAiRestaurantId(restaurantId);
+      setSelectedQuoteRestaurantId(restaurantId);
+    }
+    setActiveTab("ai_cake");
+    showToastMsg(`${restaurantName} tanlandi — AI tort dizaynini yarating!`);
+    requestAnimationFrame(scrollViewportToTop);
+  };
+
+  const activeDetailProduct = detailProductId
+    ? productsList.find((p) => p.id === detailProductId) || null
+    : null;
+  const activeDetailRestaurant = activeDetailProduct
+    ? resolveRestaurantForBrand(resolveBrandForProduct(activeDetailProduct))
+    : null;
+  const activePortfolioRestaurant = portfolioTarget
+    ? resolveRestaurantForBrand(portfolioTarget)
+    : null;
 
   const aiCakeEligibleRestaurants = restaurantsList.filter(
     (r) => r.isActive && r.isAcceptingOrders !== false && Boolean(r.acceptsCustomAiCakes)
@@ -1525,15 +1654,18 @@ export default function App() {
     unitPrice = 145000,
     image = DEFAULT_FOOD_IMAGE,
     productId?: string,
-    extra?: { aiCakeId?: number; reorderOrderId?: number }
+    extra?: { aiCakeId?: number; reorderOrderId?: number; quantity?: number }
   ) => {
+    const qtyToAdd = Number.isFinite(Number(extra?.quantity))
+      ? Math.max(1, Math.min(20, Math.floor(Number(extra?.quantity))))
+      : 1;
     const tempId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const snapshotPrev = cartItemsList;
     setCartItemsList((prev) => {
       const idx = prev.findIndex((i) => i.name === productName);
       if (idx >= 0) {
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + 1 };
+        copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + qtyToAdd };
         return copy;
       }
       return [
@@ -1545,7 +1677,7 @@ export default function App() {
           name: productName,
           image,
           unitPrice,
-          quantity: 1,
+          quantity: qtyToAdd,
         },
       ];
     });
@@ -1566,6 +1698,7 @@ export default function App() {
           reorderOrderId: extra?.reorderOrderId ?? null,
           customTitle: productName,
           imageUrl: image,
+          quantity: qtyToAdd,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -2997,184 +3130,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Mobile Product Quick Customizer Modal (Ready Cake Inscription + Birthday Extras) */}
-      {selectedMobileProduct && (
-        <div
-          onClick={() => setSelectedMobileProduct(null)}
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white w-full max-w-md rounded-t-[28px] sm:rounded-[28px] shadow-2xl border border-[#EADBC9] max-h-[88vh] overflow-y-auto no-scrollbar animate-slideUp"
-          >
-            <div className="relative h-48 bg-[#FAF6F0]">
-              <img
-                src={selectedMobileProduct.image}
-                alt={selectedMobileProduct.name}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-              <button
-                type="button"
-                onClick={() => setSelectedMobileProduct(null)}
-                aria-label="Yopish"
-                className="absolute top-3 right-3 w-8 h-8 rounded-full bg-white/90 text-[#3B1B0B] flex items-center justify-center shadow-sm cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-5 space-y-4">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] flex items-center gap-1">
-                  <span>{selectedMobileProduct.category} · {selectedMobileProduct.seller}</span>
-                  {selectedMobileProduct.sellerVerified && (
-                    <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                  )}
-                </p>
-                <h3 className="text-lg font-black text-gray-900 mt-1">{selectedMobileProduct.name}</h3>
-                <p className="text-xs text-gray-600 mt-1 tabular-nums">
-                  {selectedMobileProduct.rating} ★ · {selectedMobileProduct.weight || "1.0 kg"} ·{" "}
-                  {selectedMobileProduct.prepTime || `${storeSettings.readyCakeMinMinutes ?? 45} daqiqa`}
-                </p>
-                {selectedMobileProduct.description && (
-                  <p className="text-xs text-gray-600 leading-relaxed mt-2">
-                    {selectedMobileProduct.description}
-                  </p>
-                )}
-              </div>
-
-              <div className="bg-[#FAF8F5] border border-[#EADBC9] rounded-2xl p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-extrabold text-[#5B2E10]">
-                    Tort ustiga ism / tabrik yozuvi (ixtiyoriy)
-                  </label>
-                  <span className="text-[10px] text-gray-500 tabular-nums">
-                    {cakeInscription.length}/40
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  maxLength={40}
-                  value={cakeInscription}
-                  onChange={(e) => setCakeInscription(e.target.value)}
-                  placeholder="Masalan: Aziza 25 yosh! yoki Tug'ilgan kuning bilan!"
-                  className="w-full bg-white border border-[#E7D5C3] rounded-xl px-3 py-2 text-xs font-medium"
-                />
-                <div className="flex flex-wrap gap-1.5">
-                  {BIRTHDAY_INSCRIPTION_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setCakeInscription(preset)}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-semibold border transition cursor-pointer ${
-                        cakeInscription === preset
-                          ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                          : "bg-white text-[#5B2E10] border-[#E7D5C3] hover:bg-amber-50"
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="pt-1 border-t border-[#EADBC9]">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[10.5px] font-bold text-gray-700">
-                      Bayram qo&apos;shimchalari (sham, otkritka...)
-                    </span>
-                    {birthdayExtrasSummary.totalAmount > 0 && (
-                      <span className="text-[10.5px] font-extrabold text-[#6F3A17] tabular-nums">
-                        +{birthdayExtrasSummary.totalAmount.toLocaleString()} so&apos;m
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {BIRTHDAY_EXTRAS.map((extra) => {
-                      const selected = birthdayExtras.includes(extra.id);
-                      return (
-                        <button
-                          key={extra.id}
-                          type="button"
-                          onClick={() => toggleBirthdayExtra(extra.id)}
-                          className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition cursor-pointer tabular-nums ${
-                            selected
-                              ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                              : "bg-white text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
-                          }`}
-                        >
-                          {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-2 border-t border-gray-100 gap-3">
-                <div>
-                  <span className="block text-[10px] font-bold uppercase text-gray-400">Narxi</span>
-                  <span className="text-base font-black text-[#5B2E10] tabular-nums">
-                    {(
-                      selectedMobileProduct.price +
-                      (birthdayExtrasSummary.totalAmount > 0 ? birthdayExtrasSummary.totalAmount : 0)
-                    ).toLocaleString()}{" "}
-                    so&apos;m
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (cakeInscription.trim() || birthdayExtras.length > 0) {
-                      setShowCartBirthdayExtras(true);
-                    }
-                    await addToCart(
-                      selectedMobileProduct.name,
-                      selectedMobileProduct.price,
-                      selectedMobileProduct.image,
-                      selectedMobileProduct.id
-                    );
-                    setSelectedMobileProduct(null);
-                  }}
-                  className="flex-1 py-3 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-xs font-extrabold rounded-2xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <ShoppingBag className="w-4 h-4" />
-                  <span>Savatga qo&apos;shish</span>
-                </button>
-              </div>
-
-              {(() => {
-                const prodRevs = reviewsList.filter(
-                  (r) =>
-                    Number(r.productId) === Number(selectedMobileProduct.id) ||
-                    (selectedMobileProduct.restaurantId &&
-                      Number(r.restaurantId) === Number(selectedMobileProduct.restaurantId))
-                );
-                if (prodRevs.length === 0) return null;
-                return (
-                  <div className="pt-3 border-t border-gray-100 space-y-2">
-                    <h4 className="text-[11px] font-black text-[#5B2E10] uppercase tracking-wider">
-                      Xaridorlar sharhlari ({prodRevs.length})
-                    </h4>
-                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                      {prodRevs.slice(0, 5).map((rev) => (
-                        <div key={rev.id} className="p-2.5 rounded-xl bg-[#FAF8F5] border border-[#EADBC9] text-[11px]">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-gray-900">{rev.authorName || "Xaridor"}</span>
-                            <span className="font-bold text-amber-600 tabular-nums">{rev.rating} ★</span>
-                          </div>
-                          {rev.comment && <p className="text-gray-600 mt-0.5">{rev.comment}</p>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          </div>
-        </div>
-      )}
-
-
       {isDesktop ? (
         <DesktopStorefront
           activeTab={activeTab}
@@ -3381,6 +3336,13 @@ export default function App() {
           setPreferredAiRestaurantId={setPreferredAiRestaurantId}
           readyCartPrepMinutes={readyCartPrepMinutes}
           onOpenLegalDoc={(doc) => setActiveLegalModal(doc)}
+          detailProduct={activeDetailProduct}
+          detailRestaurant={activeDetailRestaurant}
+          portfolioRestaurant={activePortfolioRestaurant}
+          onOpenProductPage={openProductPage}
+          onOpenRestaurantPortfolio={openRestaurantPortfolio}
+          onNavigateBack={handleNavigateBack}
+          onOrderAiCakeAtStore={handleOrderAiCakeAtStore}
         />
       ) : (
         <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
@@ -3535,7 +3497,10 @@ export default function App() {
         </header>
 
         {/* Scrollable Middle Content Layer */}
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain no-scrollbar pb-5">
+        <div
+          ref={mobileScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain no-scrollbar pb-5"
+        >
 
           {/* TAB CONTENT: HOME vs SEARCH vs AI CAKE vs PROFILE */}
           {activeTab === "home" && (
@@ -3684,19 +3649,42 @@ export default function App() {
               <section>
                 {restaurantsList.length > 0 && (
                   <div className="mb-4">
-                    <div className="flex items-center justify-between mb-2 px-0.5">
+                    <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
                       <h2 className="text-[14px] font-extrabold text-gray-900 tracking-tight">
                         Hamkor do&apos;konlar
                       </h2>
-                      {selectedRestaurantId !== null && (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedRestaurantId(null)}
-                          className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
-                        >
-                          Barcha do&apos;konlar
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {selectedRestaurantId !== null && (() => {
+                          const chosen = restaurantsList.find((r) => r.id === selectedRestaurantId);
+                          if (!chosen) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openRestaurantPortfolio({
+                                  restaurantId: chosen.id,
+                                  sellerName: chosen.name,
+                                  sellerLogoUrl: chosen.logoUrl,
+                                  sellerVerified: chosen.isVerified,
+                                })
+                              }
+                              className="text-[11px] font-bold text-white bg-[#5B2E10] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <span>Sahifasi</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                          );
+                        })()}
+                        {selectedRestaurantId !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRestaurantId(null)}
+                            className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
+                          >
+                            Barchasi
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                       <button
@@ -3717,24 +3705,31 @@ export default function App() {
                           onClick={() =>
                             setSelectedRestaurantId(selectedRestaurantId === r.id ? null : r.id)
                           }
-                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap border inline-flex items-center gap-1 transition cursor-pointer ${
+                          className={`pl-2 pr-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap border inline-flex items-center gap-1.5 transition cursor-pointer ${
                             selectedRestaurantId === r.id
                               ? "bg-[#5B2E10] text-white border-[#5B2E10]"
                               : "bg-white text-gray-700 border-[#E7D5C3]"
                           }`}
                         >
-                          <span>{r.name}</span>
-                          {r.partnerCategory && (
+                          {r.logoUrl ? (
+                            <img
+                              src={r.logoUrl}
+                              alt={r.name}
+                              referrerPolicy="no-referrer"
+                              className="w-5 h-5 rounded-full object-cover border border-amber-200/60 shrink-0"
+                            />
+                          ) : (
                             <span
-                              className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${
+                              className={`w-5 h-5 rounded-full text-[9px] font-black flex items-center justify-center shrink-0 ${
                                 selectedRestaurantId === r.id
                                   ? "bg-white/20 text-white"
-                                  : "bg-[#FAF6F0] text-[#7B5233]"
+                                  : "bg-[#F4ECE2] text-[#5B2E10]"
                               }`}
                             >
-                              {r.partnerCategory}
+                              {getBrandInitials(r.name)}
                             </span>
                           )}
+                          <span>{r.name}</span>
                           {r.isVerified && <BadgeCheck className="w-3 h-3 text-sky-400 shrink-0" />}
                         </button>
                       ))}
@@ -3830,12 +3825,14 @@ export default function App() {
                   </div>
                 ) : filteredProducts.length > 0 ? (
                   <div className="grid grid-cols-2 gap-3.5">
-                    {filteredProducts.map((p, idx) => (
+                    {filteredProducts.map((p, idx) => {
+                      const brandTarget = resolveBrandForProduct(p);
+                      return (
                       <article
                         key={p.id}
-                        onClick={() => setSelectedMobileProduct(p)}
+                        onClick={() => openProductPage(p)}
                         style={{ animationDelay: `${idx * 420}ms` }}
-                        className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[195px] relative overflow-hidden shadow-[0_12px_24px_-6px_rgba(77,36,9,0.4)] border-2 border-amber-200/50 ring-1 ring-white/25 flex flex-col justify-between group cursor-pointer"
+                        className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[202px] relative overflow-hidden shadow-[0_12px_24px_-6px_rgba(77,36,9,0.4)] border-2 border-amber-200/50 ring-1 ring-white/25 flex flex-col justify-between group cursor-pointer"
                       >
                         <img
                           src={p.image}
@@ -3873,12 +3870,35 @@ export default function App() {
 
                         <div className="relative z-10 pt-8">
                           <h3 className="font-extrabold text-white text-[13.5px] leading-tight truncate drop-shadow-xs">{p.name}</h3>
-                          <p className="text-[10.5px] text-amber-200/90 font-medium mt-0.5 inline-flex items-center gap-1 max-w-full">
-                            <span className="truncate">{p.seller}</span>
-                            {p.sellerVerified && <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />}
-                          </p>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openRestaurantPortfolio(brandTarget);
+                            }}
+                            className="mt-1 inline-flex items-center gap-1.5 max-w-full text-left hover:underline cursor-pointer group/brand"
+                          >
+                            {brandTarget.sellerLogoUrl ? (
+                              <img
+                                src={brandTarget.sellerLogoUrl}
+                                alt={brandTarget.sellerName}
+                                referrerPolicy="no-referrer"
+                                className="w-4 h-4 rounded-full object-cover border border-amber-200/70 shrink-0 bg-white"
+                              />
+                            ) : (
+                              <span className="w-4 h-4 rounded-full bg-amber-200 text-[#4D2409] text-[8px] font-black flex items-center justify-center shrink-0">
+                                {getBrandInitials(brandTarget.sellerName)}
+                              </span>
+                            )}
+                            <span className="text-[10.5px] text-amber-200/95 font-semibold truncate">
+                              {brandTarget.sellerName}
+                            </span>
+                            {brandTarget.sellerVerified && (
+                              <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />
+                            )}
+                          </button>
                           <div className="flex items-center justify-between mt-2">
-                            <span className="font-black text-amber-200 text-[13px] tabular-nums drop-shadow-xs">{p.price.toLocaleString()} so'm</span>
+                            <span className="font-black text-amber-200 text-[13px] tabular-nums drop-shadow-xs">{p.price.toLocaleString()} so&apos;m</span>
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -3892,7 +3912,8 @@ export default function App() {
                           </div>
                         </div>
                       </article>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="bg-white rounded-[26px] p-6 border border-[#EADBC9] text-center space-y-2.5">
@@ -4002,12 +4023,14 @@ export default function App() {
 
               {filteredProducts.length > 0 ? (
                 <div className="grid grid-cols-2 gap-3.5 pt-1">
-                  {filteredProducts.map((p, idx) => (
+                  {filteredProducts.map((p, idx) => {
+                    const brandTarget = resolveBrandForProduct(p);
+                    return (
                     <div
                       key={p.id}
-                      onClick={() => setSelectedMobileProduct(p)}
+                      onClick={() => openProductPage(p)}
                       style={{ animationDelay: `${idx * 380}ms` }}
-                      className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[180px] relative overflow-hidden border-2 border-amber-200/50 shadow-[0_10px_22px_-6px_rgba(77,36,9,0.38)] flex flex-col justify-between group cursor-pointer"
+                      className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[190px] relative overflow-hidden border-2 border-amber-200/50 shadow-[0_10px_22px_-6px_rgba(77,36,9,0.38)] flex flex-col justify-between group cursor-pointer"
                     >
                       <img
                         src={p.image}
@@ -4040,11 +4063,34 @@ export default function App() {
 
                       <div className="relative z-10 pt-8">
                         <h4 className="font-extrabold text-xs truncate text-white">{p.name}</h4>
-                        <p className="text-[10px] text-amber-200/85 font-medium inline-flex items-center gap-1 max-w-full">
-                          <span className="truncate">{p.seller}</span>
-                          {p.sellerVerified && <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />}
-                        </p>
-                        <p className="text-xs font-black text-amber-200 mt-1 tabular-nums">{p.price.toLocaleString()} so'm</p>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openRestaurantPortfolio(brandTarget);
+                          }}
+                          className="mt-1 inline-flex items-center gap-1.5 max-w-full text-left hover:underline cursor-pointer"
+                        >
+                          {brandTarget.sellerLogoUrl ? (
+                            <img
+                              src={brandTarget.sellerLogoUrl}
+                              alt={brandTarget.sellerName}
+                              referrerPolicy="no-referrer"
+                              className="w-4 h-4 rounded-full object-cover border border-amber-200/70 shrink-0 bg-white"
+                            />
+                          ) : (
+                            <span className="w-4 h-4 rounded-full bg-amber-200 text-[#4D2409] text-[8px] font-black flex items-center justify-center shrink-0">
+                              {getBrandInitials(brandTarget.sellerName)}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-amber-200/95 font-semibold truncate">
+                            {brandTarget.sellerName}
+                          </span>
+                          {brandTarget.sellerVerified && (
+                            <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />
+                          )}
+                        </button>
+                        <p className="text-xs font-black text-amber-200 mt-1 tabular-nums">{p.price.toLocaleString()} so&apos;m</p>
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -4056,7 +4102,8 @@ export default function App() {
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="bg-white rounded-3xl p-6 text-center border border-[#EFEAE2] shadow-xs">
@@ -5803,13 +5850,18 @@ export default function App() {
                       const prodPrep = p.prepTime || "35 daqiqa";
                       const prodTags = p.tags || ["Halol", "Yangi", "Premium"];
 
+                      const brandTarget = resolveBrandForProduct(p);
                       return (
                         <article
                           key={p.id}
                           className="bg-white rounded-[26px] p-4 border border-[#EADBC9] shadow-[0_8px_20px_-8px_rgba(77,36,9,0.16)] space-y-3"
                         >
                           <div className="flex items-start gap-3">
-                            <div className="relative w-20 h-20 rounded-2xl overflow-hidden shrink-0 border border-amber-100 shadow-xs">
+                            <button
+                              type="button"
+                              onClick={() => openProductPage(p)}
+                              className="relative w-20 h-20 rounded-2xl overflow-hidden shrink-0 border border-amber-100 shadow-xs cursor-pointer"
+                            >
                               <img
                                 src={p.image}
                                 alt={p.name}
@@ -5820,16 +5872,20 @@ export default function App() {
                                 <Star className="w-2.5 h-2.5 text-amber-500 fill-amber-500" />
                                 <span className="text-[9.5px] font-black text-gray-900 tabular-nums">{p.rating}</span>
                               </div>
-                            </div>
+                            </button>
 
                             <div className="flex-1 min-w-0">
                               <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => openProductPage(p)}
+                                  className="min-w-0 text-left cursor-pointer"
+                                >
                                   <span className="inline-block text-[9.5px] font-extrabold uppercase tracking-wide text-[#6F3A17] bg-amber-50 border border-amber-200/70 px-2 py-0.5 rounded-full mb-1">
                                     {p.category}
                                   </span>
-                                  <h3 className="font-black text-sm text-gray-900 leading-snug">{p.name}</h3>
-                                </div>
+                                  <h3 className="font-black text-sm text-gray-900 leading-snug hover:underline">{p.name}</h3>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => toggleFavorite(p.id)}
@@ -5841,11 +5897,26 @@ export default function App() {
                               </div>
 
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[10.5px] text-gray-500 font-semibold">
-                                <span className="inline-flex items-center gap-1">
-                                  <ChefHat className="w-3 h-3 text-[#6F3A17]" />
-                                  <span>{p.seller}</span>
-                                  {p.sellerVerified && <BadgeCheck className="w-3 h-3 text-sky-600 shrink-0" />}
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openRestaurantPortfolio(brandTarget)}
+                                  className="inline-flex items-center gap-1.5 text-[#5B2E10] font-bold hover:underline cursor-pointer"
+                                >
+                                  {brandTarget.sellerLogoUrl ? (
+                                    <img
+                                      src={brandTarget.sellerLogoUrl}
+                                      alt={brandTarget.sellerName}
+                                      referrerPolicy="no-referrer"
+                                      className="w-4 h-4 rounded-full object-cover border border-[#E7D5C3] shrink-0"
+                                    />
+                                  ) : (
+                                    <span className="w-4 h-4 rounded-full bg-[#5B2E10] text-amber-100 text-[8px] font-black flex items-center justify-center shrink-0">
+                                      {getBrandInitials(brandTarget.sellerName)}
+                                    </span>
+                                  )}
+                                  <span>{brandTarget.sellerName}</span>
+                                  {brandTarget.sellerVerified && <BadgeCheck className="w-3 h-3 text-sky-600 shrink-0" />}
+                                </button>
                                 <span className="inline-flex items-center gap-1">
                                   <Clock className="w-3 h-3 text-emerald-600" />
                                   {prodPrep}
@@ -5978,10 +6049,13 @@ export default function App() {
                       </button>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
-                      {recommendedItems.map((rec) => (
+                      {recommendedItems.map((rec) => {
+                        const recBrand = resolveBrandForProduct(rec);
+                        return (
                         <div
                           key={rec.id}
-                          className="bg-white rounded-[22px] p-3 border border-[#EADBC9] shadow-2xs flex flex-col justify-between space-y-2"
+                          onClick={() => openProductPage(rec)}
+                          className="bg-white rounded-[22px] p-3 border border-[#EADBC9] shadow-2xs flex flex-col justify-between space-y-2 cursor-pointer"
                         >
                           <div className="relative h-24 rounded-xl overflow-hidden">
                             <img
@@ -5992,7 +6066,10 @@ export default function App() {
                             />
                             <button
                               type="button"
-                              onClick={() => toggleFavorite(rec.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFavorite(rec.id);
+                              }}
                               aria-label="Saqlash"
                               className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-white/90 text-[#6F3A17] flex items-center justify-center shadow-xs hover:bg-amber-100 transition cursor-pointer"
                             >
@@ -6001,12 +6078,35 @@ export default function App() {
                           </div>
                           <div>
                             <h4 className="font-extrabold text-xs text-gray-900 truncate">{rec.name}</h4>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openRestaurantPortfolio(recBrand);
+                              }}
+                              className="mt-0.5 inline-flex items-center gap-1 max-w-full text-[10px] font-semibold text-[#6F3A17] hover:underline cursor-pointer"
+                            >
+                              {recBrand.sellerLogoUrl ? (
+                                <img
+                                  src={recBrand.sellerLogoUrl}
+                                  alt={recBrand.sellerName}
+                                  referrerPolicy="no-referrer"
+                                  className="w-3.5 h-3.5 rounded-full object-cover shrink-0"
+                                />
+                              ) : (
+                                <span className="w-3.5 h-3.5 rounded-full bg-[#5B2E10] text-amber-100 text-[7px] font-black flex items-center justify-center shrink-0">
+                                  {getBrandInitials(recBrand.sellerName)}
+                                </span>
+                              )}
+                              <span className="truncate">{recBrand.sellerName}</span>
+                            </button>
                             <p className="text-[11px] font-black text-[#6F3A17] mt-0.5 tabular-nums">
-                              {rec.price.toLocaleString()} so'm
+                              {rec.price.toLocaleString()} so&apos;m
                             </p>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </section>
                 )}
@@ -6543,6 +6643,52 @@ export default function App() {
                 </div>
               </div>
             </div>
+          )}
+
+          {activeTab === "product_detail" && activeDetailProduct && (
+            <ProductDetailView
+              product={activeDetailProduct}
+              restaurant={activeDetailRestaurant}
+              allProducts={productsList}
+              reviewsList={reviewsList}
+              storeSettings={storeSettings}
+              isDesktop={false}
+              isFavorite={Boolean(favorites[activeDetailProduct.id])}
+              favorites={favorites}
+              onToggleFavorite={toggleFavorite}
+              cakeInscription={cakeInscription}
+              setCakeInscription={setCakeInscription}
+              birthdayExtras={birthdayExtras}
+              toggleBirthdayExtra={toggleBirthdayExtra}
+              birthdayExtrasTotal={birthdayExtrasSummary.totalAmount}
+              onAddToCart={async (prod, qty) => {
+                if (cakeInscription.trim() || birthdayExtras.length > 0) {
+                  setShowCartBirthdayExtras(true);
+                }
+                await addToCart(prod.name, prod.price, prod.image, prod.id, { quantity: qty });
+              }}
+              onBack={handleNavigateBack}
+              onOpenRestaurantPortfolio={openRestaurantPortfolio}
+              onSelectProduct={openProductPage}
+            />
+          )}
+
+          {activeTab === "store_portfolio" && activePortfolioRestaurant && (
+            <RestaurantPortfolioView
+              restaurant={activePortfolioRestaurant}
+              productsList={productsList}
+              reviewsList={reviewsList}
+              categoriesList={categoriesList}
+              favorites={favorites}
+              onToggleFavorite={toggleFavorite}
+              onSelectProduct={openProductPage}
+              onAddToCart={async (prod) => {
+                await addToCart(prod.name, prod.price, prod.image, prod.id);
+              }}
+              onOrderAiCakeHere={handleOrderAiCakeAtStore}
+              onBack={handleNavigateBack}
+              isDesktop={false}
+            />
           )}
         </div>
 

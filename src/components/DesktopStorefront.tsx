@@ -49,7 +49,6 @@ import {
 import {
   ALLOWED_ONLINE_PAYMENTS,
   BIRTHDAY_EXTRAS,
-  BIRTHDAY_INSCRIPTION_PRESETS,
   GIFT_GENDER_OPTIONS,
   GIFT_RECIPIENT_OPTIONS,
 } from "../lib/cakeRules";
@@ -57,6 +56,8 @@ import { toSafeHref } from "../lib/safeUrl";
 import AiCakeStudioWizard from "./AiCakeStudioWizard";
 import BirthdayRemindersCard from "./BirthdayRemindersCard";
 import CakeDesignerPreview from "./CakeDesignerPreview";
+import ProductDetailView, { BrandNavigationTarget } from "./ProductDetailView";
+import RestaurantPortfolioView from "./RestaurantPortfolioView";
 import type {
   ActiveCheckoutPromo,
   AiCakeDraftRecord,
@@ -147,7 +148,7 @@ export interface DesktopStorefrontProps {
     unitPrice?: number,
     image?: string,
     productId?: string,
-    extra?: { aiCakeId?: number; reorderOrderId?: number }
+    extra?: { aiCakeId?: number; reorderOrderId?: number; quantity?: number }
   ) => Promise<void>;
   updateCartQuantity: (itemId: string, delta: number) => Promise<void>;
   removeCartItem: (itemId: string) => Promise<void>;
@@ -294,6 +295,13 @@ export interface DesktopStorefrontProps {
   setPreferredAiRestaurantId: (id: number | null) => void;
   readyCartPrepMinutes: number;
   onOpenLegalDoc: (doc: "privacy" | "offer") => void;
+  detailProduct: Product | null;
+  detailRestaurant: PartnerRestaurant | null;
+  portfolioRestaurant: PartnerRestaurant | null;
+  onOpenProductPage: (product: Product) => void;
+  onOpenRestaurantPortfolio: (target: BrandNavigationTarget) => void;
+  onNavigateBack: () => void;
+  onOrderAiCakeAtStore: (restaurantId: number | null, restaurantName: string) => void;
 }
 
 export default function DesktopStorefront(props: DesktopStorefrontProps) {
@@ -495,6 +503,13 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     setPreferredAiRestaurantId,
     readyCartPrepMinutes,
     onOpenLegalDoc,
+    detailProduct,
+    detailRestaurant,
+    portfolioRestaurant,
+    onOpenProductPage,
+    onOpenRestaurantPortfolio,
+    onNavigateBack,
+    onOrderAiCakeAtStore,
   } = props;
 
   const minCustomAiDeliveryMinutes =
@@ -502,7 +517,6 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     Number(storeSettings.readyCakeMinMinutes ?? 45);
 
   const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
-  const [selectedProductModal, setSelectedProductModal] = useState<Product | null>(null);
   const [catalogSort, setCatalogSort] = useState<"default" | "price_asc" | "price_desc" | "rating">("default");
   const [onlySpecialOffers, setOnlySpecialOffers] = useState(false);
   const [partnerTypeFilter, setPartnerTypeFilter] = useState<"all" | "Pishiriqchi" | "Restoran" | "Sexchi">("all");
@@ -554,12 +568,36 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
 
   const formatPrice = (val: number) => `${Number(val || 0).toLocaleString()} so'm`;
 
+  const getBrandInitials = (name: string) => {
+    const parts = String(name || "SM")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return String(name || "SM").slice(0, 2).toUpperCase();
+  };
+
+  const resolveBrandForProduct = (p: Product): BrandNavigationTarget => {
+    const matched = p.restaurantId
+      ? restaurantsList.find((r) => Number(r.id) === Number(p.restaurantId))
+      : restaurantsList.find(
+          (r) => r.name.trim().toLowerCase() === String(p.seller || "").trim().toLowerCase()
+        );
+    return {
+      restaurantId: matched?.id ?? p.restaurantId ?? null,
+      sellerName: matched?.name || p.seller || "Hamkor qandolatxona",
+      sellerLogoUrl: p.sellerLogoUrl || matched?.logoUrl || null,
+      sellerVerified: Boolean(matched?.isVerified ?? p.sellerVerified),
+    };
+  };
+
   const renderProductCard = (p: Product) => {
     const isSaved = Boolean(favorites[p.id]);
+    const brandTarget = resolveBrandForProduct(p);
     return (
       <article
         key={p.id}
-        onClick={() => setSelectedProductModal(p)}
+        onClick={() => onOpenProductPage(p)}
         className="group bg-white rounded-2xl border border-[#E6DACB] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_18px_40px_-14px_rgba(59,27,11,0.16)] flex flex-col justify-between cursor-pointer"
       >
         <div>
@@ -593,13 +631,39 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
           </div>
 
           <div className="p-5 pb-3">
-            <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#8A6D5B] flex items-center gap-1.5 min-w-0">
-              <span className="truncate">{p.category} · {p.seller}</span>
-              {p.sellerVerified && (
-                <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
-              )}
-            </p>
-            <h3 className="mt-1.5 text-[17px] font-semibold text-[#23140B] leading-snug line-clamp-1">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenRestaurantPortfolio(brandTarget);
+                }}
+                className="inline-flex items-center gap-2 min-w-0 text-left hover:underline cursor-pointer group/brand"
+              >
+                {brandTarget.sellerLogoUrl ? (
+                  <img
+                    src={brandTarget.sellerLogoUrl}
+                    alt={brandTarget.sellerName}
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-full object-cover border border-[#E6DACB] shrink-0 bg-[#FAF6F0]"
+                  />
+                ) : (
+                  <span className="w-6 h-6 rounded-full bg-[#5B2E10] text-amber-100 text-[9.5px] font-black flex items-center justify-center shrink-0">
+                    {getBrandInitials(brandTarget.sellerName)}
+                  </span>
+                )}
+                <span className="text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#6F3A17] truncate">
+                  {brandTarget.sellerName}
+                </span>
+                {brandTarget.sellerVerified && (
+                  <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
+                )}
+              </button>
+              <span className="text-[10.5px] font-semibold text-[#8A6D5B] shrink-0">
+                {p.category}
+              </span>
+            </div>
+            <h3 className="mt-2 text-[17px] font-semibold text-[#23140B] leading-snug line-clamp-1">
               {p.name}
             </h3>
             <p className="mt-1.5 text-[13px] text-[#6E5647] tabular-nums">
@@ -1669,19 +1733,42 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
 
               {restaurantsList.length > 0 && (
                 <div className="mb-7 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-3">
                     <p className="text-[12px] font-bold uppercase tracking-wider text-[#8A6D5B]">
                       Hamkor do&apos;konlar bo&apos;yicha filtrlash
                     </p>
-                    {selectedRestaurantId !== null && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedRestaurantId(null)}
-                        className="text-[12.5px] font-semibold text-[#4B2510] hover:underline cursor-pointer"
-                      >
-                        Barcha do&apos;konlar
-                      </button>
-                    )}
+                    <div className="flex items-center gap-3">
+                      {selectedRestaurantId !== null && (() => {
+                        const chosen = restaurantsList.find((r) => r.id === selectedRestaurantId);
+                        if (!chosen) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenRestaurantPortfolio({
+                                restaurantId: chosen.id,
+                                sellerName: chosen.name,
+                                sellerLogoUrl: chosen.logoUrl,
+                                sellerVerified: chosen.isVerified,
+                              })
+                            }
+                            className="text-[12.5px] font-bold text-white bg-[#4B2510] hover:bg-[#3B1B0B] px-3 py-1 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <span>{chosen.name} sahifasini ochish</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        );
+                      })()}
+                      {selectedRestaurantId !== null && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRestaurantId(null)}
+                          className="text-[12.5px] font-semibold text-[#4B2510] hover:underline cursor-pointer"
+                        >
+                          Barcha do&apos;konlar
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -1702,24 +1789,31 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                         onClick={() =>
                           setSelectedRestaurantId(selectedRestaurantId === r.id ? null : r.id)
                         }
-                        className={`px-3.5 py-2 rounded-xl text-[13px] font-semibold border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                        className={`pl-2.5 pr-3.5 py-2 rounded-xl text-[13px] font-semibold border inline-flex items-center gap-2 transition cursor-pointer ${
                           selectedRestaurantId === r.id
                             ? "bg-[#4B2510] text-white border-[#4B2510]"
                             : "bg-white text-[#3B1B0B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
                         }`}
                       >
-                      <span>{r.name}</span>
-                      {r.partnerCategory && (
+                      {r.logoUrl ? (
+                        <img
+                          src={r.logoUrl}
+                          alt={r.name}
+                          referrerPolicy="no-referrer"
+                          className="w-5 h-5 rounded-full object-cover border border-[#E6DACB] shrink-0 bg-white"
+                        />
+                      ) : (
                         <span
-                          className={`text-[10.5px] font-medium px-1.5 py-0.5 rounded ${
+                          className={`w-5 h-5 rounded-full text-[9px] font-black flex items-center justify-center shrink-0 ${
                             selectedRestaurantId === r.id
                               ? "bg-white/20 text-white"
-                              : "bg-[#FAF6F0] text-[#7B5233]"
+                              : "bg-[#F4ECE2] text-[#4B2510]"
                           }`}
                         >
-                          {r.partnerCategory}
+                          {getBrandInitials(r.name)}
                         </span>
                       )}
+                      <span>{r.name}</span>
                       {r.isVerified && <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
                       </button>
                     ))}
@@ -1848,9 +1942,18 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   </p>
                   <div className="grid grid-cols-2 gap-4 pt-2">
                     {restaurantsList.slice(0, 2).map((rest) => (
-                      <div
+                      <button
                         key={rest.id}
-                        className="bg-white rounded-xl p-4 border border-[#E6DACB] flex items-center gap-3"
+                        type="button"
+                        onClick={() =>
+                          onOpenRestaurantPortfolio({
+                            restaurantId: rest.id,
+                            sellerName: rest.name,
+                            sellerLogoUrl: rest.logoUrl,
+                            sellerVerified: rest.isVerified,
+                          })
+                        }
+                        className="text-left bg-white hover:bg-[#FAF6F0] rounded-xl p-4 border border-[#E6DACB] flex items-center gap-3 transition cursor-pointer"
                       >
                         {rest.logoUrl ? (
                           <img
@@ -1875,7 +1978,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             {rest.rating} ★ · {rest.address}
                           </p>
                         </div>
-                      </div>
+                      </button>
                     ))}
                   </div>
                   <div className="flex items-center gap-4 pt-2">
@@ -2790,7 +2893,15 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   .map((rest) => (
                   <article
                     key={rest.id}
-                    className="bg-white rounded-2xl p-6 border border-[#E6DACB] flex flex-col justify-between space-y-5"
+                    onClick={() =>
+                      onOpenRestaurantPortfolio({
+                        restaurantId: rest.id,
+                        sellerName: rest.name,
+                        sellerLogoUrl: rest.logoUrl,
+                        sellerVerified: rest.isVerified,
+                      })
+                    }
+                    className="bg-white rounded-2xl p-6 border border-[#E6DACB] hover:shadow-md transition flex flex-col justify-between space-y-5 cursor-pointer group"
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
@@ -2802,8 +2913,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             className="w-12 h-12 rounded-xl object-cover border border-[#E6DACB] shrink-0 bg-[#FAF6F0]"
                           />
                         ) : (
-                          <div className="w-12 h-12 rounded-xl bg-[#F4ECE2] text-[#4B2510] flex items-center justify-center shrink-0">
-                            <Store className="w-5 h-5" />
+                          <div className="w-12 h-12 rounded-xl bg-[#F4ECE2] text-[#4B2510] flex items-center justify-center shrink-0 font-black text-base">
+                            {getBrandInitials(rest.name)}
                           </div>
                         )}
                         <div className="text-right space-y-1">
@@ -2816,14 +2927,14 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                         </div>
                       </div>
                       <div>
-                        <h3 className="font-display text-2xl font-semibold text-[#23140B] flex items-center gap-2">
+                        <h3 className="font-display text-2xl font-semibold text-[#23140B] flex items-center gap-2 group-hover:underline">
                           <span className="truncate">{rest.name}</span>
                           {rest.isVerified && (
                             <BadgeCheck className="w-5 h-5 text-sky-600 shrink-0" aria-label="Tasdiqlangan hamkor" />
                           )}
                         </h3>
                         {rest.description && (
-                          <p className="text-[13.5px] text-[#5D473A] mt-2 leading-relaxed">
+                          <p className="text-[13.5px] text-[#5D473A] mt-2 leading-relaxed line-clamp-3">
                             {rest.description}
                           </p>
                         )}
@@ -2856,17 +2967,24 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     <div className="space-y-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setSelectedRestaurantId(rest.id);
-                          setActiveTab("search");
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenRestaurantPortfolio({
+                            restaurantId: rest.id,
+                            sellerName: rest.name,
+                            sellerLogoUrl: rest.logoUrl,
+                            sellerVerified: rest.isVerified,
+                          });
                         }}
-                        className="w-full py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13px] font-semibold transition cursor-pointer"
+                        className="w-full py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13px] font-semibold transition cursor-pointer inline-flex items-center justify-center gap-2"
                       >
-                        Do&apos;kon mahsulotlarini ko&apos;rish
+                        <span>Portfolio va Katalog</span>
+                        <ArrowRight className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.stopPropagation();
                           setSelectedQuoteRestaurantId(rest.id);
                           setActiveTab("ai_cake");
                           showToastMsg(`${rest.name} tanlandi — AI tort dizaynini yarating!`);
@@ -3230,13 +3348,17 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   {filteredSaved.map((p) => {
                     const activeOccasion = favOccasionTags[p.id] || "Tug'ilgan kun";
                     const isExpanded = expandedFavId === p.id;
+                    const favBrand = resolveBrandForProduct(p);
                     return (
                       <article
                         key={p.id}
                         className="bg-white rounded-2xl border border-[#E6DACB] overflow-hidden flex flex-col justify-between"
                       >
                         <div>
-                          <div className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden">
+                          <div
+                            onClick={() => onOpenProductPage(p)}
+                            className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden cursor-pointer"
+                          >
                             <img
                               src={p.image}
                               alt={p.name}
@@ -3245,7 +3367,10 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             />
                             <button
                               type="button"
-                              onClick={() => toggleFavorite(p.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFavorite(p.id);
+                              }}
                               aria-label="O'chirish"
                               className="absolute top-3 right-3 w-9 h-9 rounded-xl bg-white/95 text-rose-600 flex items-center justify-center border border-[#E6DACB] cursor-pointer"
                             >
@@ -3253,13 +3378,34 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             </button>
                           </div>
                           <div className="p-5 space-y-2">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] flex items-center gap-1.5 min-w-0">
-                              <span className="truncate">{p.category} · {p.seller}</span>
-                              {p.sellerVerified && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenRestaurantPortfolio(favBrand)}
+                              className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6F3A17] hover:underline min-w-0 cursor-pointer"
+                            >
+                              {favBrand.sellerLogoUrl ? (
+                                <img
+                                  src={favBrand.sellerLogoUrl}
+                                  alt={favBrand.sellerName}
+                                  referrerPolicy="no-referrer"
+                                  className="w-5 h-5 rounded-full object-cover border border-[#E6DACB] shrink-0"
+                                />
+                              ) : (
+                                <span className="w-5 h-5 rounded-full bg-[#5B2E10] text-amber-100 text-[8.5px] font-black flex items-center justify-center shrink-0">
+                                  {getBrandInitials(favBrand.sellerName)}
+                                </span>
+                              )}
+                              <span className="truncate">{favBrand.sellerName}</span>
+                              {favBrand.sellerVerified && (
                                 <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
                               )}
-                            </p>
-                            <h3 className="font-semibold text-[16px] text-[#23140B]">{p.name}</h3>
+                            </button>
+                            <h3
+                              onClick={() => onOpenProductPage(p)}
+                              className="font-semibold text-[16px] text-[#23140B] hover:underline cursor-pointer"
+                            >
+                              {p.name}
+                            </h3>
                             <p className="text-[12.5px] text-[#6E5647]">
                               {p.rating} ★ · {p.weight || "1.0 kg"} · {p.prepTime || "35 daq"}
                             </p>
@@ -3734,6 +3880,56 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
             </div>
           </section>
         )}
+
+        {/* ================= PRODUCT DETAIL PAGE (POPUP-FREE) ================= */}
+        {activeTab === "product_detail" && detailProduct && (
+          <ProductDetailView
+            product={detailProduct}
+            restaurant={detailRestaurant}
+            allProducts={productsList}
+            reviewsList={reviewsList}
+            storeSettings={storeSettings}
+            isDesktop={true}
+            isFavorite={Boolean(favorites[detailProduct.id])}
+            favorites={favorites}
+            onToggleFavorite={toggleFavorite}
+            cakeInscription={cakeInscription}
+            setCakeInscription={setCakeInscription}
+            birthdayExtras={birthdayExtras}
+            toggleBirthdayExtra={toggleBirthdayExtra}
+            birthdayExtrasTotal={birthdayExtrasTotal}
+            onAddToCart={async (prod, qty) => {
+              if (cakeInscription.trim() || birthdayExtras.length > 0) {
+                setShowCartBirthdayExtras(true);
+              }
+              await addToCart(prod.name, prod.price, prod.image, prod.id, { quantity: qty });
+              setIsCartDrawerOpen(true);
+            }}
+            onBack={onNavigateBack}
+            onOpenRestaurantPortfolio={onOpenRestaurantPortfolio}
+            onSelectProduct={onOpenProductPage}
+          />
+        )}
+
+        {/* ================= STORE PORTFOLIO PAGE (POPUP-FREE) ================= */}
+        {activeTab === "store_portfolio" && portfolioRestaurant && (
+          <RestaurantPortfolioView
+            restaurant={portfolioRestaurant}
+            productsList={productsList}
+            reviewsList={reviewsList}
+            categoriesList={categoriesList}
+            favorites={favorites}
+            onToggleFavorite={toggleFavorite}
+            onSelectProduct={onOpenProductPage}
+            onAddToCart={async (prod) => {
+              await addToCart(prod.name, prod.price, prod.image, prod.id);
+              setIsCartDrawerOpen(true);
+            }}
+            onOrderAiCakeHere={onOrderAiCakeAtStore}
+            onBack={onNavigateBack}
+            isDesktop={true}
+          />
+        )}
       </main>
 
       {/* Desktop Footer */}
@@ -3894,205 +4090,6 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
             </div>
             {renderCartAndCheckoutContent(true)}
           </aside>
-        </div>
-      )}
-
-      {/* Product Detail Modal (Contiguous Purchase Module + Ready-Cake Birthday Customizer) */}
-      {selectedProductModal && (
-        <div
-          onClick={() => setSelectedProductModal(null)}
-          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-xs flex items-center justify-center p-6 animate-fadeIn"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-2xl border border-[#E6DACB] grid grid-cols-12 animate-slideUp"
-          >
-            <div className="col-span-5 bg-[#F4ECE2] min-h-[340px]">
-              <img
-                src={selectedProductModal.image}
-                alt={selectedProductModal.name}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            </div>
-            <div className="col-span-7 p-7 flex flex-col justify-between space-y-4">
-              <div className="space-y-3.5">
-                <div className="flex items-start justify-between gap-3">
-                  <p className="text-[11.5px] font-bold uppercase tracking-wider text-[#8A6D5B] flex items-center gap-1.5 min-w-0">
-                    <span className="truncate">{selectedProductModal.category} · {selectedProductModal.seller}</span>
-                    {selectedProductModal.sellerVerified && (
-                      <BadgeCheck className="w-4 h-4 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
-                    )}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedProductModal(null)}
-                    aria-label="Yopish"
-                    className="w-8 h-8 rounded-full bg-[#FAF6F0] flex items-center justify-center text-[#3B1B0B] cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <h2 className="font-display text-3xl font-semibold text-[#23140B] leading-tight">
-                  {selectedProductModal.name}
-                </h2>
-
-                <p className="text-[13px] text-[#6E5647] tabular-nums">
-                  {selectedProductModal.rating} ★ · {selectedProductModal.weight || "1.0 kg"} ·{" "}
-                  {selectedProductModal.prepTime || `${storeSettings.readyCakeMinMinutes ?? 45} daqiqa`}
-                </p>
-
-                <p className="text-[13.5px] text-[#5D473A] leading-relaxed">
-                  {selectedProductModal.description ||
-                    "Ustalarimiz tomonidan yangi va tabiiy masalliqlardan tayyorlangan mualliflik shirinligi."}
-                </p>
-
-                <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-2xl p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[12px] font-bold text-[#3B1B0B]">
-                      Tort ustiga ism / tabrik yozuvi (ixtiyoriy)
-                    </label>
-                    <span className="text-[11px] text-[#6E5647] tabular-nums">
-                      {cakeInscription.length}/40
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    maxLength={40}
-                    value={cakeInscription}
-                    onChange={(e) => setCakeInscription(e.target.value)}
-                    placeholder="Masalan: Aziza 25 yosh! yoki Tug'ilgan kuning bilan!"
-                    className="w-full bg-white border border-[#E0D2C1] rounded-xl px-3 py-2 text-[12.5px] focus:outline-none focus:border-[#4B2510]"
-                  />
-                  <div className="flex flex-wrap gap-1.5">
-                    {BIRTHDAY_INSCRIPTION_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setCakeInscription(preset)}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                          cakeInscription === preset
-                            ? "bg-[#4B2510] text-white border-[#4B2510]"
-                            : "bg-white text-[#4B2510] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="pt-1.5 border-t border-[#E6DACB]">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-[11.5px] font-bold text-[#3B1B0B]">
-                        Bayram qo&apos;shimchalari
-                      </span>
-                      {birthdayExtrasTotal > 0 && (
-                        <span className="text-[11.5px] font-bold text-[#4B2510] tabular-nums">
-                          +{formatPrice(birthdayExtrasTotal)}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {BIRTHDAY_EXTRAS.map((extra) => {
-                        const selected = birthdayExtras.includes(extra.id);
-                        return (
-                          <button
-                            key={extra.id}
-                            type="button"
-                            onClick={() => toggleBirthdayExtra(extra.id)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer tabular-nums ${
-                              selected
-                                ? "bg-[#4B2510] text-white border-[#4B2510]"
-                                : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F4ECE2]"
-                            }`}
-                          >
-                            {extra.shortLabel} · +{(extra.price / 1000).toFixed(0)}k
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-
-                {(() => {
-                  const prodRevs = reviewsList.filter(
-                    (r) =>
-                      Number(r.productId) === Number(selectedProductModal.id) ||
-                      (selectedProductModal.restaurantId &&
-                        Number(r.restaurantId) === Number(selectedProductModal.restaurantId))
-                  );
-                  if (prodRevs.length === 0) return null;
-                  return (
-                    <div className="pt-3 border-t border-[#F1E8DC] space-y-2">
-                      <p className="text-[11.5px] font-bold uppercase tracking-wider text-[#8A6D5B]">
-                        Xaridorlar sharhlari ({prodRevs.length})
-                      </p>
-                      <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                        {prodRevs.slice(0, 5).map((rev) => (
-                          <div key={rev.id} className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E6DACB] text-[12px]">
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-[#23140B]">{rev.authorName || "Xaridor"}</span>
-                              <span className="font-bold text-amber-600 tabular-nums">{rev.rating} ★</span>
-                            </div>
-                            {rev.comment && <p className="text-[#5D473A] mt-0.5">{rev.comment}</p>}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              <div className="pt-4 border-t border-[#F1E8DC] space-y-3">
-                <div className="flex items-baseline justify-between">
-                  <span className="text-[12px] uppercase tracking-wider font-bold text-[#8A6D5B]">
-                    Jami narxi
-                  </span>
-                  <span className="text-2xl font-bold text-[#3B1B0B] tabular-nums">
-                    {formatPrice(selectedProductModal.price + birthdayExtrasTotal)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (cakeInscription.trim() || birthdayExtras.length > 0) {
-                        setShowCartBirthdayExtras(true);
-                      }
-                      await addToCart(
-                        selectedProductModal.name,
-                        selectedProductModal.price,
-                        selectedProductModal.image,
-                        selectedProductModal.id
-                      );
-                      setSelectedProductModal(null);
-                      setIsCartDrawerOpen(true);
-                    }}
-                    className="flex-1 py-3 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition"
-                  >
-                    <ShoppingBag className="w-4 h-4" />
-                    <span>Savatga qo&apos;shish</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleFavorite(selectedProductModal.id)}
-                    aria-label="Sevimliga saqlash"
-                    className={`w-12 h-11 rounded-xl border flex items-center justify-center cursor-pointer transition ${
-                      favorites[selectedProductModal.id]
-                        ? "bg-[#4B2510] text-amber-200 border-[#4B2510]"
-                        : "bg-[#FAF6F0] text-[#3B1B0B] border-[#E0D2C1]"
-                    }`}
-                  >
-                    <Bookmark
-                      className={`w-4 h-4 ${
-                        favorites[selectedProductModal.id] ? "fill-amber-200" : ""
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       )}
     </div>
