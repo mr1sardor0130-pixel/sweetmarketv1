@@ -377,6 +377,11 @@ export const storeSettings = pgTable("store_settings", {
   privacyPolicyText: text("privacy_policy_text"),
   publicOfferText: text("public_offer_text"),
   legalUpdatedAt: timestamp("legal_updated_at"),
+  androidApiEnabled: boolean("android_api_enabled").notNull().default(true),
+  androidMinVersionCode: integer("android_min_version_code").notNull().default(1),
+  androidMaintenanceMessage: text("android_maintenance_message").default(
+    "Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz."
+  ),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
@@ -561,10 +566,24 @@ export const partnerApplications = pgTable("partner_applications", {
 export const apiKeys = pgTable("api_keys", {
   id: serial("id").primaryKey(),
   key: text("key").notNull().unique(),
+  signingSecret: text("signing_secret"),
   name: text("name").notNull(),
   bundleId: text("bundle_id").notNull().default("uz.sweetmarket.app"),
+  sha256Cert: text("sha256_cert"),
+  enforceBundleId: boolean("enforce_bundle_id").notNull().default(false),
+  requireSignature: boolean("require_signature").notNull().default(false),
+  minAppVersionCode: integer("min_app_version_code").notNull().default(1),
   rateLimitPerMinute: integer("rate_limit_per_minute").notNull().default(120),
+  allowedIps: text("allowed_ips"),
+  allowedScopes: jsonb("allowed_scopes")
+    .$type<string[]>()
+    .notNull()
+    .default(["catalog", "auth", "orders", "ai_cake", "profile", "reminders", "legal"]),
+  requestCount: integer("request_count").notNull().default(0),
+  lastUsedAt: timestamp("last_used_at"),
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
 

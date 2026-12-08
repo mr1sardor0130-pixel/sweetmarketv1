@@ -17,8 +17,11 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileCheck2,
   FileText,
+  Filter,
   FolderOpen,
   HardDrive,
   ImagePlus,
@@ -31,6 +34,7 @@ import {
   Menu,
   MessageSquare,
   Package,
+  Play,
   Plus,
   QrCode,
   RefreshCw,
@@ -40,6 +44,7 @@ import {
   Shield,
   ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Sparkles,
   Store,
   Tag,
@@ -65,6 +70,7 @@ type AdminSection =
   | "chats"
   | "marketing"
   | "media"
+  | "api_system"
   | "settings";
 
 interface AdminPanelProps {
@@ -96,6 +102,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   chats: "Mijozlar Chati (Telegram Live Support)",
   marketing: "Promokodlar, Bonuslar va Bannerlar",
   media: "Vercel Blob Media",
+  api_system: "Android & API Tizimi (Kalitlar, Himoya & DOCX)",
   settings: "Tariflar, Xavfsizlik & Diagnostika",
 };
 
@@ -341,6 +348,41 @@ export default function AdminPanel({
   const [chatReplyPhotoUrl, setChatReplyPhotoUrl] = useState<string | null>(null);
   const [isSendingChatReply, setIsSendingChatReply] = useState(false);
 
+  // Android & Native API System State
+  const [apiKeysList, setApiKeysList] = useState<any[]>([]);
+  const [apiSecurityConfig, setApiSecurityConfig] = useState({
+    androidApiEnabled: true,
+    androidMinVersionCode: 1,
+    androidMaintenanceMessage: "Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz.",
+  });
+  const [isSavingApiSecurity, setIsSavingApiSecurity] = useState(false);
+  const [isDownloadingDocx, setIsDownloadingDocx] = useState(false);
+  const [apiKeySearch, setApiKeySearch] = useState("");
+  const [apiKeyStatusFilter, setApiKeyStatusFilter] = useState<"all" | "active" | "inactive">("all");
+  const [revealedKeyIds, setRevealedKeyIds] = useState<Record<number, boolean>>({});
+  const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [editingApiKey, setEditingApiKey] = useState<any | null>(null);
+  const [isSavingApiKey, setIsSavingApiKey] = useState(false);
+  const [apiKeyForm, setApiKeyForm] = useState({
+    name: "",
+    bundleId: "uz.sweetmarket.app",
+    sha256Cert: "",
+    rateLimitPerMinute: "180",
+    minAppVersionCode: "1",
+    allowedIps: "",
+    enforceBundleId: false,
+    requireSignature: false,
+    allowedScopes: ["catalog", "auth", "orders", "ai_cake", "profile", "reminders", "legal"] as string[],
+  });
+  const [apiTestKey, setApiTestKey] = useState("");
+  const [apiTestCategory, setApiTestCategory] = useState("");
+  const [apiTestSearch, setApiTestSearch] = useState("");
+  const [apiTestMinPrice, setApiTestMinPrice] = useState("");
+  const [apiTestMaxPrice, setApiTestMaxPrice] = useState("");
+  const [apiTestSort, setApiTestSort] = useState("newest");
+  const [apiTestLoading, setApiTestLoading] = useState(false);
+  const [apiTestResult, setApiTestResult] = useState<{ status: number; body: any } | null>(null);
+
   const productFileRef = useRef<HTMLInputElement | null>(null);
   const bannerFileRef = useRef<HTMLInputElement | null>(null);
   const mediaFileRef = useRef<HTMLInputElement | null>(null);
@@ -480,6 +522,22 @@ export default function AdminPanel({
       } else if (targetSection === "media") {
         const data = await apiFetch("/api/admin/media");
         setMediaFiles(data.files || []);
+      } else if (targetSection === "api_system") {
+        const data = await apiFetch("/api/admin/api-keys");
+        const keys = data.apiKeys || [];
+        setApiKeysList(keys);
+        if (data.securityConfig) {
+          setApiSecurityConfig({
+            androidApiEnabled: Boolean(data.securityConfig.androidApiEnabled ?? true),
+            androidMinVersionCode: Number(data.securityConfig.androidMinVersionCode ?? 1),
+            androidMaintenanceMessage:
+              data.securityConfig.androidMaintenanceMessage ||
+              "Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz.",
+          });
+        }
+        if (!apiTestKey && keys[0]?.key) {
+          setApiTestKey(keys[0].key);
+        }
       } else if (targetSection === "settings") {
         const [dData, sData, diagData] = await Promise.all([
           apiFetch("/api/admin/dashboard"),
@@ -1139,6 +1197,7 @@ export default function AdminPanel({
               },
               { id: "marketing", label: "Marketing & Promolar", icon: Tag, badge: 0 },
               { id: "media", label: "Blob Media Kutubxona", icon: FolderOpen, badge: 0 },
+              { id: "api_system", label: "Android & API Tizimi", icon: Smartphone, badge: 0 },
               { id: "settings", label: "Tariflar va Sozlamalar", icon: Settings, badge: 0 },
             ].map((item) => {
               const Icon = item.icon;
@@ -1247,6 +1306,30 @@ export default function AdminPanel({
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Yangi Mahsulot</span>
+              </button>
+            )}
+            {section === "api_system" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingApiKey(null);
+                  setApiKeyForm({
+                    name: "",
+                    bundleId: "uz.sweetmarket.app",
+                    sha256Cert: "",
+                    rateLimitPerMinute: "180",
+                    minAppVersionCode: "1",
+                    allowedIps: "",
+                    enforceBundleId: false,
+                    requireSignature: false,
+                    allowedScopes: ["catalog", "auth", "orders", "ai_cake", "profile", "reminders", "legal"],
+                  });
+                  setShowApiKeyModal(true);
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Yangi API Kalit</span>
               </button>
             )}
           </div>
@@ -5571,6 +5654,659 @@ export default function AdminPanel({
               </div>
             </div>
           )}
+
+          {/* 12. ANDROID & API SYSTEM SECTION */}
+          {section === "api_system" && (
+            <div className="space-y-6">
+              {/* Top Base URL & DOCX Guide Strip */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-[#5B2E10] shrink-0" />
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Kotlin Native Android API (v1) &amp; Hujjat
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    WebView&apos;siz noldan Kotlin (Retrofit2 + OkHttp3) ilovasini ulash uchun xavfsiz REST API tizimi.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                    <span className="text-slate-500 font-medium">Base URL:</span>
+                    <code className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded font-mono text-slate-900 select-all">
+                      {typeof window !== "undefined" ? `${window.location.origin}/api/v1/` : "/api/v1/"}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const baseUrl =
+                          typeof window !== "undefined" ? `${window.location.origin}/api/v1/` : "/api/v1/";
+                        navigator.clipboard?.writeText(baseUrl);
+                        showToast("API Base URL nusxalandi");
+                      }}
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Nusxalash</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isDownloadingDocx}
+                    onClick={async () => {
+                      setIsDownloadingDocx(true);
+                      try {
+                        const headers: Record<string, string> = {
+                          "X-Requested-With": "XMLHttpRequest",
+                        };
+                        if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+                        const res = await fetch("/api/admin/api-docs/docx", {
+                          headers,
+                          credentials: "include",
+                        });
+                        if (!res.ok) throw new Error("DOCX faylni yuklab bo'lmadi.");
+                        const blob = await res.blob();
+                        const url = URL.createObjectURL(blob);
+                        const link = document.createElement("a");
+                        link.href = url;
+                        link.download = "SweetMarket_Kotlin_Android_API_Guide.docx";
+                        document.body.appendChild(link);
+                        link.click();
+                        document.body.removeChild(link);
+                        URL.revokeObjectURL(url);
+                        showToast("Kotlin API DOCX qo'llanma yuklab olindi!");
+                      } catch (err: any) {
+                        showToast(err.message || "Yuklashda xatolik");
+                      } finally {
+                        setIsDownloadingDocx(false);
+                      }
+                    }}
+                    className="px-4 py-2.5 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{isDownloadingDocx ? "Tayyorlanmoqda..." : "DOCX Qo'llanma Yuklab Olish"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingApiKey(null);
+                      setApiKeyForm({
+                        name: "",
+                        bundleId: "uz.sweetmarket.app",
+                        sha256Cert: "",
+                        rateLimitPerMinute: "180",
+                        minAppVersionCode: "1",
+                        allowedIps: "",
+                        enforceBundleId: false,
+                        requireSignature: false,
+                        allowedScopes: ["catalog", "auth", "orders", "ai_cake", "profile", "reminders", "legal"],
+                      });
+                      setShowApiKeyModal(true);
+                    }}
+                    className="px-4 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Yangi Kalit Yaratish</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* KPI Summary Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Jami API Kalitlar</div>
+                  <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                    {apiKeysList.length}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                    {apiKeysList.filter((k) => k.isActive).length} ta faol
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Umumiy API So&apos;rovlar</div>
+                  <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                    {apiKeysList.reduce((sum, k) => sum + Number(k.requestCount || 0), 0).toLocaleString()}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Real vaqt hisoblagichi</div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">Android API Holati</div>
+                  <div
+                    className={`text-xl font-bold mt-1 ${
+                      apiSecurityConfig.androidApiEnabled ? "text-emerald-700" : "text-rose-700"
+                    }`}
+                  >
+                    {apiSecurityConfig.androidApiEnabled ? "Faol (Ochiq)" : "To'xtatilgan"}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                    Min versiya: v{apiSecurityConfig.androidMinVersionCode}+
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <div className="text-xs text-slate-500">HMAC-SHA256 Himoya</div>
+                  <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
+                    {apiKeysList.filter((k) => k.requireSignature).length} / {apiKeysList.length}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Imzo bilan himoyalangan</div>
+                </div>
+              </div>
+
+              {/* Global Security Policy & Kill Switch */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#5B2E10]" />
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Global Android Himoya Siyosati va Versiya Nazorati
+                    </h3>
+                  </div>
+                  <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={apiSecurityConfig.androidApiEnabled}
+                      onChange={(e) =>
+                        setApiSecurityConfig((prev) => ({
+                          ...prev,
+                          androidApiEnabled: e.target.checked,
+                        }))
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    <span>Android API Tizimi Faol (O&apos;chirilsa 503 javob qaytaradi)</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Minimal Android VersionCode (X-App-Version)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={999999}
+                      value={apiSecurityConfig.androidMinVersionCode}
+                      onChange={(e) =>
+                        setApiSecurityConfig((prev) => ({
+                          ...prev,
+                          androidMinVersionCode: Math.max(1, Number(e.target.value || 1)),
+                        }))
+                      }
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono tabular-nums"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Texnik tanaffus xabari (API o&apos;chirilganda Android ilovaga ko&apos;rsatiladi)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={apiSecurityConfig.androidMaintenanceMessage}
+                        onChange={(e) =>
+                          setApiSecurityConfig((prev) => ({
+                            ...prev,
+                            androidMaintenanceMessage: e.target.value,
+                          }))
+                        }
+                        className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSavingApiSecurity}
+                        onClick={async () => {
+                          setIsSavingApiSecurity(true);
+                          try {
+                            const res = await apiFetch("/api/admin/api-security", {
+                              method: "PATCH",
+                              body: JSON.stringify(apiSecurityConfig),
+                            });
+                            if (res.securityConfig) setApiSecurityConfig(res.securityConfig);
+                            showToast("Global Android API himoyasi saqlandi!");
+                          } catch (err: any) {
+                            showToast(err.message);
+                          } finally {
+                            setIsSavingApiSecurity(false);
+                          }
+                        }}
+                        className="px-4 py-2 bg-[#5B2E10] hover:bg-[#4D2409] text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-60"
+                      >
+                        {isSavingApiSecurity ? "Saqlanmoqda..." : "Siyosatni Saqlash"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* API Keys Table with Search & Status Filter */}
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="relative flex-1 min-w-[220px] max-w-sm">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={apiKeySearch}
+                      onChange={(e) => setApiKeySearch(e.target.value)}
+                      placeholder="Kalit nomi, package ID yoki kalit bo'yicha qidirish..."
+                      className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    {[
+                      { id: "all", label: "Barchasi" },
+                      { id: "active", label: "Faol" },
+                      { id: "inactive", label: "Nofaol" },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setApiKeyStatusFilter(f.id as any)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                          apiKeyStatusFilter === f.id
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <tr>
+                        <th className="px-4 py-3">Nomi &amp; Package ID</th>
+                        <th className="px-4 py-3">API Kalit (X-API-Key)</th>
+                        <th className="px-4 py-3">Himoya &amp; Filtrlar</th>
+                        <th className="px-4 py-3">Modullar (Scopes)</th>
+                        <th className="px-4 py-3 text-right">So&apos;rovlar</th>
+                        <th className="px-4 py-3">Holat</th>
+                        <th className="px-4 py-3 text-right">Amallar</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {apiKeysList
+                        .filter((k) => {
+                          if (apiKeyStatusFilter === "active" && !k.isActive) return false;
+                          if (apiKeyStatusFilter === "inactive" && k.isActive) return false;
+                          if (apiKeySearch.trim()) {
+                            const q = apiKeySearch.trim().toLowerCase();
+                            return (
+                              String(k.name || "").toLowerCase().includes(q) ||
+                              String(k.bundleId || "").toLowerCase().includes(q) ||
+                              String(k.key || "").toLowerCase().includes(q)
+                            );
+                          }
+                          return true;
+                        })
+                        .map((k) => {
+                          const revealed = Boolean(revealedKeyIds[k.id]);
+                          const maskedKey = `${String(k.key).slice(0, 11)}••••${String(k.key).slice(-4)}`;
+                          const scopes = Array.isArray(k.allowedScopes) ? k.allowedScopes : [];
+                          return (
+                            <tr key={k.id} className="hover:bg-slate-50">
+                              <td className="px-4 py-3">
+                                <div className="font-semibold text-slate-900">{k.name}</div>
+                                <div className="text-[11px] text-slate-500 font-mono">
+                                  {k.bundleId} · v{k.minAppVersionCode || 1}+
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-1.5">
+                                  <code className="font-mono text-[11px] text-slate-800 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded">
+                                    {revealed ? k.key : maskedKey}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRevealedKeyIds((prev) => ({ ...prev, [k.id]: !prev[k.id] }))
+                                    }
+                                    className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                                    title={revealed ? "Yashirish" : "Ko'rsatish"}
+                                  >
+                                    {revealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard?.writeText(k.key);
+                                      showToast("API kaliti nusxalandi");
+                                    }}
+                                    className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+                                    title="Kalitni nusxalash"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                                {k.signingSecret && (
+                                  <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
+                                    <span>HMAC Secret:</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        navigator.clipboard?.writeText(k.signingSecret);
+                                        showToast("HMAC Signing Secret nusxalandi");
+                                      }}
+                                      className="text-[#5B2E10] font-semibold hover:underline cursor-pointer"
+                                    >
+                                      Nusxalash
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-[11px] text-slate-600">
+                                <div className="font-mono tabular-nums font-semibold text-slate-800">
+                                  {k.rateLimitPerMinute} req/min
+                                </div>
+                                <div className="text-slate-500 mt-0.5">
+                                  {[
+                                    k.enforceBundleId ? "Bundle Tekshiruvi" : null,
+                                    k.requireSignature ? "HMAC-SHA256" : null,
+                                    k.sha256Cert ? "APK Cert" : null,
+                                    k.allowedIps ? "IP Filtr" : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ") || "Standart Kalit Himoyasi"}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-[11px] text-slate-600 max-w-[180px]">
+                                <div className="truncate" title={scopes.join(", ")}>
+                                  {scopes.length === 7 ? "Barcha modullar (7/7)" : scopes.join(", ")}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-right font-mono tabular-nums">
+                                <div className="font-bold text-slate-900">
+                                  {Number(k.requestCount || 0).toLocaleString()}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {k.lastUsedAt
+                                    ? new Date(k.lastUsedAt).toLocaleDateString("uz-UZ")
+                                    : "Ishlatilmagan"}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiFetch(`/api/admin/api-keys/${k.id}`, {
+                                        method: "PATCH",
+                                        body: JSON.stringify({ isActive: !k.isActive }),
+                                      });
+                                      showToast(k.isActive ? "API kalit to'xtatildi" : "API kalit faollashtirildi");
+                                      loadAllAdminData("api_system");
+                                    } catch (err: any) {
+                                      showToast(err.message);
+                                    }
+                                  }}
+                                  className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                    k.isActive
+                                      ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                                      : "text-slate-500 bg-slate-100 border-slate-200"
+                                  }`}
+                                >
+                                  {k.isActive ? "Faol" : "Nofaol"}
+                                </button>
+                              </td>
+                              <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingApiKey(k);
+                                    setApiKeyForm({
+                                      name: k.name || "",
+                                      bundleId: k.bundleId || "uz.sweetmarket.app",
+                                      sha256Cert: k.sha256Cert || "",
+                                      rateLimitPerMinute: String(k.rateLimitPerMinute || 120),
+                                      minAppVersionCode: String(k.minAppVersionCode || 1),
+                                      allowedIps: k.allowedIps || "",
+                                      enforceBundleId: Boolean(k.enforceBundleId),
+                                      requireSignature: Boolean(k.requireSignature),
+                                      allowedScopes: Array.isArray(k.allowedScopes)
+                                        ? k.allowedScopes
+                                        : ["catalog", "auth", "orders", "ai_cake", "profile", "reminders", "legal"],
+                                    });
+                                    setShowApiKeyModal(true);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>Sozlash</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiFetch(`/api/admin/api-keys/${k.id}`, {
+                                        method: "PATCH",
+                                        body: JSON.stringify({ rotateKey: true }),
+                                      });
+                                      showToast("Kalit xavfsiz yangilandi (Rotated)!");
+                                      loadAllAdminData("api_system");
+                                    } catch (err: any) {
+                                      showToast(err.message);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold cursor-pointer"
+                                  title="Yangi token generatsiya qilish"
+                                >
+                                  Yangilash
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiFetch(`/api/admin/api-keys/${k.id}`, { method: "DELETE" });
+                                      showToast("API kalit o'chirildi");
+                                      loadAllAdminData("api_system");
+                                    } catch (err: any) {
+                                      showToast(err.message);
+                                    }
+                                  }}
+                                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                  title="O'chirish"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {apiKeysList.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                            Hali API kalitlar yo&apos;q. Yangi kalit yarating.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Live API Filter Playground + Endpoint Reference */}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
+                  <div className="flex items-center gap-2">
+                    <Filter className="w-4 h-4 text-[#5B2E10]" />
+                    <h3 className="text-sm font-bold text-slate-900">
+                      API Filtrlar &amp; So&apos;rov Sinovchisi (/api/v1/products)
+                    </h3>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">Sinov API Kaliti (X-API-Key)</label>
+                      <select
+                        value={apiTestKey}
+                        onChange={(e) => setApiTestKey(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                      >
+                        <option value="">Kalit tanlang...</option>
+                        {apiKeysList.map((k) => (
+                          <option key={k.id} value={k.key}>
+                            {k.name} ({k.bundleId}) {k.isActive ? "" : "[NOFAOL]"}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Kategoriya (category)</label>
+                      <input
+                        type="text"
+                        value={apiTestCategory}
+                        onChange={(e) => setApiTestCategory(e.target.value)}
+                        placeholder="Masalan: Tortlar"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Qidiruv (search)</label>
+                      <input
+                        type="text"
+                        value={apiTestSearch}
+                        onChange={(e) => setApiTestSearch(e.target.value)}
+                        placeholder="Masalan: shokolad"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Min Narx (minPrice)</label>
+                      <input
+                        type="number"
+                        value={apiTestMinPrice}
+                        onChange={(e) => setApiTestMinPrice(e.target.value)}
+                        placeholder="50000"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Max Narx (maxPrice)</label>
+                      <input
+                        type="number"
+                        value={apiTestMaxPrice}
+                        onChange={(e) => setApiTestMaxPrice(e.target.value)}
+                        placeholder="300000"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Saralash (sortBy)</label>
+                      <select
+                        value={apiTestSort}
+                        onChange={(e) => setApiTestSort(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                      >
+                        <option value="newest">Eng yangilari (newest)</option>
+                        <option value="price_asc">Arzonidan qimmatiga (price_asc)</option>
+                        <option value="price_desc">Qimmatidan arzoniga (price_desc)</option>
+                        <option value="rating">Yuqori reyting (rating)</option>
+                        <option value="popular">Eng ko&apos;p sotilgan (popular)</option>
+                      </select>
+                    </div>
+                    <div className="flex items-end">
+                      <button
+                        type="button"
+                        disabled={apiTestLoading || !apiTestKey}
+                        onClick={async () => {
+                          setApiTestLoading(true);
+                          try {
+                            const qs = new URLSearchParams();
+                            if (apiTestCategory.trim()) qs.set("category", apiTestCategory.trim());
+                            if (apiTestSearch.trim()) qs.set("search", apiTestSearch.trim());
+                            if (apiTestMinPrice.trim()) qs.set("minPrice", apiTestMinPrice.trim());
+                            if (apiTestMaxPrice.trim()) qs.set("maxPrice", apiTestMaxPrice.trim());
+                            if (apiTestSort) qs.set("sortBy", apiTestSort);
+                            qs.set("limit", "10");
+                            const selectedKeyObj = apiKeysList.find((k) => k.key === apiTestKey);
+                            const res = await fetch(`/api/v1/products?${qs.toString()}`, {
+                              headers: {
+                                "X-API-Key": apiTestKey,
+                                "X-App-Package": selectedKeyObj?.bundleId || "uz.sweetmarket.app",
+                                "X-App-Version": String(selectedKeyObj?.minAppVersionCode || 1),
+                              },
+                            });
+                            const data = await res.json().catch(() => ({}));
+                            setApiTestResult({ status: res.status, body: data });
+                            loadAllAdminData("api_system");
+                          } catch (err: any) {
+                            setApiTestResult({ status: 0, body: { error: err.message } });
+                          } finally {
+                            setApiTestLoading(false);
+                          }
+                        }}
+                        className="w-full px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>{apiTestLoading ? "Sinov..." : "So'rov Yuborish"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {apiTestResult && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-semibold">
+                        <span className="text-slate-600">Server Javobi:</span>
+                        <span
+                          className={`font-mono ${
+                            apiTestResult.status >= 200 && apiTestResult.status < 300
+                              ? "text-emerald-700"
+                              : "text-rose-700"
+                          }`}
+                        >
+                          HTTP {apiTestResult.status}
+                        </span>
+                      </div>
+                      <pre className="p-3 bg-slate-900 text-slate-100 rounded-lg overflow-x-auto max-h-56 text-[11px] font-mono">
+                        {JSON.stringify(apiTestResult.body, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+
+                {/* Full Endpoint Coverage Summary */}
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-[#5B2E10]" />
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Android Web-Saytdek Ishlashi Uchun Tayyor Endpointlar
+                      </h3>
+                    </div>
+                  </div>
+                  <div className="divide-y divide-slate-100 text-[11px]">
+                    {[
+                      { m: "GET", path: "/api/v1/bootstrap", desc: "Barcha katalog, bannerlar, restoranlar, sozlamalar" },
+                      { m: "GET", path: "/api/v1/products", desc: "Filtrlar: category, search, minPrice, maxPrice, sortBy" },
+                      { m: "GET", path: "/api/v1/restaurants", desc: "Hamkorlar: category, search, acceptsCustomAiCakes" },
+                      { m: "POST", path: "/api/v1/auth/telegram-code/create", desc: "Telegram Bot orqali xavfsiz kirish (Bearer token)" },
+                      { m: "GET/PATCH", path: "/api/v1/me", desc: "Mijoz profili, bonuslar, tug'ilgan kun va manzil" },
+                      { m: "GET/POST", path: "/api/v1/cart/* & /favorites/*", desc: "Savatcha va sevimli mahsulotlarni sinxronlash" },
+                      { m: "GET/POST", path: "/api/v1/orders", desc: "Buyurtma rasmiylashtirish (3+ soat AI tort qoidalari) va Chek" },
+                      { m: "POST", path: "/api/v1/ai-cakes/generate", desc: "AI tort dizayn yaratish va restoranga narx so'rovi yuborish" },
+                      { m: "GET/POST", path: "/api/v1/reminders", desc: "Yaqinlarning tug'ilgan kun eslatmalari" },
+                    ].map((ep) => (
+                      <div key={ep.path} className="py-2 flex items-center justify-between gap-3">
+                        <div className="font-mono font-semibold text-slate-900 truncate">
+                          <span className="text-[#5B2E10] mr-2">{ep.m}</span>
+                          {ep.path}
+                        </div>
+                        <span className="text-slate-500 text-right shrink-0 max-w-[230px] truncate">
+                          {ep.desc}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 13. SETTINGS & DIAGNOSTICS SECTION */}
         </main>
       </div>
 
@@ -6507,6 +7243,216 @@ export default function AdminPanel({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* API KEY CREATE / EDIT SECURITY & FILTERS MODAL */}
+      {showApiKeyModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!apiKeyForm.name.trim()) {
+                showToast("Kalit nomini kiriting");
+                return;
+              }
+              setIsSavingApiKey(true);
+              try {
+                const payload = {
+                  name: apiKeyForm.name.trim(),
+                  bundleId: apiKeyForm.bundleId.trim() || "uz.sweetmarket.app",
+                  sha256Cert: apiKeyForm.sha256Cert.trim(),
+                  rateLimitPerMinute: Number(apiKeyForm.rateLimitPerMinute || 120),
+                  minAppVersionCode: Number(apiKeyForm.minAppVersionCode || 1),
+                  allowedIps: apiKeyForm.allowedIps.trim(),
+                  enforceBundleId: apiKeyForm.enforceBundleId,
+                  requireSignature: apiKeyForm.requireSignature,
+                  allowedScopes: apiKeyForm.allowedScopes,
+                };
+                if (editingApiKey) {
+                  await apiFetch(`/api/admin/api-keys/${editingApiKey.id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify(payload),
+                  });
+                  showToast("API kaliti va himoya filtrlari yangilandi!");
+                } else {
+                  await apiFetch("/api/admin/api-keys", {
+                    method: "POST",
+                    body: JSON.stringify(payload),
+                  });
+                  showToast("Yangi Android API kaliti yaratildi!");
+                }
+                setShowApiKeyModal(false);
+                loadAllAdminData("api_system");
+              } catch (err: any) {
+                showToast(err.message);
+              } finally {
+                setIsSavingApiKey(false);
+              }
+            }}
+            className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingApiKey ? "API Kalit & Himoya Filtrlarini Sozlash" : "Yangi Android API Kalit Yaratish"}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Rate Limit, Package ID, HMAC-SHA256 imzo va IP filtrlarini belgilang
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowApiKeyModal(false)}
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Kalit Nomi</label>
+                <input
+                  required
+                  value={apiKeyForm.name}
+                  onChange={(e) => setApiKeyForm((f) => ({ ...f, name: e.target.value }))}
+                  placeholder="Masalan: SweetMarket Kotlin v1.0"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Android Package (Bundle ID)</label>
+                <input
+                  required
+                  value={apiKeyForm.bundleId}
+                  onChange={(e) => setApiKeyForm((f) => ({ ...f, bundleId: e.target.value }))}
+                  placeholder="uz.sweetmarket.app"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Rate Limit (so&apos;rov / daqiqa)</label>
+                <input
+                  type="number"
+                  min={10}
+                  max={5000}
+                  value={apiKeyForm.rateLimitPerMinute}
+                  onChange={(e) => setApiKeyForm((f) => ({ ...f, rateLimitPerMinute: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Min APK VersionCode</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={999999}
+                  value={apiKeyForm.minAppVersionCode}
+                  onChange={(e) => setApiKeyForm((f) => ({ ...f, minAppVersionCode: e.target.value }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono tabular-nums"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Ruxsat etilgan IP manzillar filtri (ixtiyoriy, vergul bilan ajrating)
+                </label>
+                <input
+                  value={apiKeyForm.allowedIps}
+                  onChange={(e) => setApiKeyForm((f) => ({ ...f, allowedIps: e.target.value }))}
+                  placeholder="Bo'sh qoldirilsa barcha IP lardan ruxsat beriladi"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  APK Release SHA-256 Barmoq Izi (ixtiyoriy, X-App-Cert himoyasi)
+                </label>
+                <input
+                  value={apiKeyForm.sha256Cert}
+                  onChange={(e) => setApiKeyForm((f) => ({ ...f, sha256Cert: e.target.value }))}
+                  placeholder="Masalan: A1:B2:C3:... (bo'sh qoldirilsa tekshirilmaydi)"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+              <div className="font-bold text-slate-800">Qo&apos;shimcha Xavfsizlik Qoidalari:</div>
+              <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={apiKeyForm.enforceBundleId}
+                  onChange={(e) => setApiKeyForm((f) => ({ ...f, enforceBundleId: e.target.checked }))}
+                  className="rounded border-slate-300"
+                />
+                <span>X-App-Package header majburiy yukoridagi Android Bundle ID ga mos bo&apos;lsin</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={apiKeyForm.requireSignature}
+                  onChange={(e) => setApiKeyForm((f) => ({ ...f, requireSignature: e.target.checked }))}
+                  className="rounded border-slate-300"
+                />
+                <span>HMAC-SHA256 Imzo (X-Timestamp + X-Signature) majburiy tekshirilsin</span>
+              </label>
+            </div>
+
+            <div className="space-y-2">
+              <div className="font-bold text-slate-800">Ruxsat etilgan API Modullari (Scopes):</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  { id: "catalog", label: "Katalog (catalog)" },
+                  { id: "auth", label: "Kirish (auth)" },
+                  { id: "orders", label: "Buyurtma (orders)" },
+                  { id: "ai_cake", label: "AI Tort (ai_cake)" },
+                  { id: "profile", label: "Profil (profile)" },
+                  { id: "reminders", label: "Eslatma (reminders)" },
+                  { id: "legal", label: "Oferta (legal)" },
+                ].map((sc) => {
+                  const checked = apiKeyForm.allowedScopes.includes(sc.id);
+                  return (
+                    <label
+                      key={sc.id}
+                      className="flex items-center gap-1.5 p-2 rounded-lg border border-slate-200 bg-white cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setApiKeyForm((f) => ({
+                            ...f,
+                            allowedScopes: e.target.checked
+                              ? Array.from(new Set([...f.allowedScopes, sc.id]))
+                              : f.allowedScopes.filter((s) => s !== sc.id),
+                          }));
+                        }}
+                        className="rounded border-slate-300"
+                      />
+                      <span className="truncate">{sc.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowApiKeyModal(false)}
+                className="px-4 py-2 font-semibold text-slate-600 bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingApiKey}
+                className="px-4 py-2 font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                {isSavingApiKey ? "Saqlanmoqda..." : editingApiKey ? "Saqlash" : "Kalit Yaratish"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

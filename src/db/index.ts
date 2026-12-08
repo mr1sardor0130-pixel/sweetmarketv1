@@ -519,6 +519,9 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS privacy_policy_text TEXT`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS public_offer_text TEXT`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS legal_updated_at TIMESTAMP`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS android_api_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS android_min_version_code INTEGER NOT NULL DEFAULT 1`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS android_maintenance_message TEXT DEFAULT 'Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz.'`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS media_files (
@@ -681,19 +684,40 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       CREATE TABLE IF NOT EXISTS api_keys (
         id SERIAL PRIMARY KEY,
         key TEXT NOT NULL UNIQUE,
+        signing_secret TEXT,
         name TEXT NOT NULL,
         bundle_id TEXT NOT NULL DEFAULT 'uz.sweetmarket.app',
+        sha256_cert TEXT,
+        enforce_bundle_id BOOLEAN NOT NULL DEFAULT FALSE,
+        require_signature BOOLEAN NOT NULL DEFAULT FALSE,
+        min_app_version_code INTEGER NOT NULL DEFAULT 1,
         rate_limit_per_minute INTEGER NOT NULL DEFAULT 120,
+        allowed_ips TEXT,
+        allowed_scopes JSONB NOT NULL DEFAULT '["catalog","auth","orders","ai_cake","profile","reminders","legal"]'::jsonb,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at TIMESTAMP,
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS signing_secret TEXT`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS sha256_cert TEXT`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS enforce_bundle_id BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS require_signature BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS min_app_version_code INTEGER NOT NULL DEFAULT 1`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS allowed_ips TEXT`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS allowed_scopes JSONB NOT NULL DEFAULT '["catalog","auth","orders","ai_cake","profile","reminders","legal"]'::jsonb`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS request_count INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMP`;
+    await sql`ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
 
     const apiKeyCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM api_keys`;
     if (Number((apiKeyCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
       await sql`
-        INSERT INTO api_keys (key, name, bundle_id, rate_limit_per_minute, is_active)
-        VALUES ('sm_live_android_dev_key_2026', 'Kotlin Android Native App Key', 'uz.sweetmarket.app', 180, TRUE)
+        INSERT INTO api_keys (key, signing_secret, name, bundle_id, rate_limit_per_minute, is_active, allowed_scopes)
+        VALUES ('sm_live_android_dev_key_2026', 'sm_sec_android_dev_hmac_2026', 'Kotlin Android Native App Key', 'uz.sweetmarket.app', 180, TRUE, '["catalog","auth","orders","ai_cake","profile","reminders","legal"]'::jsonb)
         ON CONFLICT (key) DO NOTHING
       `;
     }

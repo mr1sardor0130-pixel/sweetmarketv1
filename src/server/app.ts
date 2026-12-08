@@ -7,7 +7,6 @@ import {
   aiCakeDrafts,
   AiCakeDraftPayload,
   aiCakes,
-  apiKeys,
   auditLogs,
   banners,
   birthdayReminders,
@@ -91,6 +90,7 @@ import {
 } from "../lib/telegram.ts";
 import { createAdminRouter } from "./adminRoutes.ts";
 import { createPartnerRouter } from "./partnerRoutes.ts";
+import { createV1ApiRouter } from "./v1ApiRoutes.ts";
 
 function getAdminAccessFlags(user: any): { canAccessAdmin: boolean; isMasterAdmin: boolean } {
   if (!user || user.isBlocked) {
@@ -242,211 +242,8 @@ export function createApiApp() {
   // Mount Dedicated Partner Restaurant Portal API router (cookie-authenticated)
   app.use("/api/partner/portal", createPartnerRouter());
 
-  // Native Android & Partner Secure API v1 endpoints (API Key auth, advanced filters, Docx/Markdown API Guide download)
-  const v1Router = express.Router();
-
-  async function requireApiKey(req: express.Request, res: express.Response, next: express.NextFunction) {
-    const apiKeyHeader = req.get("x-api-key") || (req.query.api_key as string);
-    if (!apiKeyHeader || typeof apiKeyHeader !== "string") {
-      return res.status(401).json({
-        ok: false,
-        error: "X-API-Key header yoki api_key query parametri talab qilinadi. Iltimos, admin panelidan API kalitingizni kiriting.",
-      });
-    }
-
-    try {
-      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      if (!dbReady) {
-        return res.status(503).json({ ok: false, error: "Ma'lumotlar bazasi vaqtinchalik mavjud emas." });
-      }
-      const db = getDb();
-      const rows = await db
-        .select()
-        .from(apiKeys)
-        .where(and(eq(apiKeys.key, apiKeyHeader.trim()), eq(apiKeys.isActive, true)))
-        .limit(1);
-
-      if (!rows.length) {
-        return res.status(403).json({ ok: false, error: "Yaroqsiz yoki faol bo'lmagan API kaliti." });
-      }
-      (req as any).apiKeyRecord = rows[0];
-      next();
-    } catch (err) {
-      console.error("API Key validation error:", err);
-      return res.status(500).json({ ok: false, error: "API kalitini tekshirishda xatolik." });
-    }
-  }
-
-  v1Router.get("/docs/download", (_req, res) => {
-    const guideContent = `# SweetMarket Kotlin Android Native API Specification & Integration Guide
-
-## 1. Authentication (API Key & Security)
-Barcha API so'rovlari quyidagi header orqali yuborilishi shart:
-- **X-API-Key**: \`sm_live_android_dev_key_2026\` (yoki admin panelidan yaratilgan shaxsiy kalit)
-- **Content-Type**: \`application/json\`
-
----
-
-## 2. Endpoints & Advanced Filters
-
-### A. Mahsulotlar ro'yxati va filterlash
-- **URL**: \`GET /api/v1/products\`
-- **Query Parametrlar (Filterlar)**:
-  - \`category\`: Kategoriya slug (masalan: \`tortlar\`, \`shokolad\`)
-  - \`search\`: Mahsulot nomi bo'yicha qidiruv
-  - \`minPrice\`: Minimal narx (UZS)
-  - \`maxPrice\`: Maksimal narx (UZS)
-  - \`minRating\`: Minimal reyting (masalan: \`4.5\`)
-  - \`restaurantId\`: Restoran yoki qandolat sexi ID raqami
-  - \`sortBy\`: Saralash (\`price_asc\` | \`price_desc\` | \`rating\` | \`newest\`)
-  - \`limit\`: Qaytuvchi elementlar soni (standart: 50)
-  - \`offset\`: Sahifalash uchun siljish (standart: 0)
-
-### B. Hamkor Restoranlar va Qandolat Sexlari
-- **URL**: \`GET /api/v1/restaurants\`
-- **Query Parametrlar**:
-  - \`category\`: Hamkor turi (\`Pishiriqchi\` | \`Restoran\` | \`Sexchi\`)
-  - \`search\`: Nomi bo'yicha qidiruv
-  - \`active\`: Faolligi (\`true\` | \`false\`)
-
----
-
-## 3. Kotlin Retrofit Client Example
-
-\`\`\`kotlin
-import retrofit2.http.GET
-import retrofit2.http.Header
-import retrofit2.http.Query
-import retrofit2.Response
-
-data class Product(
-    val id: Int,
-    val name: String,
-    val category: String,
-    val price: Int,
-    val rating: String,
-    val imageUrl: String,
-    val seller: String,
-    val weight: String,
-    val prepTime: String
-)
-
-data class ProductResponse(
-    val ok: Boolean,
-    val products: List<Product>
-)
-
-interface SweetMarketApi {
-    @GET("api/v1/products")
-    suspend fun getProducts(
-        @Header("X-API-Key") apiKey: String,
-        @Query("category") category: String? = null,
-        @Query("search") search: String? = null,
-        @Query("minPrice") minPrice: Int? = null,
-        @Query("maxPrice") maxPrice: Int? = null,
-        @Query("sortBy") sortBy: String? = null
-    ): Response<ProductResponse>
-}
-\`\`\`
-`;
-    res.setHeader("Content-Type", "text/markdown; charset=utf-8");
-    res.setHeader("Content-Disposition", 'attachment; filename="SweetMarket_Kotlin_Android_API_Guide.md"');
-    res.send(guideContent);
-  });
-
-  v1Router.get("/products", requireApiKey, async (req, res) => {
-    try {
-      const db = getDb();
-      const category = (req.query.category as string)?.trim();
-      const search = (req.query.search as string)?.trim().toLowerCase();
-      const minPrice = req.query.minPrice ? Number(req.query.minPrice) : null;
-      const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : null;
-      const minRating = Number(req.query.minRating || 0);
-      const restaurantId = req.query.restaurantId ? Number(req.query.restaurantId) : null;
-      const sortBy = (req.query.sortBy as string) || "newest";
-      const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
-      const offset = Math.max(0, Number(req.query.offset || 0));
-
-      const conditions = [eq(products.isActive, true)];
-      if (category) {
-        conditions.push(eq(products.category, category));
-      }
-      if (restaurantId != null && restaurantId > 0) {
-        conditions.push(eq(products.restaurantId, restaurantId));
-      }
-
-      let rows = await db.select().from(products).where(and(...conditions));
-
-      if (search) {
-        rows = rows.filter((p) => p.name.toLowerCase().includes(search) || (p.description && p.description.toLowerCase().includes(search)));
-      }
-      if (minPrice != null && minPrice > 0) {
-        rows = rows.filter((p) => p.price >= minPrice);
-      }
-      if (maxPrice != null && maxPrice > 0) {
-        rows = rows.filter((p) => p.price <= maxPrice);
-      }
-      if (minRating > 0) {
-        rows = rows.filter((p) => Number(p.rating || 4.9) >= minRating);
-      }
-
-      if (sortBy === "price_asc") {
-        rows.sort((a, b) => a.price - b.price);
-      } else if (sortBy === "price_desc") {
-        rows.sort((a, b) => b.price - a.price);
-      } else if (sortBy === "rating") {
-        rows.sort((a, b) => Number(b.rating || 4.9) - Number(a.rating || 4.9));
-      } else {
-        rows.sort((a, b) => b.id - a.id);
-      }
-
-      const paginated = rows.slice(offset, offset + limit);
-      res.json({
-        ok: true,
-        total: rows.length,
-        limit,
-        offset,
-        products: paginated,
-      });
-    } catch (err) {
-      console.error("V1 products error:", err);
-      res.status(500).json({ ok: false, error: "Mahsulotlarni olishda xatolik." });
-    }
-  });
-
-  v1Router.get("/restaurants", requireApiKey, async (req, res) => {
-    try {
-      const db = getDb();
-      const category = (req.query.category as string)?.trim();
-      const search = (req.query.search as string)?.trim().toLowerCase();
-      const activeOnly = req.query.active !== "false";
-
-      const conditions = [];
-      if (activeOnly) {
-        conditions.push(eq(restaurants.isActive, true));
-      }
-      if (category) {
-        conditions.push(eq(restaurants.partnerCategory, category));
-      }
-
-      let rows = conditions.length > 0 ? await db.select().from(restaurants).where(and(...conditions)) : await db.select().from(restaurants);
-
-      if (search) {
-        rows = rows.filter((r) => r.name.toLowerCase().includes(search) || (r.description && r.description.toLowerCase().includes(search)));
-      }
-
-      res.json({
-        ok: true,
-        total: rows.length,
-        restaurants: rows,
-      });
-    } catch (err) {
-      console.error("V1 restaurants error:", err);
-      res.status(500).json({ ok: false, error: "Hamkorlarni olishda xatolik." });
-    }
-  });
-
-  app.use("/api/v1", v1Router);
+  // Mount Native Android & Partner Secure API v1 router
+  app.use("/api/v1", createV1ApiRouter());
 
   // Google Search Console verification + SEO Robots & Dynamic Sitemap
   app.get("/google5053840b9156b3d0.html", (_req, res) => {

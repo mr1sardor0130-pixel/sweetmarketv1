@@ -48,6 +48,7 @@ import { detectImageProvider, notifyCustomerAiCakeQuoted } from "../lib/aiCakeSe
 import { decryptField, encryptField, isEncryptedField } from "../lib/cryptoField.ts";
 import { awardOrderCompletionRewards } from "../lib/orderService.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
+import { buildAndroidApiDocx } from "../lib/apiDocsDocx.ts";
 import { resolveLegalDocuments, sanitizeLegalDocumentInput } from "../lib/legalDocuments.ts";
 import { runBirthdayRemindersCheck } from "../lib/reminderScheduler.ts";
 import {
@@ -3415,12 +3416,37 @@ export function createAdminRouter() {
     }
   });
 
-  // Native Android & Partner API Keys Management
+  // Native Android & Partner API Keys, Security Policies, Filters & DOCX Guide
+  const VALID_API_SCOPES = ["catalog", "auth", "orders", "ai_cake", "profile", "reminders", "legal"];
+
+  function normalizeScopes(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [...VALID_API_SCOPES];
+    const clean = raw
+      .map((s) => String(s).trim())
+      .filter((s) => VALID_API_SCOPES.includes(s));
+    return clean.length > 0 ? Array.from(new Set(clean)) : [...VALID_API_SCOPES];
+  }
+
   router.get("/api-keys", requireAdmin, async (_req, res) => {
     try {
       const db = getDb();
-      const rows = await db.select().from(apiKeys).orderBy(desc(apiKeys.createdAt));
-      res.json({ ok: true, apiKeys: rows });
+      const [rows, settingsRows] = await Promise.all([
+        db.select().from(apiKeys).orderBy(desc(apiKeys.createdAt)),
+        db.select().from(storeSettings).limit(1),
+      ]);
+      const st = settingsRows[0];
+      res.json({
+        ok: true,
+        apiKeys: rows,
+        securityConfig: {
+          androidApiEnabled: st?.androidApiEnabled ?? true,
+          androidMinVersionCode: Number(st?.androidMinVersionCode ?? 1),
+          androidMaintenanceMessage:
+            st?.androidMaintenanceMessage ||
+            "Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz.",
+        },
+        availableScopes: VALID_API_SCOPES,
+      });
     } catch (err) {
       console.error("List API keys error:", err);
       res.status(500).json({ ok: false, error: "API kalitlarini yuklab bo'lmadi." });
@@ -3429,33 +3455,132 @@ export function createAdminRouter() {
 
   router.post("/api-keys", requireAdmin, async (req: AuthenticatedRequest, res) => {
     try {
-      const { name, bundleId, rateLimitPerMinute } = req.body || {};
-      const keyName = String(name || "Android Native App").trim();
-      const bId = String(bundleId || "uz.sweetmarket.app").trim();
-      const limit = Math.max(10, Math.min(2000, Number(rateLimitPerMinute || 120)));
+      const body = req.body || {};
+      const keyName = String(body.name || "Android Native App").trim().slice(0, 80);
+      if (keyName.length < 2) {
+        return res.status(400).json({ ok: false, error: "API kalit nomi kamida 2 ta belgi bo'lishi kerak." });
+      }
+      const bId = String(body.bundleId || "uz.sweetmarket.app").trim().slice(0, 120);
+      const sha256Cert =
+        typeof body.sha256Cert === "string" && body.sha256Cert.trim()
+          ? body.sha256Cert.trim().slice(0, 160)
+          : null;
+      const limit = Math.max(10, Math.min(5000, Math.round(Number(body.rateLimitPerMinute || 120))));
+      const minAppVersionCode = Math.max(1, Math.min(999999, Math.round(Number(body.minAppVersionCode || 1))));
+      const enforceBundleId = Boolean(body.enforceBundleId);
+      const requireSignature = Boolean(body.requireSignature);
+      const allowedIps =
+        typeof body.allowedIps === "string" && body.allowedIps.trim()
+          ? body.allowedIps.trim().slice(0, 500)
+          : null;
+      const allowedScopes = normalizeScopes(body.allowedScopes);
 
-      const randomToken = "sm_live_" + crypto.randomBytes(16).toString("hex");
+      const randomToken = "sm_live_" + crypto.randomBytes(18).toString("hex");
+      const signingSecret = "sm_sec_" + crypto.randomBytes(24).toString("hex");
+
       const db = getDb();
-      const inserted = await db.insert(apiKeys).values({
-        key: randomToken,
-        name: keyName,
-        bundleId: bId,
-        rateLimitPerMinute: limit,
-        isActive: true,
-      }).returning();
+      const inserted = await db
+        .insert(apiKeys)
+        .values({
+          key: randomToken,
+          signingSecret,
+          name: keyName,
+          bundleId: bId,
+          sha256Cert,
+          enforceBundleId,
+          requireSignature,
+          minAppVersionCode,
+          rateLimitPerMinute: limit,
+          allowedIps,
+          allowedScopes,
+          isActive: true,
+        })
+        .returning();
 
       await logAudit(
-        (req as any).adminSession?.label || "Admin",
-        "CREATE_API_KEY",
+        req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+        "create_api_key",
         "api_key",
-        inserted[0]?.id != null ? String(inserted[0].id) : null,
-        `Created API key: ${keyName} (${bId})`
+        inserted[0]?.id,
+        `${keyName} (${bId})`
       );
 
       res.json({ ok: true, apiKey: inserted[0] });
     } catch (err) {
       console.error("Create API key error:", err);
       res.status(500).json({ ok: false, error: "API kalitini yaratib bo'lmadi." });
+    }
+  });
+
+  router.patch("/api-keys/:id", requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const keyId = Number(req.params.id) || 0;
+      if (!keyId || keyId <= 0) {
+        return res.status(400).json({ ok: false, error: "Noto'g'ri API kalit ID." });
+      }
+      const body = req.body || {};
+      const patch: Record<string, any> = { updatedAt: new Date() };
+
+      if (typeof body.name === "string" && body.name.trim()) {
+        patch.name = body.name.trim().slice(0, 80);
+      }
+      if (typeof body.bundleId === "string" && body.bundleId.trim()) {
+        patch.bundleId = body.bundleId.trim().slice(0, 120);
+      }
+      if (typeof body.sha256Cert === "string") {
+        patch.sha256Cert = body.sha256Cert.trim().slice(0, 160) || null;
+      }
+      if (typeof body.allowedIps === "string") {
+        patch.allowedIps = body.allowedIps.trim().slice(0, 500) || null;
+      }
+      if (typeof body.enforceBundleId === "boolean") {
+        patch.enforceBundleId = body.enforceBundleId;
+      }
+      if (typeof body.requireSignature === "boolean") {
+        patch.requireSignature = body.requireSignature;
+      }
+      if (typeof body.isActive === "boolean") {
+        patch.isActive = body.isActive;
+      }
+      if (body.rateLimitPerMinute !== undefined) {
+        patch.rateLimitPerMinute = Math.max(10, Math.min(5000, Math.round(Number(body.rateLimitPerMinute || 120))));
+      }
+      if (body.minAppVersionCode !== undefined) {
+        patch.minAppVersionCode = Math.max(1, Math.min(999999, Math.round(Number(body.minAppVersionCode || 1))));
+      }
+      if (Array.isArray(body.allowedScopes)) {
+        patch.allowedScopes = normalizeScopes(body.allowedScopes);
+      }
+      if (body.rotateKey === true) {
+        patch.key = "sm_live_" + crypto.randomBytes(18).toString("hex");
+      }
+      if (body.rotateSecret === true) {
+        patch.signingSecret = "sm_sec_" + crypto.randomBytes(24).toString("hex");
+      }
+
+      const db = getDb();
+      const updated = await db
+        .update(apiKeys)
+        .set(patch)
+        .where(eq(apiKeys.id, keyId))
+        .returning();
+
+      if (!updated.length) {
+        return res.status(404).json({ ok: false, error: "API kaliti topilmadi." });
+      }
+
+      await logAudit(
+        req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+        "update_api_key",
+        "api_key",
+        keyId,
+        body.rotateKey ? "Kalit yangilandi (rotate)" : `Yangilandi: ${updated[0].name}`
+      );
+
+      res.json({ ok: true, apiKey: updated[0] });
+    } catch (err) {
+      console.error("Update API key error:", err);
+      res.status(500).json({ ok: false, error: "API kalitini yangilab bo'lmadi." });
     }
   });
 
@@ -3468,16 +3593,101 @@ export function createAdminRouter() {
       const db = getDb();
       await db.delete(apiKeys).where(eq(apiKeys.id, keyId));
       await logAudit(
-        (req as any).adminSession?.label || "Admin",
-        "DELETE_API_KEY",
+        req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+        "delete_api_key",
         "api_key",
-        String(keyId),
-        `Revoked API key ID ${keyId}`
+        keyId,
+        `API kalit #${keyId} o'chirildi`
       );
       res.json({ ok: true, message: "API kaliti muvaffaqiyatli o'chirildi." });
     } catch (err) {
       console.error("Delete API key error:", err);
       res.status(500).json({ ok: false, error: "API kalitini o'chirib bo'lmadi." });
+    }
+  });
+
+  router.patch("/api-security", requireAdmin, async (req: AuthenticatedRequest, res) => {
+    try {
+      const db = getDb();
+      const existing = await db.select().from(storeSettings).limit(1);
+      const patch: Record<string, any> = { updatedAt: new Date() };
+      if (typeof req.body?.androidApiEnabled === "boolean") {
+        patch.androidApiEnabled = req.body.androidApiEnabled;
+      }
+      if (req.body?.androidMinVersionCode !== undefined) {
+        patch.androidMinVersionCode = Math.max(
+          1,
+          Math.min(999999, Math.round(Number(req.body.androidMinVersionCode || 1)))
+        );
+      }
+      if (typeof req.body?.androidMaintenanceMessage === "string") {
+        patch.androidMaintenanceMessage =
+          req.body.androidMaintenanceMessage.trim().slice(0, 300) ||
+          "Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz.";
+      }
+
+      if (existing.length > 0) {
+        const updated = await db
+          .update(storeSettings)
+          .set(patch)
+          .where(eq(storeSettings.id, existing[0].id))
+          .returning();
+        await logAudit(
+          req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+          "update_android_api_security",
+          "store_settings",
+          existing[0].id
+        );
+        return res.json({
+          ok: true,
+          securityConfig: {
+            androidApiEnabled: updated[0].androidApiEnabled,
+            androidMinVersionCode: updated[0].androidMinVersionCode,
+            androidMaintenanceMessage: updated[0].androidMaintenanceMessage,
+          },
+        });
+      }
+      res.status(404).json({ ok: false, error: "Sozlamalar topilmadi." });
+    } catch (err) {
+      console.error("Update API security error:", err);
+      res.status(500).json({ ok: false, error: "Global API himoyasini saqlab bo'lmadi." });
+    }
+  });
+
+  router.get("/api-docs/docx", requireAdmin, async (req, res) => {
+    try {
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const origin = resolvePublicHttpsOrigin(host, proto) || "https://sweetmarket.uz";
+
+      const db = getDb();
+      const [keys, settingsRows] = await Promise.all([
+        db.select().from(apiKeys).where(eq(apiKeys.isActive, true)).limit(1),
+        db.select().from(storeSettings).limit(1),
+      ]);
+
+      const buffer = await buildAndroidApiDocx({
+        baseUrl: origin,
+        sampleApiKey: keys[0]?.key || "sm_live_android_dev_key_2026",
+        sampleBundleId: keys[0]?.bundleId || "uz.sweetmarket.app",
+        minVersionCode: Math.max(
+          Number(settingsRows[0]?.androidMinVersionCode || 1),
+          Number(keys[0]?.minAppVersionCode || 1)
+        ),
+      });
+
+      res.setHeader(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      );
+      res.setHeader(
+        "Content-Disposition",
+        'attachment; filename="SweetMarket_Kotlin_Android_API_Guide.docx"'
+      );
+      res.send(buffer);
+    } catch (err) {
+      console.error("Admin API DOCX download error:", err);
+      res.status(500).json({ ok: false, error: "DOCX hujjatni yuklab bo'lmadi." });
     }
   });
 
