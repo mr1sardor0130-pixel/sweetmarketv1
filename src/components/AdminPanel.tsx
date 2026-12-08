@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { GIFT_RECIPIENT_OPTIONS, PRODUCT_GENDER_OPTIONS } from "../lib/cakeRules";
 import {
   Activity,
   ArrowLeft,
@@ -231,7 +232,7 @@ export default function AdminPanel({
     name: "",
     type: "percent",
     rate: "1",
-    base: "gross_turnover",
+    base: "platform_commission",
   });
 
   const [lastCreatedCredentials, setLastCreatedCredentials] = useState<{
@@ -291,6 +292,8 @@ export default function AdminPanel({
     imageUrl: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
     description: "",
     tagsText: "Halol, Yangi pishirilgan",
+    targetGender: "unisex",
+    targetRecipients: ["all"] as string[],
     isSpecialOffer: false,
     isActive: true,
   });
@@ -764,6 +767,8 @@ export default function AdminPanel({
       imageUrl: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
       description: "",
       tagsText: "Halol, Yangi pishirilgan",
+      targetGender: "unisex",
+      targetRecipients: ["all"],
       isSpecialOffer: false,
       isActive: true,
     });
@@ -784,6 +789,8 @@ export default function AdminPanel({
       imageUrl: prod.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
       description: prod.description || "",
       tagsText: Array.isArray(prod.tags) ? prod.tags.join(", ") : "",
+      targetGender: prod.targetGender || "unisex",
+      targetRecipients: Array.isArray(prod.targetRecipients) && prod.targetRecipients.length > 0 ? prod.targetRecipients : ["all"],
       isSpecialOffer: Boolean(prod.isSpecialOffer),
       isActive: prod.isActive !== false,
     });
@@ -808,6 +815,8 @@ export default function AdminPanel({
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean),
+        targetGender: prodForm.targetGender,
+        targetRecipients: prodForm.targetRecipients,
         isSpecialOffer: prodForm.isSpecialOffer,
         isActive: prodForm.isActive,
       };
@@ -3415,8 +3424,9 @@ export default function AdminPanel({
                           "Sana",
                           "Hamkor",
                           "Toifa",
-                          "Oborot",
-                          "Platforma ulushi",
+                          "Jami Savdo (GMV)",
+                          "Restoran haqqi (soliqsiz)",
+                          "Bizning komissiya",
                           "Aylanma soliq",
                           "Qo'shimcha soliq",
                           "Jami soliq",
@@ -3429,6 +3439,7 @@ export default function AdminPanel({
                           o.restaurantName,
                           o.partnerCategory,
                           o.grossTurnover,
+                          o.partnerShare,
                           o.platformCut,
                           o.turnoverTax,
                           o.extraTaxes,
@@ -3557,14 +3568,18 @@ export default function AdminPanel({
                         Soliq Hisoblash Bazasi
                       </label>
                       <select
-                        value={settings.turnoverTaxBase || "gross_turnover"}
+                        value={settings.turnoverTaxBase || "platform_commission"}
                         onChange={(e) =>
                           setSettings({ ...settings, turnoverTaxBase: e.target.value })
                         }
                         className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-semibold"
                       >
-                        <option value="gross_turnover">Jami oborotdan (Aylanma)</option>
-                        <option value="platform_commission">Platforma yalpi foydasidan</option>
+                        <option value="platform_commission">
+                          Faqat bizning komissiyadan (Restoran haqqisiz)
+                        </option>
+                        <option value="gross_turnover">
+                          Jami mijoz to&apos;lovidan (GMV — Restoran haqqi bilan)
+                        </option>
                       </select>
                     </div>
                   </div>
@@ -3605,21 +3620,21 @@ export default function AdminPanel({
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Jami Oborot (Aylanma)
+                    Umumiy Savdo (GMV)
                   </p>
                   <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
                     {Number(monitoringData?.summary?.grossTurnover || 0).toLocaleString()} so&apos;m
                   </p>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    {monitoringData?.summary?.ordersCount || 0} ta zakaz · O&apos;rtacha:{" "}
-                    {Number(monitoringData?.summary?.avgOrderValue || 0).toLocaleString()} so&apos;m
+                  <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                    Restoranlar haqqi (soliqsiz):{" "}
+                    {Number(monitoringData?.summary?.partnerShareTotal || 0).toLocaleString()} so&apos;m
                   </p>
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      Kesib Qolingan Foyda (Yalpi)
+                      Bizning Oborot (Komissiya)
                     </p>
                     <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-[#5B2E10]">
                       {monitoringData?.config?.platformCommissionMode === "fixed"
@@ -3634,20 +3649,21 @@ export default function AdminPanel({
                   <p className="text-2xl font-bold text-[#5B2E10] mt-1 tabular-nums">
                     {Number(monitoringData?.summary?.platformRevenue || 0).toLocaleString()} so&apos;m
                   </p>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Hamkorlar ulushi:{" "}
-                    {Number(monitoringData?.summary?.partnerShareTotal || 0).toLocaleString()} so&apos;m
+                  <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                    {monitoringData?.summary?.ordersCount || 0} ta zakaz · Soliqqa tortiladigan baza
                   </p>
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Jami Soliqlar (Oborot & Boshqa)
+                    {monitoringData?.config?.turnoverTaxBase === "gross_turnover"
+                      ? "Jami Soliqlar (GMV Baza)"
+                      : "Soliqlar (Faqat Komissiyadan)"}
                   </p>
                   <p className="text-2xl font-bold text-rose-700 mt-1 tabular-nums">
                     -{Number(monitoringData?.summary?.totalTaxes || 0).toLocaleString()} so&apos;m
                   </p>
-                  <p className="text-[11px] text-slate-500 mt-1">
+                  <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
                     Oborot solig&apos;i:{" "}
                     {Number(monitoringData?.summary?.turnoverTaxTotal || 0).toLocaleString()} · Qo&apos;shimcha:{" "}
                     {Number(monitoringData?.summary?.extraTaxesTotal || 0).toLocaleString()}
@@ -3679,7 +3695,7 @@ export default function AdminPanel({
                     {Number(monitoringData?.summary?.netProfit || 0).toLocaleString()} so&apos;m
                   </p>
                   <p className="text-[11px] text-emerald-800/80 mt-1">
-                    Formula: Kesib qolingan foyda − Jami soliqlar
+                    Formula: Bizning komissiya − Soliqlar
                   </p>
                 </div>
               </div>
@@ -3714,7 +3730,9 @@ export default function AdminPanel({
                               : `${tx.rate}%`}
                           </td>
                           <td className="px-4 py-2.5 text-slate-500">
-                            {tx.base === "platform_commission" ? "Platforma foydasi" : "Jami oborot"}
+                            {tx.base === "gross_turnover"
+                              ? "Jami savdo (GMV)"
+                              : "Bizning komissiya"}
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono font-bold text-rose-700 tabular-nums">
                             {Number(tx.totalAmount || 0).toLocaleString()} so&apos;m
@@ -3736,14 +3754,15 @@ export default function AdminPanel({
                       <tr>
                         <th className="px-4 py-2.5">Toifa</th>
                         <th className="px-4 py-2.5">Zakaz</th>
-                        <th className="px-4 py-2.5 text-right">Oborot</th>
+                        <th className="px-4 py-2.5 text-right">Savdo (GMV)</th>
+                        <th className="px-4 py-2.5 text-right">Komissiya</th>
                         <th className="px-4 py-2.5 text-right">Sof foyda</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {(monitoringData?.byCategory || []).length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="px-4 py-8 text-center text-slate-400">
+                          <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
                             Tanlangan davrda buyurtmalar yo&apos;q
                           </td>
                         </tr>
@@ -3754,8 +3773,11 @@ export default function AdminPanel({
                             <td className="px-4 py-2.5 tabular-nums text-slate-600">
                               {c.ordersCount}
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-500">
                               {Number(c.grossTurnover || 0).toLocaleString()} so&apos;m
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#5B2E10] font-semibold">
+                              {Number(c.platformRevenue || 0).toLocaleString()} so&apos;m
                             </td>
                             <td className="px-4 py-2.5 text-right font-mono font-bold tabular-nums text-emerald-700">
                               {Number(c.netProfit || 0).toLocaleString()} so&apos;m
@@ -3782,8 +3804,9 @@ export default function AdminPanel({
                       <tr>
                         <th className="px-4 py-2.5">Zakaz</th>
                         <th className="px-4 py-2.5">Hamkor & Toifa</th>
-                        <th className="px-4 py-2.5 text-right">Oborot</th>
-                        <th className="px-4 py-2.5 text-right">Platforma</th>
+                        <th className="px-4 py-2.5 text-right">Jami (GMV)</th>
+                        <th className="px-4 py-2.5 text-right">Restoran Haqqi</th>
+                        <th className="px-4 py-2.5 text-right">Komissiyamiz</th>
                         <th className="px-4 py-2.5 text-right">Soliq</th>
                         <th className="px-4 py-2.5 text-right">Sof Foyda</th>
                       </tr>
@@ -3791,7 +3814,7 @@ export default function AdminPanel({
                     <tbody className="divide-y divide-slate-100">
                       {(monitoringData?.orders || []).length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                          <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                             Tanlangan davrda buyurtmalar topilmadi
                           </td>
                         </tr>
@@ -3815,8 +3838,11 @@ export default function AdminPanel({
                                 {ord.partnerCategory}
                               </span>
                             </td>
-                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-500">
                               {Number(ord.grossTurnover || 0).toLocaleString()}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700">
+                              {Number(ord.partnerShare || 0).toLocaleString()}
                             </td>
                             <td className="px-4 py-2.5 text-right font-mono tabular-nums text-[#5B2E10] font-semibold">
                               +{Number(ord.platformCut || 0).toLocaleString()}
@@ -5139,14 +5165,18 @@ export default function AdminPanel({
                             Soliq bazasi
                           </label>
                           <select
-                            value={settings.turnoverTaxBase || "gross_turnover"}
+                            value={settings.turnoverTaxBase || "platform_commission"}
                             onChange={(e) =>
                               setSettings({ ...settings, turnoverTaxBase: e.target.value })
                             }
                             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold"
                           >
-                            <option value="gross_turnover">Jami oborotdan (Aylanma)</option>
-                            <option value="platform_commission">Platforma foydasidan</option>
+                            <option value="platform_commission">
+                              Faqat bizning komissiyadan (Restoran haqqisiz)
+                            </option>
+                            <option value="gross_turnover">
+                              Jami mijoz to&apos;lovidan (GMV)
+                            </option>
                           </select>
                         </div>
                       </div>
@@ -5184,7 +5214,7 @@ export default function AdminPanel({
                                         : `${tx.rate}%`}
                                     </span>
                                     <span className="text-[10.5px] text-slate-500">
-                                      ({tx.base === "platform_commission" ? "Foydadan" : "Oborotdan"})
+                                      ({tx.base === "gross_turnover" ? "Jami GMVdan" : "Komissiyamizdan"})
                                     </span>
                                   </div>
                                   <button
@@ -5239,8 +5269,8 @@ export default function AdminPanel({
                             disabled={newTaxDraft.type === "fixed"}
                             className="px-2 py-1.5 bg-white border border-slate-200 rounded-md disabled:opacity-50"
                           >
-                            <option value="gross_turnover">Oborotdan</option>
-                            <option value="platform_commission">Foydadan</option>
+                            <option value="platform_commission">Komissiyadan</option>
+                            <option value="gross_turnover">Jami GMVdan</option>
                           </select>
                           <input
                             type="number"
@@ -5279,7 +5309,7 @@ export default function AdminPanel({
                                 name: "",
                                 type: "percent",
                                 rate: "1",
-                                base: "gross_turnover",
+                                base: "platform_commission",
                               });
                             }}
                             className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-semibold rounded-md inline-flex items-center justify-center gap-1 cursor-pointer"
@@ -6701,6 +6731,53 @@ export default function AdminPanel({
                 onChange={(e) => setProdForm((p) => ({ ...p, description: e.target.value }))}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
               />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Kimlar uchun (Jins)</label>
+                <select
+                  value={prodForm.targetGender}
+                  onChange={(e) => setProdForm((p) => ({ ...p, targetGender: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg"
+                >
+                  {PRODUCT_GENDER_OPTIONS.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Sovg&apos;a oluvchi</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {GIFT_RECIPIENT_OPTIONS.map((rec) => {
+                    const active = prodForm.targetRecipients.includes(rec.id);
+                    return (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        onClick={() =>
+                          setProdForm((p) => {
+                            if (rec.id === "all") return { ...p, targetRecipients: ["all"] };
+                            const next = active
+                              ? p.targetRecipients.filter((x) => x !== rec.id)
+                              : [...p.targetRecipients.filter((x) => x !== "all"), rec.id];
+                            return { ...p, targetRecipients: next.length ? next : ["all"] };
+                          })
+                        }
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold border cursor-pointer ${
+                          active
+                            ? "bg-slate-900 text-white border-slate-900"
+                            : "bg-white text-slate-700 border-slate-200"
+                        }`}
+                      >
+                        {rec.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <div className="flex items-center gap-5 pt-1">

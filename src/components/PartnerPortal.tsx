@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BadgeCheck,
+  BarChart3,
   Calendar,
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   Download,
   Edit3,
   ExternalLink,
@@ -20,6 +22,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  MessageSquare,
   Minus,
   Package,
   Phone,
@@ -33,16 +36,27 @@ import {
   ShoppingBag,
   Smartphone,
   Sparkles,
+  Star,
   Store,
   Trash2,
   Truck,
   UserCheck,
+  Wallet,
   X,
 } from "lucide-react";
 import { toSafeHref, toSafeTelHref } from "../lib/safeUrl";
 import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
+import { GIFT_RECIPIENT_OPTIONS, PRODUCT_GENDER_OPTIONS } from "../lib/cakeRules";
 
-type PartnerSection = "overview" | "products" | "quotes" | "orders" | "systems" | "profile";
+type PartnerSection =
+  | "overview"
+  | "products"
+  | "quotes"
+  | "orders"
+  | "finance"
+  | "reviews"
+  | "systems"
+  | "profile";
 
 interface PartnerPortalProps {
   slug: string;
@@ -64,6 +78,8 @@ const SECTION_TITLES: Record<PartnerSection, string> = {
   products: "Mahsulotlar va Kategoriyalar",
   quotes: "AI Tort Arizalari",
   orders: "Buyurtmalar (Zakazlar)",
+  finance: "Moliya va To'lovlar",
+  reviews: "Mijozlar Sharhlari",
   systems: "Tizimlar va Yetkazish",
   profile: "Profil va Xavfsizlik",
 };
@@ -167,6 +183,11 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const [categories, setCategories] = useState<any[]>([]);
   const [quotes, setQuotes] = useState<any[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
+  const [payouts, setPayouts] = useState<any[]>([]);
+  const [partnerReviews, setPartnerReviews] = useState<any[]>([]);
+  const [financeData, setFinanceData] = useState<any | null>(null);
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState<boolean>(true);
+  const [updatingOrderId, setUpdatingOrderId] = useState<number | null>(null);
   const [adminStandard, setAdminStandard] = useState<AdminDeliveryStandard>(DEFAULT_ADMIN_STANDARD);
 
   // Brand, Logo & Banner Application form
@@ -199,6 +220,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     imageUrl: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
     description: "",
     tagsText: "Halol, Yangi pishirilgan",
+    targetGender: "unisex",
+    targetRecipients: ["all"] as string[],
     isSpecialOffer: false,
     isActive: true,
   });
@@ -358,6 +381,9 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     setCategories(Array.isArray(data.categories) ? data.categories : []);
     setQuotes(Array.isArray(data.quotes) ? data.quotes : []);
     setOrders(Array.isArray(data.orders) ? data.orders : []);
+    setPayouts(Array.isArray(data.payouts) ? data.payouts : []);
+    setPartnerReviews(Array.isArray(data.reviews) ? data.reviews : []);
+    setFinanceData(data.finance || null);
   };
 
   const refreshWorkspace = async (silent = false) => {
@@ -371,11 +397,20 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       applyWorkspaceData(data);
       setAuthenticated(true);
     } catch {
-      setAuthenticated(false);
+      if (!silent) setAuthenticated(false);
     } finally {
       if (!silent) setLoading(false);
     }
   };
+
+  // Silent background auto-polling (~12s) for live incoming orders & AI cake quotes
+  useEffect(() => {
+    if (!authenticated || !autoRefreshEnabled || showProductModal || selectedOrder) return;
+    const timer = setInterval(() => {
+      refreshWorkspace(true);
+    }, 12000);
+    return () => clearInterval(timer);
+  }, [authenticated, autoRefreshEnabled, showProductModal, selectedOrder, activeSlug]);
 
   useEffect(() => {
     let cancelled = false;
@@ -835,6 +870,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       imageUrl: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
       description: "",
       tagsText: "Halol, Yangi pishirilgan",
+      targetGender: "unisex",
+      targetRecipients: ["all"],
       isSpecialOffer: false,
       isActive: true,
     });
@@ -853,6 +890,11 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       imageUrl: p.imageUrl || "",
       description: p.description || "",
       tagsText: Array.isArray(p.tags) ? p.tags.join(", ") : "Halol, Yangi pishirilgan",
+      targetGender: p.targetGender || "unisex",
+      targetRecipients:
+        Array.isArray(p.targetRecipients) && p.targetRecipients.length > 0
+          ? p.targetRecipients
+          : ["all"],
       isSpecialOffer: Boolean(p.isSpecialOffer),
       isActive: p.isActive !== false,
     });
@@ -870,6 +912,23 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       showToast(`${prod.name}: ombor ${nextStock} ta`);
     } catch (err: any) {
       showToast(err.message);
+    }
+  };
+
+  const quickUpdateOrderStatus = async (orderId: number, nextStatus: string) => {
+    setUpdatingOrderId(orderId);
+    try {
+      await partnerFetch(`/api/partner/portal/orders/${orderId}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const label = ORDER_STATUS_META[nextStatus]?.label || nextStatus;
+      showToast(`Buyurtma holati: ${label}`);
+      await refreshWorkspace(true);
+    } catch (err: any) {
+      showToast(err.message);
+    } finally {
+      setUpdatingOrderId(null);
     }
   };
 
@@ -1662,18 +1721,25 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
           <nav className="p-3 space-y-1">
             {[
               { id: "overview", label: "Brend & Statistika", icon: LayoutDashboard, badge: 0 },
-              { id: "products", label: "Mahsulotlar", icon: Package, badge: products.length },
+              {
+                id: "orders",
+                label: "Zakazlar",
+                icon: ShoppingBag,
+                badge: Number(stats.activeOrders || 0),
+              },
               {
                 id: "quotes",
                 label: "AI Tort Arizalari",
                 icon: Sparkles,
                 badge: Number(stats.pendingQuotes || 0),
               },
+              { id: "products", label: "Mahsulotlar", icon: Package, badge: products.length },
+              { id: "finance", label: "Moliya & To'lovlar", icon: Wallet, badge: 0 },
               {
-                id: "orders",
-                label: "Zakazlar",
-                icon: ShoppingBag,
-                badge: Number(stats.activeOrders || 0),
+                id: "reviews",
+                label: "Mijozlar Sharhlari",
+                icon: MessageSquare,
+                badge: partnerReviews.length,
               },
               { id: "systems", label: "Tizimlar", icon: Settings, badge: 0 },
               { id: "profile", label: "Profil & Xavfsizlik", icon: ShieldCheck, badge: 0 },
@@ -1749,13 +1815,13 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
 
       {/* Main Workspace */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <header className="h-16 shrink-0 bg-white border-b border-[#E6DFD6] px-5 sm:px-8 flex items-center justify-between gap-6">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-14 sm:h-16 shrink-0 bg-white border-b border-[#E6DFD6] px-3 sm:px-8 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Menyu"
-              className="lg:hidden p-2 rounded-lg border border-[#E6DFD6] text-[#5D473A]"
+              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E6DFD6] text-[#5D473A] cursor-pointer"
             >
               <Menu className="w-4 h-4" />
             </button>
@@ -1771,7 +1837,20 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAutoRefreshEnabled((v) => !v)}
+              title="Har 12 soniyada avtomatik yangilash"
+              className={`hidden md:inline-flex px-2.5 py-2 text-[11px] font-semibold rounded-lg border items-center gap-1.5 cursor-pointer whitespace-nowrap transition ${
+                autoRefreshEnabled
+                  ? "bg-[#FAF8F5] text-[#4B2510] border-[#E6DFD6]"
+                  : "bg-white text-[#8A6D5B] border-[#E6DFD6]"
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>{autoRefreshEnabled ? "Avto: 12s" : "Avto: O'chiq"}</span>
+            </button>
             <button
               type="button"
               onClick={toggleQuickAcceptingOrders}
@@ -1787,7 +1866,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             <button
               type="button"
               onClick={() => refreshWorkspace(false)}
-              className="px-3 py-2 text-xs font-semibold text-[#3B1B0B] bg-white border border-[#E6DFD6] hover:bg-[#FAF6F0] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-2.5 sm:px-3 py-2 text-xs font-semibold text-[#3B1B0B] bg-white border border-[#E6DFD6] hover:bg-[#FAF6F0] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               <span className="hidden sm:inline">Yangilash</span>
@@ -1810,15 +1889,16 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             <button
               type="button"
               onClick={openNewProductModal}
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#4B2510] hover:bg-[#3B1B0B] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-[#4B2510] hover:bg-[#3B1B0B] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Mahsulot Qo&apos;shish</span>
+              <span className="hidden sm:inline">Mahsulot Qo&apos;shish</span>
+              <span className="sm:hidden">Mahsulot</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-5 sm:p-8 space-y-6">
+        <main className="flex-1 overflow-y-auto p-3.5 sm:p-8 pb-24 lg:pb-8 space-y-6">
           {/* 1. OVERVIEW, STOREFRONT PREVIEW & BRAND/LOGO/BANNER APPLICATION */}
           {section === "overview" && (
             <div className="space-y-6">
@@ -1936,43 +2016,50 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               )}
 
               {/* 4 KPI Cards (Strictly Real Data) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                 {[
                   {
                     label: "Jami Savdo",
                     val: `${Number(stats.totalRevenue || 0).toLocaleString()} so'm`,
                     sub:
-                      Number(stats.totalNetPayout || 0) > 0
-                        ? `Sof hamkor ulushi: ${Number(stats.totalNetPayout || 0).toLocaleString()} so'm`
+                      Number(stats.pendingPayoutBalance || 0) > 0
+                        ? `Balansda: ${Number(stats.pendingPayoutBalance || 0).toLocaleString()} so'm`
                         : avgOrderAmount > 0
                         ? `O'rtacha chek: ${avgOrderAmount.toLocaleString()} so'm`
                         : `${stats.totalOrders || 0} ta buyurtma`,
+                    target: "finance" as PartnerSection,
                   },
                   {
                     label: "Faol Zakazlar",
                     val: String(stats.activeOrders || 0),
                     sub: `${orders.filter((o) => o.deliverySpeed === "pickup").length} ta olib ketish · ${orders.filter((o) => o.deliverySpeed === "scheduled").length} ta vaqtli`,
+                    target: "orders" as PartnerSection,
                   },
                   {
                     label: "AI Tort Arizalari",
                     val: String(stats.pendingQuotes || 0),
                     sub: `Jami ${quotes.length} ta ariza`,
+                    target: "quotes" as PartnerSection,
                   },
                   {
-                    label: "Katalog Mahsulotlari",
-                    val: `${stats.activeProducts || 0} / ${stats.totalProducts || 0}`,
-                    sub: lowStockCount > 0
-                      ? `${lowStockCount} ta mahsulot omborida kam qoldi`
-                      : "Barcha faol mahsulotlar yetarli",
+                    label: "Baho va Sharhlar",
+                    val: `${Number(stats.avgRating || restaurant.rating || 4.9).toFixed(1)} ★`,
+                    sub: `${Number(stats.reviewsCount || partnerReviews.length)} ta sharh · ${lowStockCount} kam qoldi`,
+                    target: "reviews" as PartnerSection,
                   },
                 ].map((k) => (
-                  <div key={k.label} className="bg-white border border-[#E6DFD6] rounded-xl p-4">
-                    <p className="text-xs font-medium text-[#6E5647]">{k.label}</p>
-                    <p className="text-lg font-bold text-[#23140B] mt-1.5 tabular-nums truncate">
+                  <button
+                    key={k.label}
+                    type="button"
+                    onClick={() => setSection(k.target)}
+                    className="bg-white border border-[#E6DFD6] hover:border-[#C59D62] rounded-xl p-3.5 sm:p-4 text-left transition cursor-pointer"
+                  >
+                    <p className="text-[11px] sm:text-xs font-medium text-[#6E5647]">{k.label}</p>
+                    <p className="text-base sm:text-lg font-bold text-[#23140B] mt-1 sm:mt-1.5 tabular-nums truncate">
                       {k.val}
                     </p>
-                    <p className="text-[11px] text-[#8A6D5B] mt-1 tabular-nums truncate">{k.sub}</p>
-                  </div>
+                    <p className="text-[10.5px] sm:text-[11px] text-[#8A6D5B] mt-1 tabular-nums truncate">{k.sub}</p>
+                  </button>
                 ))}
               </div>
 
@@ -2393,75 +2480,178 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               </div>
 
               {productViewMode === "table" ? (
-                <div className="bg-white border border-[#E6DFD6] rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#FAF8F5] border-b border-[#E6DFD6] text-[#6E5647] font-semibold">
-                        <tr>
-                          <th className="px-4 py-3">Mahsulot</th>
-                          <th className="px-4 py-3">Kategoriya</th>
-                          <th className="px-4 py-3 text-right">Narx</th>
-                          <th className="px-4 py-3 text-center">Ombor</th>
-                          <th className="px-4 py-3">Holat</th>
-                          <th className="px-4 py-3 text-right">Amallar</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#F0EAE2]">
-                        {filteredProducts.length === 0 ? (
+                <>
+                  {/* Desktop Products Table */}
+                  <div className="hidden md:block bg-white border border-[#E6DFD6] rounded-xl overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#FAF8F5] border-b border-[#E6DFD6] text-[#6E5647] font-semibold">
                           <tr>
-                            <td colSpan={6} className="px-4 py-10 text-center text-[#8A6D5B]">
-                              Hali mahsulot joylanmagan. &quot;Yangi Mahsulot Joylash&quot; tugmasini bosing.
-                            </td>
+                            <th className="px-4 py-3">Mahsulot</th>
+                            <th className="px-4 py-3">Kategoriya</th>
+                            <th className="px-4 py-3 text-right">Narx</th>
+                            <th className="px-4 py-3 text-center">Ombor</th>
+                            <th className="px-4 py-3">Holat</th>
+                            <th className="px-4 py-3 text-right">Amallar</th>
                           </tr>
-                        ) : (
-                          filteredProducts.map((p) => (
-                            <tr key={p.id} className="hover:bg-[#FAF8F5]">
-                              <td className="px-4 py-3">
-                                <div className="flex items-center gap-3">
-                                  <img
-                                    src={p.imageUrl}
-                                    alt={p.name}
-                                    referrerPolicy="no-referrer"
-                                    className="w-10 h-10 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="font-semibold text-[#23140B] truncate max-w-[240px]">
-                                      {p.name}
-                                    </div>
-                                    <div className="text-[11px] text-[#8A6D5B]">
-                                      {p.weight} · {p.prepTime}
+                        </thead>
+                        <tbody className="divide-y divide-[#F0EAE2]">
+                          {filteredProducts.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="px-4 py-10 text-center text-[#8A6D5B]">
+                                Hali mahsulot joylanmagan. &quot;Yangi Mahsulot Joylash&quot; tugmasini bosing.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredProducts.map((p) => (
+                              <tr key={p.id} className="hover:bg-[#FAF8F5]">
+                                <td className="px-4 py-3">
+                                  <div className="flex items-center gap-3">
+                                    <img
+                                      src={p.imageUrl}
+                                      alt={p.name}
+                                      referrerPolicy="no-referrer"
+                                      className="w-10 h-10 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-[#23140B] truncate max-w-[240px]">
+                                        {p.name}
+                                      </div>
+                                      <div className="text-[11px] text-[#8A6D5B]">
+                                        {p.weight} · {p.prepTime}
+                                        {p.targetGender && p.targetGender !== "unisex"
+                                          ? ` · ${p.targetGender === "female" ? "Ayollar" : p.targetGender === "male" ? "Erkaklar" : "Bolalar"}`
+                                          : ""}
+                                      </div>
                                     </div>
                                   </div>
-                                </div>
-                              </td>
-                              <td className="px-4 py-3 text-[#5D473A]">{p.category}</td>
-                              <td className="px-4 py-3 text-right font-mono font-bold text-[#23140B] tabular-nums">
-                                {Number(p.price).toLocaleString()} so&apos;m
-                              </td>
-                              <td className="px-4 py-3">
-                                <div className="inline-flex items-center justify-center gap-1 mx-auto w-full">
+                                </td>
+                                <td className="px-4 py-3 text-[#5D473A]">{p.category}</td>
+                                <td className="px-4 py-3 text-right font-mono font-bold text-[#23140B] tabular-nums">
+                                  {Number(p.price).toLocaleString()} so&apos;m
+                                </td>
+                                <td className="px-4 py-3">
+                                  <div className="inline-flex items-center justify-center gap-1 mx-auto w-full">
+                                    <button
+                                      type="button"
+                                      onClick={() => updateQuickStock(p, -1)}
+                                      className="w-6 h-6 rounded border border-[#E6DFD6] bg-white hover:bg-[#F4ECE2] flex items-center justify-center cursor-pointer"
+                                      aria-label="Kamaytirish"
+                                    >
+                                      <Minus className="w-3 h-3" />
+                                    </button>
+                                    <span className="w-10 text-center font-mono font-bold tabular-nums">
+                                      {p.stock}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateQuickStock(p, 1)}
+                                      className="w-6 h-6 rounded border border-[#E6DFD6] bg-white hover:bg-[#F4ECE2] flex items-center justify-center cursor-pointer"
+                                      aria-label="Ko'paytirish"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3">
                                   <button
                                     type="button"
-                                    onClick={() => updateQuickStock(p, -1)}
-                                    className="w-6 h-6 rounded border border-[#E6DFD6] bg-white hover:bg-[#F4ECE2] flex items-center justify-center cursor-pointer"
-                                    aria-label="Kamaytirish"
+                                    onClick={async () => {
+                                      await partnerFetch(`/api/partner/portal/products/${p.id}`, {
+                                        method: "PATCH",
+                                        body: JSON.stringify({ isActive: !p.isActive }),
+                                      });
+                                      await refreshWorkspace(true);
+                                    }}
+                                    className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                      p.isActive
+                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                        : "bg-[#FAF8F5] text-[#8A6D5B] border-[#E6DFD6]"
+                                    }`}
                                   >
-                                    <Minus className="w-3 h-3" />
+                                    {p.isActive ? "Sotuvda" : "Yashirin"}
                                   </button>
-                                  <span className="w-10 text-center font-mono font-bold tabular-nums">
-                                    {p.stock}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => updateQuickStock(p, 1)}
-                                    className="w-6 h-6 rounded border border-[#E6DFD6] bg-white hover:bg-[#F4ECE2] flex items-center justify-center cursor-pointer"
-                                    aria-label="Ko'paytirish"
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </td>
-                              <td className="px-4 py-3">
+                                </td>
+                                <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                                  {confirmDeleteId === p.id ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          try {
+                                            await partnerFetch(`/api/partner/portal/products/${p.id}`, {
+                                              method: "DELETE",
+                                            });
+                                            setConfirmDeleteId(null);
+                                            showToast("Mahsulot o'chirildi");
+                                            await refreshWorkspace(true);
+                                          } catch (err: any) {
+                                            showToast(err.message);
+                                          }
+                                        }}
+                                        className="px-2.5 py-1 rounded-md bg-rose-600 text-white font-semibold cursor-pointer"
+                                      >
+                                        Tasdiqlash
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(null)}
+                                        className="px-2 py-1 rounded-md bg-[#FAF8F5] border border-[#E6DFD6] text-[#5D473A] font-semibold cursor-pointer"
+                                      >
+                                        Yo&apos;q
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditProductModal(p)}
+                                        className="p-1.5 rounded-lg border border-[#E6DFD6] text-[#5D473A] hover:bg-[#FAF6F0] cursor-pointer"
+                                        aria-label="Tahrirlash"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(p.id)}
+                                        className="px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <span>O&apos;chirish</span>
+                                      </button>
+                                    </>
+                                  )}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Mobile Products Card List */}
+                  <div className="md:hidden space-y-3">
+                    {filteredProducts.length === 0 ? (
+                      <div className="bg-white border border-[#E6DFD6] rounded-xl p-8 text-center text-xs text-[#8A6D5B]">
+                        Hali mahsulot joylanmagan. &quot;+ Mahsulot&quot; tugmasini bosing.
+                      </div>
+                    ) : (
+                      filteredProducts.map((p) => (
+                        <div
+                          key={p.id}
+                          className="bg-white border border-[#E6DFD6] rounded-xl p-3.5 space-y-3 text-xs"
+                        >
+                          <div className="flex items-start gap-3">
+                            <img
+                              src={p.imageUrl}
+                              alt={p.name}
+                              referrerPolicy="no-referrer"
+                              className="w-16 h-16 rounded-xl object-cover border border-[#E6DFD6] shrink-0"
+                            />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="font-bold text-[#23140B] text-sm truncate">{p.name}</div>
                                 <button
                                   type="button"
                                   onClick={async () => {
@@ -2471,7 +2661,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                                     });
                                     await refreshWorkspace(true);
                                   }}
-                                  className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                  className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold shrink-0 cursor-pointer ${
                                     p.isActive
                                       ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                                       : "bg-[#FAF8F5] text-[#8A6D5B] border-[#E6DFD6]"
@@ -2479,64 +2669,79 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                                 >
                                   {p.isActive ? "Sotuvda" : "Yashirin"}
                                 </button>
-                              </td>
-                              <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                                {confirmDeleteId === p.id ? (
-                                  <span className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        try {
-                                          await partnerFetch(`/api/partner/portal/products/${p.id}`, {
-                                            method: "DELETE",
-                                          });
-                                          setConfirmDeleteId(null);
-                                          showToast("Mahsulot o'chirildi");
-                                          await refreshWorkspace(true);
-                                        } catch (err: any) {
-                                          showToast(err.message);
-                                        }
-                                      }}
-                                      className="px-2.5 py-1 rounded-md bg-rose-600 text-white font-semibold cursor-pointer"
-                                    >
-                                      Tasdiqlash
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteId(null)}
-                                      className="px-2 py-1 rounded-md bg-[#FAF8F5] border border-[#E6DFD6] text-[#5D473A] font-semibold cursor-pointer"
-                                    >
-                                      Yo&apos;q
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditProductModal(p)}
-                                      className="p-1.5 rounded-lg border border-[#E6DFD6] text-[#5D473A] hover:bg-[#FAF6F0] cursor-pointer"
-                                      aria-label="Tahrirlash"
-                                    >
-                                      <Edit3 className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteId(p.id)}
-                                      className="px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                      <span>O&apos;chirish</span>
-                                    </button>
-                                  </>
-                                )}
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
+                              </div>
+                              <div className="text-[11px] text-[#8A6D5B]">
+                                {p.category} · {p.weight} · {p.prepTime}
+                              </div>
+                              <div className="font-mono font-bold text-[#4B2510] text-sm tabular-nums">
+                                {Number(p.price).toLocaleString()} so&apos;m
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="pt-2.5 border-t border-[#F0EAE2] flex items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => updateQuickStock(p, -1)}
+                                className="w-10 h-10 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] flex items-center justify-center cursor-pointer"
+                                aria-label="Kamaytirish"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="min-w-[44px] text-center font-mono font-bold tabular-nums">
+                                {p.stock} ta
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateQuickStock(p, 1)}
+                                className="w-10 h-10 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] flex items-center justify-center cursor-pointer"
+                                aria-label="Ko'paytirish"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditProductModal(p)}
+                                className="min-h-[40px] px-3 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] font-semibold text-[#3B1B0B] cursor-pointer whitespace-nowrap"
+                              >
+                                Tahrirlash
+                              </button>
+                              {confirmDeleteId === p.id ? (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await partnerFetch(`/api/partner/portal/products/${p.id}`, {
+                                      method: "DELETE",
+                                    });
+                                    setConfirmDeleteId(null);
+                                    showToast("Mahsulot o'chirildi");
+                                    await refreshWorkspace(true);
+                                  }}
+                                  className="min-h-[40px] px-3 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer whitespace-nowrap"
+                                >
+                                  Tasdiq
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(p.id)}
+                                  className="w-10 h-10 rounded-lg border border-rose-200 text-rose-600 flex items-center justify-center cursor-pointer"
+                                  aria-label="O'chirish"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
-                </div>
+                </>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {filteredProducts.map((p) => (
@@ -2868,8 +3073,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
           {/* 4. ORDERS (ZAKAZLAR) */}
           {section === "orders" && (
             <div className="space-y-4">
-              <div className="bg-white border border-[#E6DFD6] rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-1 p-1 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg">
+              <div className="bg-white border border-[#E6DFD6] rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-1 p-1 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg overflow-x-auto no-scrollbar">
                   {[
                     { id: "all", label: `Barchasi (${orders.length})` },
                     {
@@ -2897,7 +3102,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                       key={tab.id}
                       type="button"
                       onClick={() => setOrderFilter(tab.id as any)}
-                      className={`px-3 py-1.5 font-semibold rounded-md cursor-pointer ${
+                      className={`px-3 py-1.5 font-semibold rounded-md cursor-pointer whitespace-nowrap shrink-0 ${
                         orderFilter === tab.id
                           ? "bg-white text-[#4B2510] shadow-xs"
                           : "text-[#6E5647] hover:text-[#23140B]"
@@ -2908,18 +3113,19 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                   ))}
                 </div>
 
-                <div className="relative min-w-[200px] flex-1 max-w-xs">
+                <div className="relative min-w-[200px] sm:max-w-xs flex-1">
                   <Search className="w-3.5 h-3.5 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     value={orderSearch}
                     onChange={(e) => setOrderSearch(e.target.value)}
                     placeholder="Buyurtma #, mijoz, telefon..."
-                    className="w-full pl-8 pr-3 py-1.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    className="w-full pl-8 pr-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
                   />
                 </div>
               </div>
 
-              <div className="bg-white border border-[#E6DFD6] rounded-xl overflow-hidden">
+              {/* Desktop Orders Table */}
+              <div className="hidden md:block bg-white border border-[#E6DFD6] rounded-xl overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-[#FAF8F5] border-b border-[#E6DFD6] text-[#6E5647] font-semibold">
@@ -2929,7 +3135,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                         <th className="px-4 py-3">Tarkibi</th>
                         <th className="px-4 py-3">Holat</th>
                         <th className="px-4 py-3 text-right">Summa</th>
-                        <th className="px-4 py-3 text-right">Boshqarish</th>
+                        <th className="px-4 py-3 text-right">Tezkor Boshqarish</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F0EAE2]">
@@ -2942,6 +3148,14 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                       ) : (
                         filteredOrders.map((ord) => {
                           const st = ORDER_STATUS_META[ord.status] || ORDER_STATUS_META.pending;
+                          const quickAction =
+                            ord.status === "pending"
+                              ? { status: "preparing", label: "Tayyorlash" }
+                              : ord.status === "preparing"
+                              ? { status: "delivering", label: "Yo'lga chiqarish" }
+                              : ord.status === "delivering"
+                              ? { status: "completed", label: "Yetkazildi" }
+                              : null;
                           return (
                             <tr key={ord.id} className="hover:bg-[#FAF8F5]">
                               <td className="px-4 py-3">
@@ -2985,15 +3199,25 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                               </td>
                               <td className="px-4 py-3">
                                 <span
-                                  className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${st.colorClass}`}
+                                  className={`px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap ${st.colorClass}`}
                                 >
                                   {st.label}
                                 </span>
                               </td>
-                              <td className="px-4 py-3 text-right font-mono font-bold text-[#23140B] tabular-nums">
+                              <td className="px-4 py-3 text-right font-mono font-bold text-[#23140B] tabular-nums whitespace-nowrap">
                                 {Number(ord.totalAmount).toLocaleString()} so&apos;m
                               </td>
                               <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                                {quickAction && (
+                                  <button
+                                    type="button"
+                                    disabled={updatingOrderId === ord.id}
+                                    onClick={() => quickUpdateOrderStatus(ord.id, quickAction.status)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                  >
+                                    <span>{updatingOrderId === ord.id ? "..." : quickAction.label}</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   disabled={downloadingPdfOrderId === ord.id}
@@ -3031,6 +3255,395 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                     </tbody>
                   </table>
                 </div>
+              </div>
+
+              {/* Mobile Orders Card List */}
+              <div className="md:hidden space-y-3">
+                {filteredOrders.length === 0 ? (
+                  <div className="bg-white border border-[#E6DFD6] rounded-xl p-8 text-center text-xs text-[#8A6D5B]">
+                    Mos buyurtmalar topilmadi
+                  </div>
+                ) : (
+                  filteredOrders.map((ord) => {
+                    const st = ORDER_STATUS_META[ord.status] || ORDER_STATUS_META.pending;
+                    const quickAction =
+                      ord.status === "pending"
+                        ? { status: "preparing", label: "Tayyorlashga olish" }
+                        : ord.status === "preparing"
+                        ? { status: "delivering", label: "Yo'lga chiqarish" }
+                        : ord.status === "delivering"
+                        ? { status: "completed", label: "Yetkazildi deb yakunlash" }
+                        : null;
+                    return (
+                      <div
+                        key={ord.id}
+                        className="bg-white border border-[#E6DFD6] rounded-xl p-3.5 space-y-3 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-mono font-bold text-[#23140B] text-sm">
+                              {ord.orderNumber}
+                            </div>
+                            <div className="text-[11px] text-[#8A6D5B] tabular-nums">
+                              {new Date(ord.createdAt).toLocaleString("uz-UZ")}
+                            </div>
+                          </div>
+                          <span className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold shrink-0 ${st.colorClass}`}>
+                            {st.label}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1 text-[#3B1B0B]">
+                          <div className="font-semibold">
+                            {ord.customerName} · {ord.customerPhone || "Raqamsiz"}
+                          </div>
+                          <div className="text-[11px] text-[#6E5647] line-clamp-2">
+                            {ord.deliverySpeed === "pickup"
+                              ? `O'zim olib ketaman (${restaurant.pickupAddressNote || restaurant.address || "-"})`
+                              : ord.deliveryAddress}
+                          </div>
+                          <div className="text-[11px] text-[#5D473A] line-clamp-2">
+                            {(ord.itemsJson || [])
+                              .map((i: any) => `${i.name} ×${i.quantity}`)
+                              .join(", ")}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between border-t border-[#F0EAE2] pt-2.5">
+                          <span className="font-mono font-bold text-sm text-[#23140B] tabular-nums">
+                            {Number(ord.totalAmount).toLocaleString()} so&apos;m
+                          </span>
+                          <span className="text-[11px] text-[#8A6D5B]">
+                            {ord.paymentMethod || "TolovGo"}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {quickAction && (
+                            <button
+                              type="button"
+                              disabled={updatingOrderId === ord.id}
+                              onClick={() => quickUpdateOrderStatus(ord.id, quickAction.status)}
+                              className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#4B2510] text-white font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {updatingOrderId === ord.id ? "Yangilanmoqda..." : quickAction.label}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadOrderPdfReceipt(ord.id)}
+                            disabled={downloadingPdfOrderId === ord.id}
+                            className="min-h-[44px] px-3 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Chek</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyCourierDispatch(ord)}
+                            className="min-h-[44px] px-3 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] text-[#5D473A] inline-flex items-center justify-center cursor-pointer"
+                            aria-label="Nusxalash"
+                          >
+                            <Copy className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedOrder(ord);
+                              setOrderCourierInput(ord.courierName || "");
+                              setOrderStatusInput(ord.status || "pending");
+                            }}
+                            className="min-h-[44px] px-3 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] text-[#3B1B0B] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Batafsil
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 5. FINANCE & PAYOUTS (MOLIYA VA TO'LOVLAR) */}
+          {section === "finance" && (
+            <div className="space-y-6 text-xs">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-4">
+                  <p className="text-[#6E5647] font-medium">Jami Savdo (Brutto)</p>
+                  <p className="text-base sm:text-lg font-bold text-[#23140B] mt-1 font-mono tabular-nums truncate">
+                    {Number(financeData?.totalRevenue ?? stats.totalRevenue ?? 0).toLocaleString()} so&apos;m
+                  </p>
+                  <p className="text-[11px] text-[#8A6D5B] mt-1 tabular-nums">
+                    To&apos;langan zakazlar: {Number(financeData?.paidOrdersTotal ?? 0).toLocaleString()} so&apos;m
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-4">
+                  <p className="text-[#6E5647] font-medium">Hamkor Sof Ulushi</p>
+                  <p className="text-base sm:text-lg font-bold text-emerald-700 mt-1 font-mono tabular-nums truncate">
+                    {Number(financeData?.totalNetPayout ?? stats.totalNetPayout ?? 0).toLocaleString()} so&apos;m
+                  </p>
+                  <p className="text-[11px] text-[#8A6D5B] mt-1 tabular-nums">
+                    Platforma xizmat haqi: {Number(financeData?.platformCommissionPercent ?? 5)}%
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-4">
+                  <p className="text-[#6E5647] font-medium">Hisobga O&apos;tkazilgan</p>
+                  <p className="text-base sm:text-lg font-bold text-[#4B2510] mt-1 font-mono tabular-nums truncate">
+                    {Number(financeData?.totalPaidOut ?? stats.totalPaidOut ?? 0).toLocaleString()} so&apos;m
+                  </p>
+                  <p className="text-[11px] text-[#8A6D5B] mt-1 tabular-nums">
+                    Jami {payouts.length} ta to&apos;lov qaydnomasi
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-4">
+                  <p className="text-[#6E5647] font-medium">Kutilayotgan Balans</p>
+                  <p className="text-base sm:text-lg font-bold text-amber-800 mt-1 font-mono tabular-nums truncate">
+                    {Number(financeData?.pendingPayoutBalance ?? stats.pendingPayoutBalance ?? 0).toLocaleString()} so&apos;m
+                  </p>
+                  <p className="text-[11px] text-[#8A6D5B] mt-1">
+                    {restaurant.bankAccount ? `H/R: ...${String(restaurant.bankAccount).slice(-6)}` : "Hisob raqam kiritilmagan"}
+                  </p>
+                </div>
+              </div>
+
+              {(!restaurant.stirInn || !restaurant.bankAccount) && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-[#23140B]">Bank hisob raqamingizni kiriting</div>
+                    <p className="text-[#5D473A]">
+                      To&apos;lovlarni o&apos;z vaqtida hisob raqamingizga o&apos;tkazish uchun STIR va H/R ma&apos;lumotlarini to&apos;ldiring.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection("profile")}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-[#4B2510] text-white font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Rekvizitlarni Kiritish
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* 7-Day Daily Trend */}
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-[#23140B] flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-[#4B2510]" />
+                      <span>So&apos;nggi 7 Kunlik Savdo Dinamikasi</span>
+                    </h2>
+                  </div>
+                  {(() => {
+                    const trend = Array.isArray(financeData?.dailyTrend) ? financeData.dailyTrend : [];
+                    const maxRev = Math.max(1, ...trend.map((d: any) => Number(d.revenue || 0)));
+                    return trend.length === 0 ? (
+                      <p className="text-[#8A6D5B] py-8 text-center">Ma&apos;lumot shakllanmoqda...</p>
+                    ) : (
+                      <div className="grid grid-cols-7 gap-2 items-end h-44 pt-4">
+                        {trend.map((d: any) => {
+                          const pct = Math.max(8, Math.round((Number(d.revenue || 0) / maxRev) * 100));
+                          return (
+                            <div key={d.dateKey} className="flex flex-col items-center gap-1.5 h-full justify-end">
+                              <span className="text-[10px] font-mono text-[#6E5647] tabular-nums">
+                                {d.orders > 0 ? `${d.orders}x` : ""}
+                              </span>
+                              <div className="w-full max-w-[34px] bg-[#FAF8F5] border border-[#E6DFD6] rounded-t-md h-28 flex items-end overflow-hidden">
+                                <div
+                                  style={{ height: `${d.revenue > 0 ? pct : 4}%` }}
+                                  className={`w-full rounded-t-sm transition-all ${
+                                    d.revenue > 0 ? "bg-[#4B2510]" : "bg-[#E6DFD6]"
+                                  }`}
+                                  title={`${d.label}: ${Number(d.revenue || 0).toLocaleString()} so'm (${d.orders} zakaz)`}
+                                />
+                              </div>
+                              <span className="text-[10px] font-medium text-[#5D473A] tabular-nums">
+                                {d.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Payment Method Breakdown */}
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-4">
+                  <h2 className="text-sm font-bold text-[#23140B] flex items-center gap-2">
+                    <CreditCard className="w-4 h-4 text-[#4B2510]" />
+                    <span>To&apos;lov Tizimlari Bo&apos;yicha Taqsimot</span>
+                  </h2>
+                  {Array.isArray(financeData?.paymentBreakdown) && financeData.paymentBreakdown.length > 0 ? (
+                    <div className="space-y-3">
+                      {financeData.paymentBreakdown.map((pm: any) => (
+                        <div
+                          key={pm.method}
+                          className="p-3 rounded-lg bg-[#FAF8F5] border border-[#E6DFD6] flex items-center justify-between gap-3"
+                        >
+                          <div>
+                            <div className="font-bold text-[#23140B]">{pm.method}</div>
+                            <div className="text-[11px] text-[#8A6D5B] tabular-nums">
+                              {pm.count} ta buyurtma
+                            </div>
+                          </div>
+                          <div className="font-mono font-bold text-[#4B2510] tabular-nums">
+                            {Number(pm.amount || 0).toLocaleString()} so&apos;m
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[#8A6D5B] py-8 text-center">Hozircha to&apos;lovlar tarixi yo&apos;q.</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Payout History */}
+              <div className="bg-white border border-[#E6DFD6] rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#F0EAE2] flex items-center justify-between">
+                  <h2 className="text-sm font-bold text-[#23140B]">Hisob-Kitob va O&apos;tkazmalar Tarixi</h2>
+                  <span className="text-[11px] text-[#8A6D5B] tabular-nums">{payouts.length} ta yozuv</span>
+                </div>
+                {payouts.length === 0 ? (
+                  <div className="p-8 text-center text-[#8A6D5B]">
+                    Hozircha platformadan chiqarilgan to&apos;lovlar tarixi mavjud emas.
+                  </div>
+                ) : (
+                  <>
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#FAF8F5] border-b border-[#E6DFD6] text-[#6E5647] font-semibold">
+                          <tr>
+                            <th className="px-4 py-3">Davr</th>
+                            <th className="px-4 py-3">Usul &amp; Hujjat</th>
+                            <th className="px-4 py-3">Izoh</th>
+                            <th className="px-4 py-3">Sana</th>
+                            <th className="px-4 py-3 text-right">Summa</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#F0EAE2]">
+                          {payouts.map((pay) => (
+                            <tr key={pay.id}>
+                              <td className="px-4 py-3 font-semibold text-[#23140B]">{pay.periodLabel}</td>
+                              <td className="px-4 py-3 text-[#5D473A]">
+                                {pay.paymentMethod} {pay.referenceNumber ? `· #${pay.referenceNumber}` : ""}
+                              </td>
+                              <td className="px-4 py-3 text-[#6E5647]">{pay.note || "-"}</td>
+                              <td className="px-4 py-3 text-[#8A6D5B] tabular-nums">
+                                {new Date(pay.paidAt || pay.createdAt).toLocaleDateString("uz-UZ")}
+                              </td>
+                              <td className="px-4 py-3 text-right font-mono font-bold text-emerald-700 tabular-nums">
+                                +{Number(pay.amount || 0).toLocaleString()} so&apos;m
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="md:hidden divide-y divide-[#F0EAE2]">
+                      {payouts.map((pay) => (
+                        <div key={pay.id} className="p-3.5 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-[#23140B]">{pay.periodLabel}</span>
+                            <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                              +{Number(pay.amount || 0).toLocaleString()} so&apos;m
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#6E5647]">
+                            {pay.paymentMethod} · {new Date(pay.paidAt || pay.createdAt).toLocaleDateString("uz-UZ")}
+                          </div>
+                          {pay.note && <div className="text-[11px] text-[#8A6D5B]">{pay.note}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 6. CUSTOMER REVIEWS (MIJOZLAR SHARHLARI) */}
+          {section === "reviews" && (
+            <div className="space-y-6 text-xs">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-5 flex flex-col justify-center items-center text-center space-y-2">
+                  <div className="text-3xl font-bold text-[#23140B] tabular-nums">
+                    {Number(stats.avgRating || restaurant.rating || 4.9).toFixed(1)}
+                  </div>
+                  <div className="flex items-center gap-1 text-amber-500">
+                    {[1, 2, 3, 4, 5].map((starNum) => (
+                      <Star
+                        key={starNum}
+                        className={`w-4 h-4 ${
+                          starNum <= Math.round(Number(stats.avgRating || restaurant.rating || 4.9))
+                            ? "fill-amber-400 text-amber-500"
+                            : "text-[#D8C9B8]"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <div className="text-[#6E5647] font-medium">
+                    Jami {partnerReviews.length} ta tasdiqlangan mijoz sharhi
+                  </div>
+                </div>
+
+                <div className="lg:col-span-2 bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-2.5">
+                  <h2 className="text-sm font-bold text-[#23140B]">Baholar Taqsimoti</h2>
+                  {[5, 4, 3, 2, 1].map((star) => {
+                    const count = partnerReviews.filter((r) => Math.round(Number(r.rating || 5)) === star).length;
+                    const pct = partnerReviews.length > 0 ? Math.round((count / partnerReviews.length) * 100) : 0;
+                    return (
+                      <div key={star} className="flex items-center gap-3">
+                        <span className="w-8 font-bold text-[#3B1B0B] tabular-nums">{star} ★</span>
+                        <div className="flex-1 h-2.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-full overflow-hidden">
+                          <div
+                            style={{ width: `${pct}%` }}
+                            className="h-full bg-[#4B2510] rounded-full"
+                          />
+                        </div>
+                        <span className="w-12 text-right font-mono text-[#6E5647] tabular-nums">
+                          {count} ta
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#E6DFD6] rounded-xl divide-y divide-[#F0EAE2]">
+                {partnerReviews.length === 0 ? (
+                  <div className="p-10 text-center text-[#8A6D5B]">
+                    Hozircha mijozlardan sharh qoldirilmagan. Buyurtmalar &quot;Yetkazildi&quot; bo&apos;lgach mijozlar baho va izoh qoldirishi mumkin.
+                  </div>
+                ) : (
+                  partnerReviews.map((rv) => (
+                    <div key={rv.id} className="p-4 sm:p-5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-[#23140B]">{rv.reviewerName || "Mijoz"}</span>
+                          {rv.productName && (
+                            <span className="px-2 py-0.5 rounded bg-[#FAF8F5] border border-[#E6DFD6] text-[10.5px] font-medium text-[#5D473A]">
+                              {rv.productName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center gap-0.5 text-amber-500 font-bold tabular-nums">
+                            {Array.from({ length: Number(rv.rating || 5) }).map((_, i) => (
+                              <Star key={i} className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                            ))}
+                          </span>
+                          <span className="text-[11px] text-[#8A6D5B] tabular-nums">
+                            {new Date(rv.createdAt).toLocaleDateString("uz-UZ")}
+                          </span>
+                        </div>
+                      </div>
+                      {rv.comment && <p className="text-[#3B1B0B] leading-relaxed">{rv.comment}</p>}
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           )}
@@ -4010,6 +4623,53 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </div>
           )}
         </main>
+
+        {/* Compact Mobile Bottom Quick Navigation */}
+        <nav
+          aria-label="Hamkor mobil navigatsiyasi"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-20 h-16 bg-white border-t border-[#E6DFD6] grid grid-cols-5 px-1"
+        >
+          {[
+            { id: "overview" as PartnerSection, label: "Asosiy", icon: LayoutDashboard, badge: 0 },
+            {
+              id: "orders" as PartnerSection,
+              label: "Zakazlar",
+              icon: ShoppingBag,
+              badge: Number(stats.activeOrders || 0),
+            },
+            {
+              id: "quotes" as PartnerSection,
+              label: "AI Ariza",
+              icon: Sparkles,
+              badge: Number(stats.pendingQuotes || 0),
+            },
+            { id: "products" as PartnerSection, label: "Tovarlar", icon: Package, badge: 0 },
+            { id: "finance" as PartnerSection, label: "Moliya", icon: Wallet, badge: 0 },
+          ].map((navItem) => {
+            const Icon = navItem.icon;
+            const active = section === navItem.id;
+            return (
+              <button
+                key={navItem.id}
+                type="button"
+                onClick={() => setSection(navItem.id)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold cursor-pointer ${
+                  active ? "text-[#4B2510]" : "text-[#8A6D5B]"
+                }`}
+              >
+                <div className="relative">
+                  <Icon className="w-4 h-4" />
+                  {navItem.badge > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#4B2510] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                      {navItem.badge}
+                    </span>
+                  )}
+                </div>
+                <span className="truncate max-w-full whitespace-nowrap">{navItem.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       {/* ORDER DETAIL DRAWER / MODAL */}
@@ -4333,6 +4993,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                     .split(",")
                     .map((t) => t.trim())
                     .filter(Boolean),
+                  targetGender: prodForm.targetGender,
+                  targetRecipients: prodForm.targetRecipients,
                   isSpecialOffer: prodForm.isSpecialOffer,
                   isActive: prodForm.isActive,
                 };
@@ -4475,6 +5137,61 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 placeholder="Halol, Yangi pishirilgan"
                 className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
               />
+            </div>
+
+            <div className="space-y-2.5 p-3 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6]">
+              <div>
+                <label className="block font-semibold text-[#3B1B0B] mb-1">
+                  Kimlar uchun mo&apos;ljallangan (Jins)
+                </label>
+                <select
+                  value={prodForm.targetGender}
+                  onChange={(e) => setProdForm((p) => ({ ...p, targetGender: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-[#E6DFD6] rounded-lg"
+                >
+                  {PRODUCT_GENDER_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-[#3B1B0B] mb-1.5">
+                  Sovg&apos;a oluvchi (kimlarga mos)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {GIFT_RECIPIENT_OPTIONS.map((opt) => {
+                    const selected = prodForm.targetRecipients.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setProdForm((p) => {
+                            if (opt.id === "all") {
+                              return { ...p, targetRecipients: ["all"] };
+                            }
+                            const withoutAll = p.targetRecipients.filter((r) => r !== "all");
+                            const exists = withoutAll.includes(opt.id);
+                            const next = exists
+                              ? withoutAll.filter((r) => r !== opt.id)
+                              : [...withoutAll, opt.id];
+                            return { ...p, targetRecipients: next.length > 0 ? next : ["all"] };
+                          });
+                        }}
+                        className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                          selected
+                            ? "bg-[#4B2510] text-white border-[#4B2510]"
+                            : "bg-white text-[#5D473A] border-[#E6DFD6]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <div>

@@ -50,6 +50,8 @@ import {
   ALLOWED_ONLINE_PAYMENTS,
   BIRTHDAY_EXTRAS,
   BIRTHDAY_INSCRIPTION_PRESETS,
+  GIFT_GENDER_OPTIONS,
+  GIFT_RECIPIENT_OPTIONS,
 } from "../lib/cakeRules";
 import { toSafeHref } from "../lib/safeUrl";
 import AiCakeStudioWizard from "./AiCakeStudioWizard";
@@ -89,6 +91,11 @@ export interface DesktopStorefrontProps {
   setSelectedCategory: (cat: string) => void;
   selectedRestaurantId: number | null;
   setSelectedRestaurantId: (id: number | null) => void;
+  selectedGiftGender: string;
+  setSelectedGiftGender: (v: string) => void;
+  selectedGiftRecipient: string;
+  setSelectedGiftRecipient: (v: string) => void;
+  onLaunchAiGiftForFilter: () => void;
   reviewsList: ReviewRecord[];
   filteredProducts: Product[];
   favorites: Record<string, boolean>;
@@ -178,6 +185,10 @@ export interface DesktopStorefrontProps {
   setCakeTopping: (v: string) => void;
   cakeOccasion: string;
   setCakeOccasion: (v: string) => void;
+  aiTargetGender: string;
+  setAiTargetGender: (v: string) => void;
+  aiTargetRecipient: string;
+  setAiTargetRecipient: (v: string) => void;
   customCakePrompt: string;
   setCustomCakePrompt: (v: string) => void;
   selectedAiModel:
@@ -302,6 +313,11 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     setSelectedCategory,
     selectedRestaurantId,
     setSelectedRestaurantId,
+    selectedGiftGender,
+    setSelectedGiftGender,
+    selectedGiftRecipient,
+    setSelectedGiftRecipient,
+    onLaunchAiGiftForFilter,
     reviewsList,
     filteredProducts,
     favorites,
@@ -385,6 +401,10 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     setCakeTopping,
     cakeOccasion,
     setCakeOccasion,
+    aiTargetGender,
+    setAiTargetGender,
+    aiTargetRecipient,
+    setAiTargetRecipient,
     customCakePrompt,
     setCustomCakePrompt,
     selectedAiModel,
@@ -1707,6 +1727,62 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                 </div>
               )}
 
+              {/* Gift Audience Filter (Gender & Recipient) */}
+              <div className="mb-8 bg-white rounded-2xl p-4 border border-[#E6DACB] flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-4 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mr-1">
+                      Kimlar uchun:
+                    </span>
+                    {GIFT_GENDER_OPTIONS.map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => setSelectedGiftGender(selectedGiftGender === g.id ? "all" : g.id)}
+                        className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold border transition cursor-pointer whitespace-nowrap ${
+                          selectedGiftGender === g.id
+                            ? "bg-[#4B2510] text-white border-[#4B2510]"
+                            : "bg-[#FAF6F0] text-[#3B1B0B] border-[#E0D2C1] hover:bg-[#F3ECE2]"
+                        }`}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 border-t sm:border-t-0 sm:border-l border-[#E6DACB] pt-2 sm:pt-0 sm:pl-4">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mr-1">
+                      Sovg&apos;a oluvchi:
+                    </span>
+                    {GIFT_RECIPIENT_OPTIONS.map((rec) => (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedGiftRecipient(selectedGiftRecipient === rec.id ? "all" : rec.id)
+                        }
+                        className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold border transition cursor-pointer whitespace-nowrap ${
+                          selectedGiftRecipient === rec.id
+                            ? "bg-[#4B2510] text-white border-[#4B2510]"
+                            : "bg-white text-[#3B1B0B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
+                        }`}
+                      >
+                        {rec.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onLaunchAiGiftForFilter}
+                  className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#4B2510] text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI bilan maxsus yasash</span>
+                </button>
+              </div>
+
               {isBootstrapping ? (
                 <div className="grid grid-cols-3 gap-7">
                   {[1, 2, 3, 4, 5, 6].map((n) => (
@@ -1971,9 +2047,64 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   />
                 </label>
 
+                <div className="pt-2 border-t border-[#F1E8DC] space-y-3">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
+                      Jins bo&apos;yicha sovg&apos;alar
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {GIFT_GENDER_OPTIONS.map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={() => setSelectedGiftGender(g.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[12px] font-semibold border cursor-pointer ${
+                            selectedGiftGender === g.id
+                              ? "bg-[#4B2510] text-white border-[#4B2510]"
+                              : "bg-[#FAF6F0] text-[#3B1B0B] border-[#E0D2C1]"
+                          }`}
+                        >
+                          {g.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] mb-2">
+                      Kimga sovg&apos;a?
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {GIFT_RECIPIENT_OPTIONS.map((rec) => (
+                        <button
+                          key={rec.id}
+                          type="button"
+                          onClick={() => setSelectedGiftRecipient(rec.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[12px] font-semibold border cursor-pointer ${
+                            selectedGiftRecipient === rec.id
+                              ? "bg-[#4B2510] text-white border-[#4B2510]"
+                              : "bg-[#FAF6F0] text-[#3B1B0B] border-[#E0D2C1]"
+                          }`}
+                        >
+                          {rec.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onLaunchAiGiftForFilter}
+                    className="w-full py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#4B2510] text-[12px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>AI orqali maxsus yasash</span>
+                  </button>
+                </div>
+
                 {(searchQuery ||
                   selectedCategory !== "Barchasi" ||
                   selectedRestaurantId !== null ||
+                  selectedGiftGender !== "all" ||
+                  selectedGiftRecipient !== "all" ||
                   onlySpecialOffers) && (
                   <button
                     type="button"
@@ -1981,6 +2112,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       setSearchQuery("");
                       setSelectedCategory("Barchasi");
                       setSelectedRestaurantId(null);
+                      setSelectedGiftGender("all");
+                      setSelectedGiftRecipient("all");
                       setOnlySpecialOffers(false);
                       setCatalogSort("default");
                     }}
@@ -2089,6 +2222,10 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   setCakeTopping={setCakeTopping}
                   cakeOccasion={cakeOccasion}
                   setCakeOccasion={setCakeOccasion}
+                  targetGender={aiTargetGender}
+                  setTargetGender={setAiTargetGender}
+                  targetRecipient={aiTargetRecipient}
+                  setTargetRecipient={setAiTargetRecipient}
                   cakeInscription={cakeInscription}
                   setCakeInscription={setCakeInscription}
                   birthdayExtras={birthdayExtras}

@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { Router } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
+import { normalizeTargetGender, normalizeTargetRecipients } from "../lib/cakeRules.ts";
 import { generateSecret, generateURI, verifySync } from "otplib";
 import QRCode from "qrcode";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
@@ -1027,6 +1028,8 @@ export function createAdminRouter() {
       const rating = String(req.body?.rating || "4.9").trim().slice(0, 10);
       const isSpecialOffer = Boolean(req.body?.isSpecialOffer);
       const isActive = req.body?.isActive !== false;
+      const targetGender = normalizeTargetGender(req.body?.targetGender);
+      const targetRecipients = normalizeTargetRecipients(req.body?.targetRecipients);
       const tags = Array.isArray(req.body?.tags)
         ? req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6)
         : ["Halol", "Yangi pishirilgan"];
@@ -1050,6 +1053,8 @@ export function createAdminRouter() {
           weight,
           prepTime,
           tags,
+          targetGender,
+          targetRecipients,
           stock,
           isActive,
           isSpecialOffer,
@@ -1134,6 +1139,12 @@ export function createAdminRouter() {
       }
       if (Array.isArray(req.body?.tags)) {
         patch.tags = req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6);
+      }
+      if (typeof req.body?.targetGender === "string") {
+        patch.targetGender = normalizeTargetGender(req.body.targetGender);
+      }
+      if (Array.isArray(req.body?.targetRecipients)) {
+        patch.targetRecipients = normalizeTargetRecipients(req.body.targetRecipients);
       }
 
       if (Object.keys(patch).length === 0) {
@@ -2402,7 +2413,7 @@ export function createAdminRouter() {
               type === "percent"
                 ? Math.max(0, Math.min(60, Math.round((Number.isFinite(rawRate) ? rawRate : 0) * 100) / 100))
                 : Math.max(0, Math.min(5_000_000, Math.round(Number.isFinite(rawRate) ? rawRate : 0)));
-            const base = item?.base === "platform_commission" ? "platform_commission" : "gross_turnover";
+            const base = item?.base === "gross_turnover" ? "gross_turnover" : "platform_commission";
             return {
               id: String(item?.id || `tax_${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) || `tax_${idx + 1}`,
               name,
@@ -3211,7 +3222,7 @@ export function createAdminRouter() {
       const turnoverTaxName = String(cfg.turnoverTaxName || "Aylanma (oborot) solig'i");
       const turnoverTaxPercent = Number(cfg.turnoverTaxPercent ?? 4);
       const turnoverTaxBase: "gross_turnover" | "platform_commission" =
-        cfg.turnoverTaxBase === "platform_commission" ? "platform_commission" : "gross_turnover";
+        cfg.turnoverTaxBase === "gross_turnover" ? "gross_turnover" : "platform_commission";
       const extraTaxes: Array<{
         id: string;
         name: string;
@@ -3363,7 +3374,9 @@ export function createAdminRouter() {
       const totalTaxes = turnoverTaxTotal + extraTaxesTotal;
       const netProfit = platformRevenueTotal - totalTaxes;
       const profitMarginPercent =
-        grossTurnover > 0 ? Math.round((netProfit / grossTurnover) * 10000) / 100 : 0;
+        platformRevenueTotal > 0 ? Math.round((netProfit / platformRevenueTotal) * 10000) / 100 : 0;
+      const taxableTurnover =
+        turnoverTaxBase === "platform_commission" ? platformRevenueTotal : grossTurnover;
 
       const taxBreakdown = [
         {
@@ -3384,6 +3397,7 @@ export function createAdminRouter() {
           ordersCount: filteredOrders.length,
           cancelledCount,
           grossTurnover,
+          taxableTurnover,
           itemsGross,
           deliveryCollected,
           serviceFeeCollected,

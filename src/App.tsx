@@ -57,6 +57,7 @@ import AdminPanel from "./components/AdminPanel";
 import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
+import DeliveryAddressMapModal from "./components/DeliveryAddressMapModal";
 import DesktopStorefront from "./components/DesktopStorefront";
 import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView";
 import OnboardingModal from "./components/OnboardingModal";
@@ -69,6 +70,9 @@ import {
   BIRTHDAY_EXTRAS,
   BIRTHDAY_INSCRIPTION_PRESETS,
   computeBirthdayExtrasSummary,
+  GIFT_GENDER_OPTIONS,
+  GIFT_RECIPIENT_OPTIONS,
+  matchesGiftAudience,
   normalizeOnlinePaymentMethod,
   validateConfectioneryPrompt,
 } from "./lib/cakeRules";
@@ -261,6 +265,8 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedCategory, setSelectedCategory] = useState<string>("Barchasi");
   const [selectedRestaurantId, setSelectedRestaurantId] = useState<number | null>(null);
+  const [selectedGiftGender, setSelectedGiftGender] = useState<string>("all");
+  const [selectedGiftRecipient, setSelectedGiftRecipient] = useState<string>("all");
   const [reviewsList, setReviewsList] = useState<ReviewRecord[]>([]);
   const [downloadingReceiptOrderId, setDownloadingReceiptOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
@@ -350,6 +356,8 @@ export default function App() {
   const [inscriptionColor, setInscriptionColor] = useState<string>("Oq krem");
   const [cakeTopping, setCakeTopping] = useState<string>("Mevali va Oltin");
   const [cakeOccasion, setCakeOccasion] = useState<string>("Tug'ilgan kun");
+  const [aiTargetGender, setAiTargetGender] = useState<string>("unisex");
+  const [aiTargetRecipient, setAiTargetRecipient] = useState<string>("all");
   const [customCakePrompt, setCustomCakePrompt] = useState<string>("");
   const [selectedAiModel, setSelectedAiModel] = useState<
     "black-forest-labs/FLUX.1-schnell" | "black-forest-labs/FLUX.1-dev" | "gpt-image-2.5-flare"
@@ -704,6 +712,8 @@ export default function App() {
             sellerLogoUrl: p.sellerLogoUrl ?? null,
             sellerSlug: p.sellerSlug ?? null,
             isSpecialOffer: Boolean(p.isSpecialOffer),
+            targetGender: p.targetGender || "unisex",
+            targetRecipients: Array.isArray(p.targetRecipients) ? p.targetRecipients : ["all"],
           }))
         : [];
       setProductsList(mappedProducts);
@@ -885,6 +895,8 @@ export default function App() {
           sellerLogoUrl: p.sellerLogoUrl ?? null,
           sellerSlug: p.sellerSlug ?? null,
           isSpecialOffer: Boolean(p.isSpecialOffer),
+          targetGender: p.targetGender || "unisex",
+          targetRecipients: Array.isArray(p.targetRecipients) ? p.targetRecipients : ["all"],
         }));
         setProductsList(latestProducts);
       }
@@ -1818,6 +1830,8 @@ export default function App() {
           topping: cakeTopping,
           occasion: cakeOccasion,
           cakeCategory,
+          targetGender: aiTargetGender,
+          targetRecipient: aiTargetRecipient,
           prompt: customCakePrompt,
           inscriptionText: cakeInscription,
           birthdayExtras,
@@ -1907,6 +1921,8 @@ export default function App() {
     cakeTopping,
     cakeSweetness,
     cakeOccasion,
+    targetGender: aiTargetGender,
+    targetRecipient: aiTargetRecipient,
     cakeInscription,
     inscriptionColor,
     birthdayExtras,
@@ -1969,6 +1985,8 @@ export default function App() {
       if (p.cakeTopping) setCakeTopping(p.cakeTopping);
       if (p.cakeSweetness) setCakeSweetness(p.cakeSweetness);
       if (p.cakeOccasion) setCakeOccasion(p.cakeOccasion);
+      if (p.targetGender) setAiTargetGender(p.targetGender);
+      if (p.targetRecipient) setAiTargetRecipient(p.targetRecipient);
       setCakeInscription(p.cakeInscription || "");
       if (p.inscriptionColor) setInscriptionColor(p.inscriptionColor);
       setBirthdayExtras(Array.isArray(p.birthdayExtras) ? p.birthdayExtras : []);
@@ -2353,13 +2371,30 @@ export default function App() {
     }
   };
 
+  const launchAiGiftForCurrentFilter = () => {
+    if (selectedGiftGender !== "all") {
+      setAiTargetGender(selectedGiftGender);
+    }
+    if (selectedGiftRecipient !== "all") {
+      setAiTargetRecipient(selectedGiftRecipient);
+      const recMeta = GIFT_RECIPIENT_OPTIONS.find((r) => r.id === selectedGiftRecipient);
+      if (recMeta) {
+        if (recMeta.id === "lover") setCakeShape("Yurakcha");
+        if (!cakeInscription.trim()) setCakeInscription(recMeta.sampleInscription);
+      }
+    }
+    setWizardStep(0);
+    setActiveTab("ai_cake");
+  };
+
   const filteredProducts = productsList.filter((p) => {
     const matchesCat = selectedCategory === "Barchasi" || p.category === selectedCategory;
     const matchesRest = !selectedRestaurantId || p.restaurantId === selectedRestaurantId;
+    const matchesGift = matchesGiftAudience(p, selectedGiftGender, selectedGiftRecipient);
     const matchesSearch =
       p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.seller.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesCat && matchesRest && matchesSearch;
+    return matchesCat && matchesRest && matchesGift && matchesSearch;
   });
 
   const handleDownloadCustomerReceipt = async (orderId: string) => {
@@ -2587,49 +2622,17 @@ export default function App() {
         onCompleteOnboarding={handleCompleteOnboarding}
       />
 
-      {/* Shared Address Modal */}
-      {showAddressModal && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100">
-            <div className="flex justify-between items-center mb-4">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                  <MapPin className="w-4 h-4" />
-                </div>
-                <h3 className="text-base font-black text-gray-900">Yetkazib berish manzili</h3>
-              </div>
-              <button
-                onClick={() => setShowAddressModal(false)}
-                aria-label="Yopish"
-                className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Manzilingizni kiriting</label>
-                <input
-                  type="text"
-                  value={userAddress}
-                  onChange={(e) => setUserAddress(e.target.value)}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-semibold"
-                />
-              </div>
-              <button
-                onClick={async () => {
-                  await patchProfileFields({ address: userAddress });
-                  setShowAddressModal(false);
-                  showToastMsg("Manzil Neon bazasiga saqlandi!");
-                }}
-                className="w-full py-3 bg-[#6F3A17] text-white font-bold text-xs rounded-xl cursor-pointer"
-              >
-                Saqlash
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Shared Interactive Map & GPS Address Modal */}
+      <DeliveryAddressMapModal
+        isOpen={showAddressModal}
+        initialAddress={userAddress}
+        onClose={() => setShowAddressModal(false)}
+        onSave={async (formattedAddress) => {
+          setUserAddress(formattedAddress);
+          await patchProfileFields({ address: formattedAddress });
+          showToastMsg("Manzil va xarita nuqtasi saqlandi!");
+        }}
+      />
 
       {/* Shared Partner Restaurant Owner Quotes Portal Modal */}
       {showPartnerPortalModal && (
@@ -3189,6 +3192,11 @@ export default function App() {
           setSelectedCategory={setSelectedCategory}
           selectedRestaurantId={selectedRestaurantId}
           setSelectedRestaurantId={setSelectedRestaurantId}
+          selectedGiftGender={selectedGiftGender}
+          setSelectedGiftGender={setSelectedGiftGender}
+          selectedGiftRecipient={selectedGiftRecipient}
+          setSelectedGiftRecipient={setSelectedGiftRecipient}
+          onLaunchAiGiftForFilter={launchAiGiftForCurrentFilter}
           reviewsList={reviewsList}
           filteredProducts={filteredProducts}
           favorites={favorites}
@@ -3276,6 +3284,10 @@ export default function App() {
           setCakeTopping={setCakeTopping}
           cakeOccasion={cakeOccasion}
           setCakeOccasion={setCakeOccasion}
+          aiTargetGender={aiTargetGender}
+          setAiTargetGender={setAiTargetGender}
+          aiTargetRecipient={aiTargetRecipient}
+          setAiTargetRecipient={setAiTargetRecipient}
           customCakePrompt={customCakePrompt}
           setCustomCakePrompt={setCustomCakePrompt}
           selectedAiModel={selectedAiModel}
@@ -3730,18 +3742,79 @@ export default function App() {
                   </div>
                 )}
 
+                {/* Mobile Gift Audience Quick Filter (Gender & Recipient) */}
+                <div className="mb-4 bg-white rounded-[22px] p-3 border border-[#E7D5C3] space-y-2.5 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Gift className="w-3.5 h-3.5 text-[#6F3A17] shrink-0" />
+                      <h2 className="text-[12.5px] font-extrabold text-gray-900 truncate">
+                        Jins va yaqinlar uchun sovg&apos;alar
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={launchAiGiftForCurrentFilter}
+                      className="min-h-[34px] px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200 text-[#6F3A17] text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>AI yasash</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {GIFT_GENDER_OPTIONS.map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => setSelectedGiftGender(selectedGiftGender === g.id ? "all" : g.id)}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                          selectedGiftGender === g.id
+                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                            : "bg-[#FAF6F0] text-[#3B1B0B] border-[#E7D5C3]"
+                        }`}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {GIFT_RECIPIENT_OPTIONS.map((rec) => (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedGiftRecipient(selectedGiftRecipient === rec.id ? "all" : rec.id)
+                        }
+                        className={`min-h-[36px] px-2.5 py-1 rounded-xl text-[11px] font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                          selectedGiftRecipient === rec.id
+                            ? "bg-[#6F3A17] text-white border-[#6F3A17]"
+                            : "bg-white text-gray-700 border-[#E7D5C3]"
+                        }`}
+                      >
+                        {rec.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="flex justify-between items-center mb-3 px-0.5">
                   <h2 className="text-[17px] font-extrabold text-gray-900 tracking-tight">Saralangan Mahsulotlar</h2>
-                  {(selectedCategory !== "Barchasi" || selectedRestaurantId !== null) && (
+                  {(selectedCategory !== "Barchasi" ||
+                    selectedRestaurantId !== null ||
+                    selectedGiftGender !== "all" ||
+                    selectedGiftRecipient !== "all") && (
                     <button
                       type="button"
                       onClick={() => {
                         setSelectedCategory("Barchasi");
                         setSelectedRestaurantId(null);
+                        setSelectedGiftGender("all");
+                        setSelectedGiftRecipient("all");
                       }}
                       className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
                     >
-                      Barchasi
+                      Tozalash
                     </button>
                   )}
                 </div>
@@ -3882,13 +3955,47 @@ export default function App() {
                     key={cat}
                     type="button"
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition cursor-pointer shrink-0 ${
                       selectedCategory === cat
                         ? "bg-[#6F3A17] text-white shadow-xs"
                         : "bg-white text-gray-700 border border-[#E7D5C3] hover:bg-amber-50"
                     }`}
                   >
                     {cat}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {GIFT_GENDER_OPTIONS.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setSelectedGiftGender(g.id)}
+                    className={`min-h-[36px] px-3 py-1 rounded-xl text-[11px] font-bold border whitespace-nowrap shrink-0 cursor-pointer transition ${
+                      selectedGiftGender === g.id
+                        ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                        : "bg-white text-[#3B1B0B] border-[#E7D5C3]"
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {GIFT_RECIPIENT_OPTIONS.map((rec) => (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    onClick={() => setSelectedGiftRecipient(rec.id)}
+                    className={`min-h-[36px] px-2.5 py-1 rounded-xl text-[11px] font-bold border whitespace-nowrap shrink-0 cursor-pointer transition ${
+                      selectedGiftRecipient === rec.id
+                        ? "bg-[#6F3A17] text-white border-[#6F3A17]"
+                        : "bg-[#FAF6F0] text-gray-700 border-[#E7D5C3]"
+                    }`}
+                  >
+                    {rec.label}
                   </button>
                 ))}
               </div>
@@ -4066,6 +4173,10 @@ export default function App() {
                 setCakeTopping={setCakeTopping}
                 cakeOccasion={cakeOccasion}
                 setCakeOccasion={setCakeOccasion}
+                targetGender={aiTargetGender}
+                setTargetGender={setAiTargetGender}
+                targetRecipient={aiTargetRecipient}
+                setTargetRecipient={setAiTargetRecipient}
                 cakeInscription={cakeInscription}
                 setCakeInscription={setCakeInscription}
                 birthdayExtras={birthdayExtras}

@@ -42,6 +42,11 @@ import {
 import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
 import { encryptField } from "../lib/cryptoField.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
+import {
+  matchesGiftAudience,
+  normalizeSingleRecipient,
+  normalizeTargetGender,
+} from "../lib/cakeRules.ts";
 import { startBirthdayReminderScheduler } from "../lib/reminderScheduler.ts";
 import {
   computeAuthoritativeOrderCharges,
@@ -722,18 +727,26 @@ export function createApiApp() {
   });
 
   // Public products list
-  app.get("/api/products", async (_req, res) => {
+  app.get("/api/products", async (req, res) => {
     try {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       if (!dbReady) {
         return res.json({ products: [], dbConnected: false });
       }
       const db = getDb();
-      const rows = await db
+      let rows = await db
         .select()
         .from(products)
         .where(eq(products.isActive, true))
         .orderBy(products.id);
+
+      const targetGender = typeof req.query.targetGender === "string" ? req.query.targetGender : "all";
+      const targetRecipient =
+        typeof req.query.targetRecipient === "string" ? req.query.targetRecipient : "all";
+      if (targetGender !== "all" || targetRecipient !== "all") {
+        rows = rows.filter((p) => matchesGiftAudience(p, targetGender, targetRecipient));
+      }
+
       res.json({ products: rows, dbConnected: true });
     } catch (error) {
       console.error("Products query error:", error);
@@ -1885,6 +1898,8 @@ export function createApiApp() {
         cakeTopping: String(rawPayload.cakeTopping || "Mevali va Oltin").slice(0, 80),
         cakeSweetness: String(rawPayload.cakeSweetness || "Me'yoriy").slice(0, 40),
         cakeOccasion: String(rawPayload.cakeOccasion || "Tug'ilgan kun").slice(0, 60),
+        targetGender: normalizeTargetGender(rawPayload.targetGender),
+        targetRecipient: normalizeSingleRecipient(rawPayload.targetRecipient),
         cakeInscription: String(rawPayload.cakeInscription || "").slice(0, 40),
         inscriptionColor: String(rawPayload.inscriptionColor || "Oq krem").slice(0, 40),
         birthdayExtras: Array.isArray(rawPayload.birthdayExtras)
@@ -2214,6 +2229,9 @@ export function createApiApp() {
         topping: String(req.body?.topping || "Mevali va Oltin"),
         occasion: String(req.body?.occasion || "Bayramona tantana"),
         cakeCategory: typeof req.body?.cakeCategory === "string" ? req.body.cakeCategory : "Tortlar",
+        targetGender: typeof req.body?.targetGender === "string" ? req.body.targetGender : undefined,
+        targetRecipient:
+          typeof req.body?.targetRecipient === "string" ? req.body.targetRecipient : undefined,
         heightCm: req.body?.heightCm ? Number(req.body.heightCm) : null,
         widthCm: req.body?.widthCm ? Number(req.body.widthCm) : null,
         cakeShape: typeof req.body?.cakeShape === "string" ? req.body.cakeShape : null,

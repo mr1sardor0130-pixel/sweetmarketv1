@@ -7,6 +7,9 @@ import { getEnvAdminTelegramIds } from "./auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
 import {
   computeBirthdayExtrasSummary,
+  GIFT_RECIPIENT_OPTIONS,
+  normalizeSingleRecipient,
+  normalizeTargetGender,
   sanitizeBirthdayExtraIds,
   validateConfectioneryPrompt,
 } from "./cakeRules.ts";
@@ -62,6 +65,8 @@ export interface GenerateAiCakeParams {
   topping: string;
   occasion: string;
   cakeCategory?: string;
+  targetGender?: string;
+  targetRecipient?: string;
   heightCm?: number | null;
   widthCm?: number | null;
   cakeShape?: string | null;
@@ -110,6 +115,9 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
   const { cleanCategory, cleanSize, cleanPrompt, cleanInscription, heightCm, widthCm, cakeShape } =
     validation;
   const cleanExtras = sanitizeBirthdayExtraIds(params.birthdayExtras);
+  const targetGender = normalizeTargetGender(params.targetGender);
+  const targetRecipient = normalizeSingleRecipient(params.targetRecipient);
+  const recipientMeta = GIFT_RECIPIENT_OPTIONS.find((r) => r.id === targetRecipient);
 
   const allowedModels = [
     "black-forest-labs/FLUX.1-schnell",
@@ -165,12 +173,36 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     ? `Prominently piped ${colorEn} buttercream celebration greeting inscription clearly readable on the smooth flat top frosting reading "${cleanInscription}".`
     : "Clean smooth decorated frosting top with zero text or letters.";
 
+  const genderStyleCue =
+    targetGender === "female"
+      ? "Delicate feminine patisserie aesthetic, soft pastel buttercream tones, fresh berries, and subtle edible floral accents."
+      : targetGender === "male"
+      ? "Refined masculine luxury patisserie aesthetic, rich dark chocolate ganache, brushed gold leaf accents, architectural minimal geometry."
+      : targetGender === "kids"
+      ? "Playful joyful colorful patisserie aesthetic, cheerful rainbow buttercream swirls and fun edible candy sprinkles."
+      : "";
+
+  const recipientStyleCue =
+    targetRecipient === "lover"
+      ? "Romantic gift presentation with soft rose petals or delicate heart motif."
+      : targetRecipient === "parents"
+      ? "Dignified warm classic family honor aesthetic with cream silk piping and gold accents."
+      : targetRecipient === "family"
+      ? "Generous warm family celebration centerpiece."
+      : targetRecipient === "friend"
+      ? "Modern stylish gift presentation."
+      : targetRecipient === "kids"
+      ? "Whimsical kid-friendly joyful birthday cake styling."
+      : "";
+
   const promptText = [
     subjectLine,
     `Confectionery patisserie photography (${cleanCategory}).`,
     `Flavor profile: ${flavor}${filling ? `, inner filling ${filling}` : ""}.`,
     `Decoration & topping style: ${topping}.`,
-    `Occasion theme: ${occasion}.`,
+    `Occasion theme: ${occasion}${recipientMeta && recipientMeta.id !== "all" ? ` (Gift for ${recipientMeta.label})` : ""}.`,
+    genderStyleCue,
+    recipientStyleCue,
     cleanPrompt ? `Edible pastry design details: ${cleanPrompt}.` : "",
     inscriptionPromptLine,
     `Presented on a clean ceramic platter over a warm walnut or cream marble table, soft bakery studio lighting, sharp edible frosting texture, photorealistic, ultra detailed.`,
@@ -498,6 +530,8 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
     sweetnessLevel,
     topping,
     cakeCategory: cleanCategory,
+    targetGender,
+    targetRecipient,
     prompt: cleanPrompt || promptText,
     occasion,
     inscriptionText: cleanInscription || null,
@@ -547,6 +581,8 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
         sweetnessLevel,
         topping,
         cakeCategory: cleanCategory,
+        targetGender,
+        targetRecipient,
         prompt: cleanPrompt || null,
         occasion,
         inscriptionText: cleanInscription || null,

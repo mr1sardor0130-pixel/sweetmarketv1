@@ -36,6 +36,7 @@ import {
   submitAiCakeQuoteApplication,
 } from "../lib/aiCakeService.ts";
 import { resolveLegalDocuments } from "../lib/legalDocuments.ts";
+import { matchesGiftAudience } from "../lib/cakeRules.ts";
 import { createAuthoritativeOrderForUser } from "../lib/orderService.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
 import { getClientIp, MAX_MONEY_UZS } from "../lib/security.ts";
@@ -496,6 +497,9 @@ export function createV1ApiRouter() {
       const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : null;
       const minRating = Number(req.query.minRating || 0);
       const restaurantId = req.query.restaurantId ? Number(req.query.restaurantId) : null;
+      const targetGender = typeof req.query.targetGender === "string" ? req.query.targetGender : "all";
+      const targetRecipient =
+        typeof req.query.targetRecipient === "string" ? req.query.targetRecipient : "all";
       const specialOfferOnly = req.query.specialOffer === "true";
       const inStockOnly = req.query.inStock === "true";
       const sortBy = (req.query.sortBy as string) || "newest";
@@ -515,6 +519,9 @@ export function createV1ApiRouter() {
 
       let rows = await db.select().from(products).where(and(...conditions));
 
+      if (targetGender !== "all" || targetRecipient !== "all") {
+        rows = rows.filter((p) => matchesGiftAudience(p, targetGender, targetRecipient));
+      }
       if (search) {
         rows = rows.filter(
           (p) =>
@@ -1320,6 +1327,9 @@ export function createV1ApiRouter() {
         topping: String(req.body?.topping || "Mevali va Oltin"),
         occasion: String(req.body?.occasion || "Bayramona tantana"),
         cakeCategory: typeof req.body?.cakeCategory === "string" ? req.body.cakeCategory : "Tortlar",
+        targetGender: typeof req.body?.targetGender === "string" ? req.body.targetGender : undefined,
+        targetRecipient:
+          typeof req.body?.targetRecipient === "string" ? req.body.targetRecipient : undefined,
         heightCm: req.body?.heightCm ? Number(req.body.heightCm) : null,
         widthCm: req.body?.widthCm ? Number(req.body.widthCm) : null,
         cakeShape: typeof req.body?.cakeShape === "string" ? req.body.cakeShape : null,

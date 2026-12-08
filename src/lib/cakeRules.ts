@@ -63,6 +63,167 @@ export const BIRTHDAY_INSCRIPTION_PRESETS = [
   "Baxtli bo'l, azizim!",
 ] as const;
 
+export type GiftGender = "all" | "female" | "male" | "kids" | "unisex";
+export type ProductTargetGender = "unisex" | "female" | "male" | "kids";
+export type GiftRecipient = "all" | "lover" | "parents" | "family" | "friend" | "kids";
+
+export const GIFT_GENDER_OPTIONS: ReadonlyArray<{ id: GiftGender; label: string; shortLabel: string }> = [
+  { id: "all", label: "Barchasi", shortLabel: "Hammasi" },
+  { id: "female", label: "Ayollar uchun", shortLabel: "Ayollar" },
+  { id: "male", label: "Erkaklar uchun", shortLabel: "Erkaklar" },
+  { id: "kids", label: "Bolalar uchun", shortLabel: "Bolalar" },
+  { id: "unisex", label: "Umumiy / Oilaviy", shortLabel: "Oilaviy" },
+];
+
+export const PRODUCT_GENDER_OPTIONS: ReadonlyArray<{ id: ProductTargetGender; label: string }> = [
+  { id: "unisex", label: "Umumiy (Ayollar va Erkaklar)" },
+  { id: "female", label: "Ayollar uchun" },
+  { id: "male", label: "Erkaklar uchun" },
+  { id: "kids", label: "Bolalar uchun" },
+];
+
+export const GIFT_RECIPIENT_OPTIONS: ReadonlyArray<{
+  id: GiftRecipient;
+  label: string;
+  aiHint: string;
+  sampleInscription: string;
+}> = [
+  {
+    id: "all",
+    label: "Hammaga",
+    aiHint: "Umumiy bayramona bezak",
+    sampleInscription: "Tug'ilgan kuning bilan!",
+  },
+  {
+    id: "lover",
+    label: "Sevgilimga",
+    aiHint: "Romantik gullar, yurakcha yoki nozik krem uslubi",
+    sampleInscription: "Mening eng aziz sevgilimga!",
+  },
+  {
+    id: "parents",
+    label: "Ota-onamga",
+    aiHint: "Muhtasham, oltin va klassik hurmat uslubi",
+    sampleInscription: "Otajon va Onajonim, baxtimga sog' bo'ling!",
+  },
+  {
+    id: "family",
+    label: "Oila a'zolariga",
+    aiHint: "Keng dasturxonbop oilaviy tantana uslubi",
+    sampleInscription: "Ahil oilamizga shirin tilaklar!",
+  },
+  {
+    id: "friend",
+    label: "Do'st / Hamkasbga",
+    aiHint: "Zamonaviy, didli va bayramona sovg'a uslubi",
+    sampleInscription: "Aziz do'stim, bayram muborak!",
+  },
+  {
+    id: "kids",
+    label: "Farzandimga",
+    aiHint: "Quvnoq, yorqin va bolajonlar sevadigan bezak",
+    sampleInscription: "Shirin farzandimga omad va baxt!",
+  },
+];
+
+export function normalizeTargetGender(raw: unknown): ProductTargetGender {
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (v === "female" || v === "male" || v === "kids" || v === "unisex") {
+    return v;
+  }
+  return "unisex";
+}
+
+export function normalizeGiftGenderFilter(raw: unknown): GiftGender {
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (v === "female" || v === "male" || v === "kids" || v === "unisex" || v === "all") {
+    return v;
+  }
+  return "all";
+}
+
+export function normalizeTargetRecipients(raw: unknown): GiftRecipient[] {
+  const allowed = new Set<GiftRecipient>(["all", "lover", "parents", "family", "friend", "kids"]);
+  if (!Array.isArray(raw)) return ["all"];
+  const cleaned = raw
+    .map((item) => String(item || "").trim().toLowerCase() as GiftRecipient)
+    .filter((item) => allowed.has(item));
+  const unique = Array.from(new Set(cleaned));
+  return unique.length > 0 ? unique : ["all"];
+}
+
+export function normalizeSingleRecipient(raw: unknown): GiftRecipient {
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() as GiftRecipient : "all";
+  if (v === "lover" || v === "parents" || v === "family" || v === "friend" || v === "kids" || v === "all") {
+    return v;
+  }
+  return "all";
+}
+
+export function matchesGiftAudience(
+  item: {
+    targetGender?: string | null;
+    targetRecipients?: string[] | null;
+    name?: string | null;
+    category?: string | null;
+    description?: string | null;
+    tags?: string[] | null;
+  },
+  genderFilter: string,
+  recipientFilter: string
+): boolean {
+  const gFilter = normalizeGiftGenderFilter(genderFilter);
+  const rFilter = normalizeSingleRecipient(recipientFilter);
+  if (gFilter === "all" && rFilter === "all") return true;
+
+  const itemGender = normalizeTargetGender(item.targetGender);
+  const itemRecipients = normalizeTargetRecipients(item.targetRecipients);
+  const haystack = `${item.name || ""} ${item.category || ""} ${item.description || ""} ${(item.tags || []).join(" ")}`.toLowerCase();
+
+  let genderOk = true;
+  if (gFilter !== "all") {
+    if (gFilter === "unisex") {
+      genderOk = itemGender === "unisex";
+    } else if (itemGender === gFilter) {
+      genderOk = true;
+    } else if (itemGender === "unisex") {
+      if (gFilter === "female") {
+        genderOk = /(atirgul|gul|qulupnay|makaron|malika|pushti|sevgili|ayol|baxmal|velvet|meva|tort|savat)/i.test(
+          haystack
+        );
+      } else if (gFilter === "male") {
+        genderOk = /(shokolad|belgiya|kofe|espresso|yong'oq|pista|asal|paxlava|erkak|vip|savat|premium)/i.test(
+          haystack
+        );
+      } else if (gFilter === "kids") {
+        genderOk = /(bola|farzand|tug'ilgan|meva|vanil|qaymoq|quvnoq|rang)/i.test(haystack);
+      }
+    } else {
+      genderOk = false;
+    }
+  }
+
+  let recipientOk = true;
+  if (rFilter !== "all") {
+    const hasExplicitRec = itemRecipients.some((r) => r !== "all");
+    if (hasExplicitRec) {
+      recipientOk = itemRecipients.includes(rFilter);
+    } else if (rFilter === "lover") {
+      recipientOk = /(yurak|sevgili|romantik|atirgul|shokolad|makaron|savat|vip|tug'ilgan)/i.test(haystack);
+    } else if (rFilter === "parents") {
+      recipientOk = /(ota|ona|oila|milliy|paxlava|asal|yong'oq|pista|savat|premium)/i.test(haystack);
+    } else if (rFilter === "family") {
+      recipientOk = /(oila|milliy|paxlava|tort|savat|bayram|tantana)/i.test(haystack);
+    } else if (rFilter === "friend") {
+      recipientOk = /(tug'ilgan|shokolad|do'st|sovg'a|tort)/i.test(haystack);
+    } else if (rFilter === "kids") {
+      recipientOk = /(bola|tug'ilgan|vanil|qulupnay|meva)/i.test(haystack);
+    }
+  }
+
+  return genderOk && recipientOk;
+}
+
 export const DIMENSION_PRESETS = [
   { label: "Standart (10 × 26 sm)", heightCm: 10, widthCm: 26, shape: "Dumaloq" as CakeShape },
   { label: "Katta bazm (10 × 45 sm)", heightCm: 10, widthCm: 45, shape: "Dumaloq" as CakeShape },

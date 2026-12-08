@@ -16,6 +16,8 @@ export interface Product {
   sellerLogoUrl?: string | null;
   sellerSlug?: string | null;
   isSpecialOffer?: boolean;
+  targetGender?: string;
+  targetRecipients?: string[];
 }
 
 export interface CategoryItem {
@@ -95,6 +97,8 @@ export interface AiCakeRecord {
   sweetnessLevel?: string | null;
   topping: string;
   cakeCategory?: string;
+  targetGender?: string;
+  targetRecipient?: string;
   occasion?: string;
   prompt?: string | null;
   inscriptionText?: string | null;
@@ -197,6 +201,8 @@ export interface AiCakeDraftPayload {
   cakeTopping: string;
   cakeSweetness: string;
   cakeOccasion: string;
+  targetGender?: string;
+  targetRecipient?: string;
   cakeInscription: string;
   inscriptionColor: string;
   birthdayExtras: string[];

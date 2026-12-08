@@ -24,6 +24,8 @@ import {
   computeBirthdayExtrasSummary,
   computeCakeVolumeAndWeight,
   DIMENSION_PRESETS,
+  GIFT_GENDER_OPTIONS,
+  GIFT_RECIPIENT_OPTIONS,
   INSCRIPTION_COLORS,
 } from "../lib/cakeRules";
 import type { AiCakeDraftRecord, BirthdayReminderRecord, PartnerRestaurant } from "../types/storefront";
@@ -56,6 +58,10 @@ export interface AiCakeStudioWizardProps {
   setCakeTopping: (v: string) => void;
   cakeOccasion: string;
   setCakeOccasion: (v: string) => void;
+  targetGender?: string;
+  setTargetGender?: (v: string) => void;
+  targetRecipient?: string;
+  setTargetRecipient?: (v: string) => void;
   cakeInscription: string;
   setCakeInscription: (v: string) => void;
   birthdayExtras: string[];
@@ -152,6 +158,10 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
     setCakeTopping,
     cakeOccasion,
     setCakeOccasion,
+    targetGender = "unisex",
+    setTargetGender,
+    targetRecipient = "all",
+    setTargetRecipient,
     cakeInscription,
     setCakeInscription,
     birthdayExtras,
@@ -426,9 +436,68 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
         </p>
       </div>
 
-      {/* STEP 0: Category, Shape & Dimensions */}
+      {/* STEP 0: Gender, Recipient, Category, Shape & Dimensions */}
       {clampedStep === 0 && (
         <div className="space-y-4">
+          {setTargetGender && setTargetRecipient && (
+            <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-2xl p-3.5 space-y-3">
+              <div>
+                <label className="block text-[11.5px] font-bold text-[#3B1B0B] mb-2">
+                  Kim uchun maxsus sovg&apos;a? (Jinsga ajratish)
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {GIFT_GENDER_OPTIONS.filter((g) => g.id !== "all").map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => setTargetGender(g.id)}
+                      className={`min-h-[44px] px-2.5 py-1.5 rounded-xl border text-[11.5px] font-bold cursor-pointer transition whitespace-nowrap ${
+                        targetGender === g.id
+                          ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                          : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F3ECE2]"
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11.5px] font-bold text-[#3B1B0B] mb-2">
+                  Sovg&apos;a oluvchi (AI uslubini moslashtiradi)
+                </label>
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 sm:flex-wrap">
+                  {GIFT_RECIPIENT_OPTIONS.map((rec) => (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      onClick={() => {
+                        setTargetRecipient(rec.id);
+                        if (rec.id === "lover") {
+                          setCakeShape("Yurakcha");
+                          if (!cakeInscription.trim()) setCakeInscription(rec.sampleInscription);
+                        } else if (rec.id === "parents") {
+                          if (!cakeInscription.trim()) setCakeInscription(rec.sampleInscription);
+                        } else if (rec.id === "kids") {
+                          setTargetGender("kids");
+                          if (!cakeInscription.trim()) setCakeInscription(rec.sampleInscription);
+                        }
+                      }}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition whitespace-nowrap shrink-0 ${
+                        targetRecipient === rec.id
+                          ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                          : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#F3ECE2]"
+                      }`}
+                    >
+                      {rec.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="block text-[11.5px] font-bold text-[#3B1B0B] mb-2">
               1. Qandolat turi
@@ -776,7 +845,18 @@ export default function AiCakeStudioWizard(props: AiCakeStudioWizardProps) {
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {BIRTHDAY_INSCRIPTION_PRESETS.map((preset) => (
+              {Array.from(
+                new Set([
+                  ...(GIFT_RECIPIENT_OPTIONS.find((r) => r.id === targetRecipient)?.id &&
+                  targetRecipient !== "all"
+                    ? [
+                        GIFT_RECIPIENT_OPTIONS.find((r) => r.id === targetRecipient)!
+                          .sampleInscription,
+                      ]
+                    : []),
+                  ...BIRTHDAY_INSCRIPTION_PRESETS,
+                ])
+              ).map((preset) => (
                 <button
                   key={preset}
                   type="button"

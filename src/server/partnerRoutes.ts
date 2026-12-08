@@ -11,13 +11,16 @@ import {
   categories,
   mediaFiles,
   orders,
+  partnerPayouts,
   partnerTelegramSessions,
   products,
   restaurants,
+  reviews,
   storeSettings,
   telegramAuthSessions,
   users,
 } from "../db/schema.ts";
+import { normalizeTargetGender, normalizeTargetRecipients } from "../lib/cakeRules.ts";
 import {
   AuthenticatedRequest,
   clearSessionCookie,
@@ -1108,7 +1111,7 @@ export function createPartnerRouter(): Router {
       }
       const rest = rRows[0];
 
-      const [allProducts, allCategories, allQuotes, allOrders, allUsers, settingsRows] = await Promise.all([
+      const [allProducts, allCategories, allQuotes, allOrders, allUsers, settingsRows, payoutRows, reviewRows] = await Promise.all([
         db.select().from(products).orderBy(desc(products.id)),
         db.select().from(categories).where(eq(categories.isActive, true)).orderBy(categories.sortOrder, categories.id),
         db
@@ -1116,9 +1119,15 @@ export function createPartnerRouter(): Router {
           .from(aiCakes)
           .where(and(eq(aiCakes.matchedRestaurantId, rest.id), ne(aiCakes.quoteStatus, "generated")))
           .orderBy(desc(aiCakes.createdAt)),
-        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(150),
+        db.select().from(orders).orderBy(desc(orders.createdAt)).limit(200),
         db.select().from(users),
         db.select().from(storeSettings).limit(1),
+        db
+          .select()
+          .from(partnerPayouts)
+          .where(eq(partnerPayouts.restaurantId, rest.id))
+          .orderBy(desc(partnerPayouts.paidAt)),
+        db.select().from(reviews).orderBy(desc(reviews.createdAt)).limit(200),
       ]);
 
       const restProducts = allProducts.filter(
@@ -1126,6 +1135,7 @@ export function createPartnerRouter(): Router {
       );
       const restProductIds = new Set(restProducts.map((p) => p.id));
       const restProductNames = new Set(restProducts.map((p) => p.name));
+      const restProductMap = new Map(restProducts.map((p) => [p.id, p]));
       const restAiCakeIds = new Set(allQuotes.map((q) => q.id));
 
       const userMap = new Map(allUsers.map((u) => [u.id, u]));
@@ -1152,6 +1162,28 @@ export function createPartnerRouter(): Router {
           };
         });
 
+      const restOrderIdSet = new Set(restOrders.map((o) => o.id));
+      const partnerReviews = reviewRows
+        .filter(
+          (rv) =>
+            rv.restaurantId === rest.id ||
+            (rv.productId && restProductIds.has(rv.productId)) ||
+            restOrderIdSet.has(rv.orderId)
+        )
+        .map((rv) => {
+          const prod = rv.productId ? restProductMap.get(rv.productId) : null;
+          return {
+            id: rv.id,
+            orderId: rv.orderId,
+            productId: rv.productId,
+            productName: prod?.name || null,
+            rating: Number(rv.rating || 5),
+            comment: rv.comment || null,
+            reviewerName: rv.reviewerName || "Mijoz",
+            createdAt: rv.createdAt,
+          };
+        });
+
       const enrichedQuotes = allQuotes.map((q) => {
         const cust = q.userId ? userMap.get(q.userId) : undefined;
         return {
@@ -1170,6 +1202,49 @@ export function createPartnerRouter(): Router {
         const gross = subtotal + extras + delivery;
         return sum + (gross > 0 ? gross : Math.max(0, Number(o.totalAmount || 0) - Number(o.serviceFee || 0)));
       }, 0);
+      const totalServiceFee = validOrders.reduce((sum, o) => sum + Number(o.serviceFee || 0), 0);
+      const paidOrdersTotal = validOrders
+        .filter((o) => o.paymentStatus === "paid")
+        .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+      const totalPaidOut = payoutRows.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      const pendingPayoutBalance = Math.max(0, totalNetPayout - totalPaidOut);
+
+      // 7-day daily revenue & order count trend
+      const dailyTrendMap = new Map<string, { dateKey: string; label: string; orders: number; revenue: number }>();
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date(Date.now() - i * 86400_000);
+        const key = d.toISOString().slice(0, 10);
+        const label = d.toLocaleDateString("uz-UZ", { day: "2-digit", month: "2-digit" });
+        dailyTrendMap.set(key, { dateKey: key, label, orders: 0, revenue: 0 });
+      }
+      for (const ord of validOrders) {
+        const key = new Date(ord.createdAt).toISOString().slice(0, 10);
+        const bucket = dailyTrendMap.get(key);
+        if (bucket) {
+          bucket.orders += 1;
+          bucket.revenue += Number(ord.totalAmount || 0);
+        }
+      }
+
+      // Payment method breakdown
+      const paymentMap = new Map<string, { method: string; count: number; amount: number }>();
+      for (const ord of validOrders) {
+        const method = String(ord.paymentMethod || "TolovGo");
+        const entry = paymentMap.get(method) || { method, count: 0, amount: 0 };
+        entry.count += 1;
+        entry.amount += Number(ord.totalAmount || 0);
+        paymentMap.set(method, entry);
+      }
+
+      const avgReviewRating =
+        partnerReviews.length > 0
+          ? Number(
+              (
+                partnerReviews.reduce((sum, r) => sum + Number(r.rating || 5), 0) /
+                partnerReviews.length
+              ).toFixed(1)
+            )
+          : Number(rest.rating || 4.9);
 
       const st = settingsRows[0];
 
@@ -1179,6 +1254,8 @@ export function createPartnerRouter(): Router {
         categories: allCategories,
         quotes: enrichedQuotes,
         orders: restOrders,
+        payouts: payoutRows,
+        reviews: partnerReviews,
         telegramBotUsername: getTelegramBotUsername() || null,
         adminDeliveryStandard: {
           pickupBonusAmount: Number(st?.pickupBonusAmount ?? 3400),
@@ -1191,6 +1268,17 @@ export function createPartnerRouter(): Router {
             ? st.selfDeliveryTimeSlots
             : ["09:00 – 12:00", "12:00 – 15:00", "15:00 – 18:00", "18:00 – 21:00", "21:00 – 23:00"],
         },
+        finance: {
+          totalRevenue,
+          totalNetPayout,
+          totalServiceFee,
+          paidOrdersTotal,
+          totalPaidOut,
+          pendingPayoutBalance,
+          platformCommissionPercent: Number(st?.platformCommissionPercent ?? 5),
+          dailyTrend: Array.from(dailyTrendMap.values()),
+          paymentBreakdown: Array.from(paymentMap.values()),
+        },
         stats: {
           totalProducts: restProducts.length,
           activeProducts: restProducts.filter((p) => p.isActive).length,
@@ -1199,6 +1287,10 @@ export function createPartnerRouter(): Router {
           totalOrders: restOrders.length,
           totalRevenue,
           totalNetPayout,
+          totalPaidOut,
+          pendingPayoutBalance,
+          reviewsCount: partnerReviews.length,
+          avgRating: avgReviewRating,
         },
       });
     } catch (error) {
@@ -1962,6 +2054,8 @@ export function createPartnerRouter(): Router {
         : "/src/assets/images/product_cake_birthday_1796101392891.jpg";
       const isSpecialOffer = Boolean(req.body?.isSpecialOffer);
       const isActive = req.body?.isActive !== false;
+      const targetGender = normalizeTargetGender(req.body?.targetGender);
+      const targetRecipients = normalizeTargetRecipients(req.body?.targetRecipients);
       const tags = Array.isArray(req.body?.tags)
         ? req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6)
         : ["Halol", "Yangi pishirilgan"];
@@ -1986,6 +2080,8 @@ export function createPartnerRouter(): Router {
           weight,
           prepTime,
           tags,
+          targetGender,
+          targetRecipients,
           stock,
           isActive,
           isSpecialOffer,
@@ -2078,6 +2174,15 @@ export function createPartnerRouter(): Router {
       }
       if (typeof req.body?.isSpecialOffer === "boolean") {
         patch.isSpecialOffer = req.body.isSpecialOffer;
+      }
+      if (typeof req.body?.targetGender === "string") {
+        patch.targetGender = normalizeTargetGender(req.body.targetGender);
+      }
+      if (Array.isArray(req.body?.targetRecipients)) {
+        patch.targetRecipients = normalizeTargetRecipients(req.body.targetRecipients);
+      }
+      if (Array.isArray(req.body?.tags)) {
+        patch.tags = req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6);
       }
 
       const updated = await db

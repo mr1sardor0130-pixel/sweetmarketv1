@@ -87,6 +87,8 @@ export const products = pgTable("products", {
   stock: integer("stock").notNull().default(25),
   salesCount: integer("sales_count").notNull().default(0),
   restaurantId: integer("restaurant_id"),
+  targetGender: text("target_gender").notNull().default("unisex"), // unisex | female | male | kids
+  targetRecipients: jsonb("target_recipients").$type<string[]>().notNull().default(["all"]),
   isActive: boolean("is_active").notNull().default(true),
   isSpecialOffer: boolean("is_special_offer").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -266,6 +268,8 @@ export const aiCakes = pgTable("ai_cakes", {
   sweetnessLevel: text("sweetness_level"),
   topping: text("topping").notNull(),
   cakeCategory: text("cake_category").notNull().default("Tortlar"),
+  targetGender: text("target_gender").notNull().default("unisex"),
+  targetRecipient: text("target_recipient").notNull().default("all"),
   prompt: text("prompt"),
   occasion: text("occasion"),
   inscriptionText: text("inscription_text"),
@@ -360,7 +364,7 @@ export const storeSettings = pgTable("store_settings", {
   platformCommissionFixed: integer("platform_commission_fixed").notNull().default(0),
   turnoverTaxName: text("turnover_tax_name").notNull().default("Aylanma (oborot) solig'i"),
   turnoverTaxPercent: doublePrecision("turnover_tax_percent").notNull().default(4),
-  turnoverTaxBase: text("turnover_tax_base").notNull().default("gross_turnover"), // gross_turnover | platform_commission
+  turnoverTaxBase: text("turnover_tax_base").notNull().default("platform_commission"), // platform_commission | gross_turnover
   extraTaxesJson: jsonb("extra_taxes_json")
     .$type<
       Array<{
@@ -461,6 +465,8 @@ export interface AiCakeDraftPayload {
   cakeTopping: string;
   cakeSweetness: string;
   cakeOccasion: string;
+  targetGender?: string;
+  targetRecipient?: string;
   cakeInscription: string;
   inscriptionColor: string;
   birthdayExtras: string[];

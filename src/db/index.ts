@@ -186,6 +186,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS stock INTEGER NOT NULL DEFAULT 25`;
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS sales_count INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS restaurant_id INTEGER`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS target_gender TEXT NOT NULL DEFAULT 'unisex'`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS target_recipients JSONB NOT NULL DEFAULT '["all"]'::jsonb`;
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`;
 
     await sql`
@@ -417,6 +419,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS filling TEXT`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS sweetness_level TEXT`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS reference_image_url TEXT`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS target_gender TEXT NOT NULL DEFAULT 'unisex'`;
+    await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS target_recipient TEXT NOT NULL DEFAULT 'all'`;
     await sql`ALTER TABLE ai_cakes ADD COLUMN IF NOT EXISTS deleted_by_user BOOLEAN NOT NULL DEFAULT FALSE`;
 
     await sql`
@@ -514,8 +518,28 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_commission_fixed INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS turnover_tax_name TEXT NOT NULL DEFAULT 'Aylanma (oborot) solig''i'`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS turnover_tax_percent DOUBLE PRECISION NOT NULL DEFAULT 4`;
-    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS turnover_tax_base TEXT NOT NULL DEFAULT 'gross_turnover'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS turnover_tax_base TEXT NOT NULL DEFAULT 'platform_commission'`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS extra_taxes_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tax_base_migrated_v2 BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`
+      UPDATE store_settings
+      SET turnover_tax_base = 'platform_commission',
+          extra_taxes_json = COALESCE(
+            (
+              SELECT jsonb_agg(
+                CASE
+                  WHEN jsonb_typeof(elem) = 'object'
+                  THEN elem || jsonb_build_object('base', 'platform_commission')
+                  ELSE elem
+                END
+              )
+              FROM jsonb_array_elements(extra_taxes_json) AS elem
+            ),
+            '[]'::jsonb
+          ),
+          tax_base_migrated_v2 = TRUE
+      WHERE tax_base_migrated_v2 = FALSE
+    `;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS privacy_policy_text TEXT`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS public_offer_text TEXT`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS legal_updated_at TIMESTAMP`;
@@ -742,12 +766,12 @@ export async function ensureDatabaseReady(): Promise<boolean> {
 
     if (count === 0) {
       await sql`
-        INSERT INTO products (slug, name, category, price, rating, image_url, seller, description, weight, prep_time, tags, stock, is_special_offer)
+        INSERT INTO products (slug, name, category, price, rating, image_url, seller, description, weight, prep_time, tags, target_gender, target_recipients, stock, is_special_offer)
         VALUES
-          ('qirollik-tugilgan-kun-torti', 'Qirollik Tug''ilgan Kun Torti', 'Tortlar', 185000, '4.9', '/src/assets/images/product_cake_birthday_1796101392891.jpg', 'Zira Pastry', 'Mayin shokoladli biskvit, tabiiy qaymoqli krem va yangi rezavorlar uyg''unligi.', '1.5 kg', '45 daqiqa', '["Halol","Yangi pishirilgan","Tantana uchun"]'::jsonb, 18, FALSE),
-          ('eksklyuziv-shokolad-toplami', 'Eksklyuziv Shokolad To''plami', 'Shokolad', 145000, '4.8', '/src/assets/images/product_chocolates_1796101392911.jpg', 'Belgian Choco', 'Belgiya qora va sutli shokoladidan tayyorlangan qo''l mehnati praline to''plami.', '420 gr', '25 daqiqa', '["Belgiya kakaosi","Sovg''abop","Premium"]'::jsonb, 32, TRUE),
-          ('milliy-paxlava-va-pishiriqlar', 'Milliy Paxlava va Pishiriqlar', 'Milliy', 95000, '5.0', '/src/assets/images/product_traditional_baklava_1796101393499.jpg', 'Samarqand Qandolat', 'Tabiiy tog'' asali, xandon pista va yong''oq bilan qat-qat pishirilgan klassik paxlava.', '800 gr', '30 daqiqa', '["Tabiiy asal","Xandon pista","Milliy ta''m"]'::jsonb, 40, FALSE),
-          ('bayramona-sovga-savati', 'Bayramona Sovg''a Savati', 'Sovg''alar', 350000, '4.9', '/src/assets/images/product_gift_basket_1796101393052.jpg', 'SweetMarket Lab', 'Shokolad, makaronlar, asal va maxsus tabrik otkritkasi bilan bezatilgan VIP savat.', '2.2 kg', '50 daqiqa', '["VIP qadoq","Bepul yetkazish","Top tanlov"]'::jsonb, 12, FALSE)
+          ('qirollik-tugilgan-kun-torti', 'Qirollik Tug''ilgan Kun Torti', 'Tortlar', 185000, '4.9', '/src/assets/images/product_cake_birthday_1796101392891.jpg', 'Zira Pastry', 'Mayin shokoladli biskvit, tabiiy qaymoqli krem va yangi rezavorlar uyg''unligi.', '1.5 kg', '45 daqiqa', '["Halol","Yangi pishirilgan","Tantana uchun"]'::jsonb, 'female', '["lover","family","friend"]'::jsonb, 18, FALSE),
+          ('eksklyuziv-shokolad-toplami', 'Eksklyuziv Shokolad To''plami', 'Shokolad', 145000, '4.8', '/src/assets/images/product_chocolates_1796101392911.jpg', 'Belgian Choco', 'Belgiya qora va sutli shokoladidan tayyorlangan qo''l mehnati praline to''plami.', '420 gr', '25 daqiqa', '["Belgiya kakaosi","Sovg''abop","Premium"]'::jsonb, 'male', '["lover","friend"]'::jsonb, 32, TRUE),
+          ('milliy-paxlava-va-pishiriqlar', 'Milliy Paxlava va Pishiriqlar', 'Milliy', 95000, '5.0', '/src/assets/images/product_traditional_baklava_1796101393499.jpg', 'Samarqand Qandolat', 'Tabiiy tog'' asali, xandon pista va yong''oq bilan qat-qat pishirilgan klassik paxlava.', '800 gr', '30 daqiqa', '["Tabiiy asal","Xandon pista","Milliy ta''m"]'::jsonb, 'unisex', '["parents","family"]'::jsonb, 40, FALSE),
+          ('bayramona-sovga-savati', 'Bayramona Sovg''a Savati', 'Sovg''alar', 350000, '4.9', '/src/assets/images/product_gift_basket_1796101393052.jpg', 'SweetMarket Lab', 'Shokolad, makaronlar, asal va maxsus tabrik otkritkasi bilan bezatilgan VIP savat.', '2.2 kg', '50 daqiqa', '["VIP qadoq","Bepul yetkazish","Top tanlov"]'::jsonb, 'unisex', '["parents","family","lover"]'::jsonb, 12, FALSE)
         ON CONFLICT (slug) DO NOTHING
       `;
     } else {
@@ -759,6 +783,10 @@ export async function ensureDatabaseReady(): Promise<boolean> {
           tags = CASE WHEN jsonb_array_length(tags) = 0 THEN '["Halol","Yangi pishirilgan"]'::jsonb ELSE tags END
         WHERE jsonb_array_length(tags) = 0
       `;
+      await sql`UPDATE products SET target_gender = 'female', target_recipients = '["lover","family","friend"]'::jsonb WHERE slug = 'qirollik-tugilgan-kun-torti' AND target_gender = 'unisex' AND target_recipients = '["all"]'::jsonb`;
+      await sql`UPDATE products SET target_gender = 'male', target_recipients = '["lover","friend"]'::jsonb WHERE slug = 'eksklyuziv-shokolad-toplami' AND target_gender = 'unisex' AND target_recipients = '["all"]'::jsonb`;
+      await sql`UPDATE products SET target_gender = 'unisex', target_recipients = '["parents","family"]'::jsonb WHERE slug = 'milliy-paxlava-va-pishiriqlar' AND target_recipients = '["all"]'::jsonb`;
+      await sql`UPDATE products SET target_gender = 'unisex', target_recipients = '["parents","family","lover"]'::jsonb WHERE slug = 'bayramona-sovga-savati' AND target_recipients = '["all"]'::jsonb`;
     }
 
     // Seed default promo codes if empty
