@@ -1,0 +1,17 @@
+{
+  "name": "SweetMarket – Pishiriqchilar va Tortlar Bozori",
+  "short_name": "SweetMarket",
+  "description": "O'zbekistondagi pishiriqchilar, restoranlar va qandolat sexlaridan AI tortlar va shirinliklarga buyurtma bering.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF6F0",
+  "theme_color": "#6F3A17",
+  "icons": [
+    {
+      "src": "/assets/aistudio/sweetmarket_icon_trimmed.png",
+      "sizes": "192x192 512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

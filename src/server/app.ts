@@ -246,9 +246,9 @@ export function createApiApp() {
     res.type("text/html; charset=utf-8").send("google-site-verification: google5053840b9156b3d0.html");
   });
 
-  app.get("/robots.txt", (req, res) => {
+  const sendRobotsTxt = (req: express.Request, res: express.Response) => {
     const origin = getOriginFromReq(req) || "https://sweetmarket.uz";
-    res.type("text/plain").send(
+    res.type("text/plain; charset=utf-8").send(
       [
         "User-agent: *",
         "Allow: /",
@@ -262,7 +262,10 @@ export function createApiApp() {
         `Sitemap: ${origin}/sitemap.xml`,
       ].join("\n")
     );
-  });
+  };
+
+  app.get("/robots.txt", sendRobotsTxt);
+  app.get("/robot.txt", sendRobotsTxt);
 
   app.get("/sitemap.xml", async (req, res) => {
     const origin = getOriginFromReq(req) || "https://sweetmarket.uz";
@@ -276,8 +279,9 @@ export function createApiApp() {
     ];
 
     try {
-      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      if (dbReady) {
+      const dbPromise = (async () => {
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+        if (!dbReady) return;
         const db = getDb();
         const [activeProds, activeRests] = await Promise.all([
           db.select({ id: products.id }).from(products).where(eq(products.isActive, true)),
@@ -298,7 +302,10 @@ export function createApiApp() {
             priority: "0.8",
           });
         }
-      }
+      })();
+
+      const timeoutPromise = new Promise((resolve) => setTimeout(resolve, 2500));
+      await Promise.race([dbPromise, timeoutPromise]);
     } catch (err) {
       console.error("Sitemap dynamic database fetch error:", err);
     }
