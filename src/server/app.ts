@@ -274,6 +274,35 @@ export function createApiApp() {
       { loc: `${origin}/privacy`, changefreq: "monthly", priority: "0.6" },
       { loc: `${origin}/offer`, changefreq: "monthly", priority: "0.6" },
     ];
+
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (dbReady) {
+        const db = getDb();
+        const [activeProds, activeRests] = await Promise.all([
+          db.select({ id: products.id }).from(products).where(eq(products.isActive, true)),
+          db.select({ id: restaurants.id, slug: restaurants.slug }).from(restaurants).where(eq(restaurants.isActive, true)),
+        ]);
+        for (const p of activeProds) {
+          urls.push({
+            loc: `${origin}/product/${p.id}`,
+            changefreq: "weekly",
+            priority: "0.8",
+          });
+        }
+        for (const r of activeRests) {
+          const restIdentifier = r.slug || r.id;
+          urls.push({
+            loc: `${origin}/partner-store/${restIdentifier}`,
+            changefreq: "weekly",
+            priority: "0.8",
+          });
+        }
+      }
+    } catch (err) {
+      console.error("Sitemap dynamic database fetch error:", err);
+    }
+
     const xml =
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
       `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
