@@ -348,6 +348,13 @@ export default function App() {
   const [editAddressInput, setEditAddressInput] = useState<string>("");
   const [editBirthInput, setEditBirthInput] = useState<string>("");
   const [editFlavorInput, setEditFlavorInput] = useState<string>("");
+  const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
+  const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
+  const editNameInputRef = useRef<HTMLInputElement | null>(null);
+  const editPhoneInputRef = useRef<HTMLInputElement | null>(null);
+  const editAddressInputRef = useRef<HTMLInputElement | null>(null);
+  const editBirthInputRef = useRef<HTMLInputElement | null>(null);
+  const editFlavorInputRef = useRef<HTMLInputElement | null>(null);
 
   // AI Cake Builder state (Advisory range + AI restaurant matcher + Owner quote application)
   const [cakeCategory, setCakeCategory] = useState<string>("Tortlar");
@@ -1798,18 +1805,49 @@ export default function App() {
     setActiveTab("cart");
   };
 
-  const openEditProfile = () => {
+  const normalizeDateForInput = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const dotMatch = trimmed.match(/^(\d{2})[./](\d{2})[./](\d{4})$/);
+    if (dotMatch) return `${dotMatch[3]}-${dotMatch[2]}-${dotMatch[1]}`;
+    return trimmed;
+  };
+
+  const openEditProfile = (
+    focusField?: "name" | "phone" | "address" | "birth" | "flavor" | unknown
+  ) => {
     setEditNameInput(userName);
     setEditPhoneInput(userPhone === "Kiritilmagan" ? "" : userPhone);
     setEditAddressInput(userAddress);
-    setEditBirthInput(userBirthDate);
+    setEditBirthInput(normalizeDateForInput(userBirthDate));
     setEditFlavorInput(favoriteFlavor);
+    setProfileSaveError(null);
     setShowEditProfileModal(true);
+    const target = typeof focusField === "string" ? focusField : null;
+    if (target) {
+      setTimeout(() => {
+        const refMap: Record<string, React.RefObject<HTMLInputElement | null>> = {
+          name: editNameInputRef,
+          phone: editPhoneInputRef,
+          address: editAddressInputRef,
+          birth: editBirthInputRef,
+          flavor: editFlavorInputRef,
+        };
+        refMap[target]?.current?.focus();
+      }, 60);
+    }
   };
 
-  const patchProfileFields = async (patch: Record<string, unknown>) => {
+  const patchProfileFields = async (
+    patch: Record<string, unknown>
+  ): Promise<{ ok: boolean; error?: string; user?: any }> => {
     const token = await ensureSessionToken();
-    if (!token) return;
+    if (!token) {
+      return {
+        ok: false,
+        error: "Sessiya ochib bo'lmadi. Iltimos sahifani yangilab qayta urinib ko'ring.",
+      };
+    }
     try {
       const res = await fetch("/api/profile", {
         method: "PATCH",
@@ -1817,38 +1855,75 @@ export default function App() {
         credentials: "include",
         body: JSON.stringify(patch),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.user) applyAuthenticatedUser(data.user);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: data.error || "Kontakt ma'lumotlarini saqlab bo'lmadi.",
+        };
       }
+      if (data.user) applyAuthenticatedUser(data.user);
+      return { ok: true, user: data.user };
     } catch {
-      // Keep local update
+      return {
+        ok: false,
+        error: "Server bilan aloqa uzildi. Internet aloqasini tekshiring.",
+      };
     }
   };
 
   const saveProfileChanges = async () => {
-    const nextName = editNameInput.trim() || userName;
-    const nextPhone = editPhoneInput.trim() || "Kiritilmagan";
+    if (isSavingProfile) return;
+    const nextName = editNameInput.trim();
+    if (!nextName) {
+      setProfileSaveError("Ismingizni kiriting.");
+      return;
+    }
+    const rawPhone = editPhoneInput.trim();
+    if (rawPhone) {
+      const digits = rawPhone.replace(/\D/g, "").length;
+      if (digits < 7 || digits > 15) {
+        setProfileSaveError(
+          "Telefon raqami kamida 7 ta raqamdan iborat bo'lishi kerak (masalan: +998 90 123 45 67)."
+        );
+        return;
+      }
+    }
     const nextAddress = editAddressInput.trim() || userAddress;
     const nextBirth = editBirthInput.trim();
     const nextFlavor = editFlavorInput.trim();
+    const prevPhone = userPhone;
 
-    setUserName(nextName);
-    setUserPhone(nextPhone);
-    setUserAddress(nextAddress);
-    setUserBirthDate(nextBirth);
-    setFavoriteFlavor(nextFlavor);
+    setProfileSaveError(null);
+    setIsSavingProfile(true);
+    try {
+      const result = await patchProfileFields({
+        firstName: nextName,
+        phone: rawPhone,
+        address: nextAddress,
+        birthDate: nextBirth,
+        favoriteFlavor: nextFlavor,
+      });
 
-    await patchProfileFields({
-      firstName: nextName,
-      phone: editPhoneInput.trim() || undefined,
-      address: nextAddress,
-      birthDate: nextBirth,
-      favoriteFlavor: nextFlavor,
-    });
+      if (!result.ok) {
+        setProfileSaveError(result.error || "Ma'lumotlarni saqlab bo'lmadi.");
+        showToastMsg(result.error || "Ma'lumotlarni saqlab bo'lmadi.");
+        return;
+      }
 
-    setShowEditProfileModal(false);
-    showToastMsg("Profil ma'lumotlari Neon bazasiga saqlandi!");
+      setUserName(nextName);
+      setUserPhone(rawPhone || "Kiritilmagan");
+      if (rawPhone && (!deliveryPhone.trim() || deliveryPhone.trim() === prevPhone)) {
+        setDeliveryPhone(rawPhone);
+      }
+      setUserAddress(nextAddress);
+      setUserBirthDate(nextBirth);
+      setFavoriteFlavor(nextFlavor);
+      setShowEditProfileModal(false);
+      showToastMsg("Kontakt va profil ma'lumotlari saqlandi!");
+    } finally {
+      setIsSavingProfile(false);
+    }
   };
 
   const handleRedeemPromo = async (codeOverride?: string) => {
@@ -2757,10 +2832,26 @@ export default function App() {
         supportsWebAppContact={Boolean(window.Telegram?.WebApp?.requestContact)}
         onRequestWebAppContact={requestWebAppTelegramContact}
         onStartTelegramContactLink={startTelegramContactLink}
+        onSaveContactPhone={async (phone) => {
+          const prevPhone = userPhone;
+          const res = await patchProfileFields({ phone });
+          if (res.ok) {
+            setUserPhone(phone);
+            if (!deliveryPhone.trim() || deliveryPhone.trim() === prevPhone) {
+              setDeliveryPhone(phone);
+            }
+            showToastMsg("Kontakt raqamingiz saqlandi!");
+          }
+          return res;
+        }}
         onSaveOwnBirthday={async (birthDate) => {
-          setUserBirthDate(birthDate);
-          await patchProfileFields({ birthDate });
-          showToastMsg("Tug'ilgan kuningiz saqlandi!");
+          const res = await patchProfileFields({ birthDate });
+          if (res.ok) {
+            setUserBirthDate(birthDate);
+            showToastMsg("Tug'ilgan kuningiz saqlandi!");
+          } else {
+            showToastMsg(res.error || "Tug'ilgan kunni saqlab bo'lmadi");
+          }
         }}
         onAddReminder={handleAddBirthdayReminder}
         onDeleteReminder={handleDeleteBirthdayReminder}
@@ -2931,16 +3022,23 @@ export default function App() {
 
       {/* Shared Edit Profile Modal */}
       {showEditProfileModal && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100 max-h-[85vh] overflow-y-auto no-scrollbar">
+        <div
+          onClick={() => setShowEditProfileModal(false)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-amber-100 max-h-[85vh] overflow-y-auto no-scrollbar"
+          >
             <div className="flex justify-between items-center mb-4">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-amber-50 text-[#6F3A17] flex items-center justify-center border border-amber-200">
                   <Pencil className="w-4 h-4" />
                 </div>
-                <h3 className="text-base font-black text-gray-900">Profilni tahrirlash</h3>
+                <h3 className="text-base font-black text-gray-900">Kontakt va profilni tahrirlash</h3>
               </div>
               <button
+                type="button"
                 onClick={() => setShowEditProfileModal(false)}
                 aria-label="Yopish"
                 className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-700 cursor-pointer"
@@ -2948,62 +3046,87 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveProfileChanges();
+              }}
+              className="space-y-3"
+            >
+              {profileSaveError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-3 py-2 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{profileSaveError}</span>
+                </div>
+              )}
               <div>
                 <label className="block text-[11px] font-bold text-gray-700 mb-1">To&apos;liq ism</label>
                 <input
+                  ref={editNameInputRef}
                   type="text"
                   value={editNameInput}
                   onChange={(e) => setEditNameInput(e.target.value)}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                  placeholder="Ism va familiyangiz"
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold focus:outline-none focus:border-[#6F3A17]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-gray-700 mb-1">Telefon raqam</label>
                 <input
+                  ref={editPhoneInputRef}
                   type="tel"
                   value={editPhoneInput}
-                  onChange={(e) => setEditPhoneInput(e.target.value)}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                  onChange={(e) => {
+                    setEditPhoneInput(e.target.value);
+                    if (profileSaveError) setProfileSaveError(null);
+                  }}
+                  placeholder="+998 90 123 45 67"
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold tabular-nums focus:outline-none focus:border-[#6F3A17]"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-gray-700 mb-1">Asosiy manzil</label>
                 <input
+                  ref={editAddressInputRef}
                   type="text"
                   value={editAddressInput}
                   onChange={(e) => setEditAddressInput(e.target.value)}
-                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                  placeholder="Shahar, tuman, ko'cha va uy raqami"
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold focus:outline-none focus:border-[#6F3A17]"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-bold text-gray-700 mb-1">Tug&apos;ilgan kun</label>
                   <input
-                    type="text"
+                    ref={editBirthInputRef}
+                    type="date"
                     value={editBirthInput}
                     onChange={(e) => setEditBirthInput(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold tabular-nums focus:outline-none focus:border-[#6F3A17]"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-gray-700 mb-1">Sevimli ta&apos;m</label>
                   <input
+                    ref={editFlavorInputRef}
                     type="text"
                     value={editFlavorInput}
                     onChange={(e) => setEditFlavorInput(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold"
+                    placeholder="Masalan: Shokoladli"
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs font-semibold focus:outline-none focus:border-[#6F3A17]"
                   />
                 </div>
               </div>
               <button
-                type="button"
-                onClick={saveProfileChanges}
-                className="w-full mt-2 py-3 bg-[#6F3A17] hover:bg-[#5B2E10] text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
+                type="submit"
+                disabled={isSavingProfile}
+                className="w-full mt-2 min-h-[44px] py-3 bg-[#6F3A17] hover:bg-[#5B2E10] text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-2"
               >
-                O&apos;zgarishlarni saqlash
+                {isSavingProfile && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{isSavingProfile ? "Saqlanmoqda..." : "O'zgarishlarni saqlash"}</span>
               </button>
-            </div>
+            </form>
           </div>
         </div>
       )}
@@ -3660,91 +3783,157 @@ export default function App() {
               {/* Featured Products Section - Live from Neon */}
               <section>
                 {restaurantsList.length > 0 && (
-                  <div className="mb-4">
-                    <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
-                      <h2 className="text-[14px] font-extrabold text-gray-900 tracking-tight">
-                        Hamkor do&apos;konlar
-                      </h2>
-                      <div className="flex items-center gap-2">
-                        {selectedRestaurantId !== null && (() => {
-                          const chosen = restaurantsList.find((r) => r.id === selectedRestaurantId);
-                          if (!chosen) return null;
-                          return (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openRestaurantPortfolio({
-                                  restaurantId: chosen.id,
-                                  sellerName: chosen.name,
-                                  sellerLogoUrl: chosen.logoUrl,
-                                  sellerVerified: chosen.isVerified,
-                                })
-                              }
-                              className="text-[11px] font-bold text-white bg-[#5B2E10] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            >
-                              <span>Sahifasi</span>
-                              <ArrowRight className="w-3 h-3" />
-                            </button>
-                          );
-                        })()}
-                        {selectedRestaurantId !== null && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedRestaurantId(null)}
-                            className="text-[11px] font-bold text-[#6F3A17] hover:underline cursor-pointer"
-                          >
-                            Barchasi
-                          </button>
-                        )}
+                  <div className="mb-5">
+                    <div className="flex items-center justify-between gap-2 mb-2.5 px-0.5">
+                      <div>
+                        <h2 className="text-[15px] font-extrabold text-[#23140B] tracking-tight">
+                          Hamkor do&apos;konlar va brendlar
+                        </h2>
+                        <p className="text-[11px] text-[#6E5647]">
+                          Profilini ko&apos;ring yoki mahsulotlarini tanlang
+                        </p>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedRestaurantId(null)}
-                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap border transition cursor-pointer ${
-                          selectedRestaurantId === null
-                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                            : "bg-white text-gray-700 border-[#E7D5C3]"
-                        }`}
-                      >
-                        Barchasi
-                      </button>
-                      {restaurantsList.map((r) => (
+                      {selectedRestaurantId !== null && (
                         <button
-                          key={r.id}
                           type="button"
-                          onClick={() =>
-                            setSelectedRestaurantId(selectedRestaurantId === r.id ? null : r.id)
-                          }
-                          className={`pl-2 pr-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap border inline-flex items-center gap-1.5 transition cursor-pointer ${
-                            selectedRestaurantId === r.id
-                              ? "bg-[#5B2E10] text-white border-[#5B2E10]"
-                              : "bg-white text-gray-700 border-[#E7D5C3]"
-                          }`}
+                          onClick={() => setSelectedRestaurantId(null)}
+                          className="min-h-[36px] px-3 py-1 rounded-xl bg-[#FAF6F0] border border-[#E7D5C3] text-[11px] font-bold text-[#5B2E10] cursor-pointer shrink-0"
                         >
-                          {r.logoUrl ? (
-                            <img
-                              src={r.logoUrl}
-                              alt={r.name}
-                              referrerPolicy="no-referrer"
-                              className="w-5 h-5 rounded-full object-cover border border-amber-200/60 shrink-0"
-                            />
-                          ) : (
-                            <span
-                              className={`w-5 h-5 rounded-full text-[9px] font-black flex items-center justify-center shrink-0 ${
-                                selectedRestaurantId === r.id
-                                  ? "bg-white/20 text-white"
-                                  : "bg-[#F4ECE2] text-[#5B2E10]"
-                              }`}
-                            >
-                              {getBrandInitials(r.name)}
-                            </span>
-                          )}
-                          <span>{r.name}</span>
-                          {r.isVerified && <BadgeCheck className="w-3 h-3 text-sky-400 shrink-0" />}
+                          Barchasi
                         </button>
-                      ))}
+                      )}
+                    </div>
+                    <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory pb-1.5">
+                      {restaurantsList.map((r, rIdx) => {
+                        const isSelected = selectedRestaurantId === r.id;
+                        const storeProdCount = productsList.filter((p) => p.restaurantId === r.id).length;
+                        const fallbackCovers = [
+                          "/src/assets/images/hero_partner_bakery_1796641045470.jpg",
+                          "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+                          "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+                          "/src/assets/images/product_chocolates_1796101392911.jpg",
+                        ];
+                        const coverSrc = r.bannerImageUrl || fallbackCovers[rIdx % fallbackCovers.length];
+                        return (
+                          <div
+                            key={r.id}
+                            className={`w-[224px] shrink-0 snap-start rounded-[22px] overflow-hidden bg-white border transition flex flex-col ${
+                              isSelected
+                                ? "border-[#5B2E10] ring-2 ring-[#5B2E10]/20 shadow-md"
+                                : "border-[#E7D5C3] shadow-2xs"
+                            }`}
+                          >
+                            <div
+                              onClick={() => setSelectedRestaurantId(isSelected ? null : r.id)}
+                              className="relative h-24 w-full overflow-hidden bg-[#2E1508] cursor-pointer"
+                            >
+                              <img
+                                src={coverSrc}
+                                alt={r.name}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover object-center"
+                              />
+                              <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/70 to-transparent pointer-events-none" />
+                              <span className="absolute bottom-2 right-2.5 text-[11px] font-bold text-white inline-flex items-center gap-1 tabular-nums">
+                                <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
+                                {r.rating || "4.9"}
+                              </span>
+                            </div>
+
+                            <div className="px-3 pb-3 flex-1 flex flex-col justify-between">
+                              <div>
+                                <div className="flex items-end justify-between gap-2 -mt-6 mb-1.5 relative z-10">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openRestaurantPortfolio({
+                                        restaurantId: r.id,
+                                        sellerName: r.name,
+                                        sellerLogoUrl: r.logoUrl,
+                                        sellerVerified: r.isVerified,
+                                      })
+                                    }
+                                    aria-label={`${r.name} profili`}
+                                    className="w-12 h-12 rounded-2xl bg-white p-0.5 shadow-md border-2 border-white overflow-hidden shrink-0 cursor-pointer"
+                                  >
+                                    {r.logoUrl ? (
+                                      <img
+                                        src={r.logoUrl}
+                                        alt={r.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-full object-cover rounded-[12px]"
+                                      />
+                                    ) : (
+                                      <span className="w-full h-full rounded-[12px] bg-[#5B2E10] text-amber-200 text-xs font-black flex items-center justify-center">
+                                        {getBrandInitials(r.name)}
+                                      </span>
+                                    )}
+                                  </button>
+                                  {r.isVerified && (
+                                    <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-sky-700 pb-0.5">
+                                      <BadgeCheck className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                      <span>Tasdiqlangan</span>
+                                    </span>
+                                  )}
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openRestaurantPortfolio({
+                                      restaurantId: r.id,
+                                      sellerName: r.name,
+                                      sellerLogoUrl: r.logoUrl,
+                                      sellerVerified: r.isVerified,
+                                    })
+                                  }
+                                  className="text-left w-full cursor-pointer"
+                                >
+                                  <h3 className="text-[13.5px] font-extrabold text-[#23140B] truncate">
+                                    {r.name}
+                                  </h3>
+                                </button>
+
+                                <p className="text-[11px] text-[#6E5647] truncate mt-0.5">
+                                  {r.partnerCategory || "Qandolat uyi"} · {storeProdCount} ta mahsulot
+                                </p>
+                                <p className="text-[10.5px] text-[#8A6D5B] truncate mt-0.5">
+                                  {r.workingHours || "09:00 – 22:00"}
+                                </p>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-1.5 pt-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedRestaurantId(isSelected ? null : r.id)}
+                                  className={`min-h-[38px] px-2 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                                    isSelected
+                                      ? "bg-[#5B2E10] text-white"
+                                      : "bg-[#FAF6F0] text-[#3B1B0B] border border-[#E7D5C3]"
+                                  }`}
+                                >
+                                  {isSelected ? "Tanlangan ✓" : "Tanlash"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openRestaurantPortfolio({
+                                      restaurantId: r.id,
+                                      sellerName: r.name,
+                                      sellerLogoUrl: r.logoUrl,
+                                      sellerVerified: r.isVerified,
+                                    })
+                                  }
+                                  className="min-h-[38px] px-2 py-1.5 rounded-xl bg-white hover:bg-[#FAF6F0] text-[#5B2E10] border border-[#D8C9B8] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                                >
+                                  <span>Profil</span>
+                                  <ArrowRight className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -6177,7 +6366,7 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={openEditProfile}
+                    onClick={() => openEditProfile("name")}
                     aria-label="Profilni tahrirlash"
                     className="w-9 h-9 rounded-2xl bg-white/20 hover:bg-white/30 text-white border border-white/25 flex items-center justify-center shrink-0 transition cursor-pointer"
                   >
@@ -6334,74 +6523,113 @@ export default function App() {
 
               {/* Telegram Contact & Birthday Reminder Onboarding Trigger */}
               {(!userPhone || userPhone === "Kiritilmagan" || !userBirthDate || !onboardingCompleted) && (
-                <button
-                  type="button"
-                  onClick={() => setShowOnboardingModal(true)}
-                  className="w-full p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-[#5B2E10] flex items-center justify-between gap-2 cursor-pointer hover:bg-amber-100/70 transition"
-                >
-                  <div className="flex items-center gap-2.5 text-left min-w-0">
+                <div className="w-full p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-[#5B2E10] flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openEditProfile("phone")}
+                    className="flex items-center gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
+                  >
                     <Phone className="w-4 h-4 shrink-0 text-[#5B2E10]" />
                     <div className="min-w-0">
                       <p className="text-xs font-extrabold truncate">
                         {!userPhone || userPhone === "Kiritilmagan"
-                          ? "Telegram Contact ulash va tug'ilgan kun kiritish"
+                          ? "Kontakt raqamingizni kiriting"
                           : "Tug'ilgan kun va do'stlar eslatmalarini sozlash"}
                       </p>
                       <p className="text-[10px] text-[#6E5647] truncate">
-                        3 ta oddiy qadamda profilingizni to&apos;ldiring
+                        Qo&apos;lda kiriting yoki Telegram Contact ulang
                       </p>
                     </div>
-                  </div>
-                  <span className="text-[10px] font-black bg-[#5B2E10] text-white px-2.5 py-1 rounded-xl shrink-0">
-                    To&apos;ldirish
-                  </span>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowOnboardingModal(true)}
+                    className="text-[10px] font-black bg-[#5B2E10] text-white px-2.5 py-1.5 rounded-xl shrink-0 cursor-pointer"
+                  >
+                    Sozlash
+                  </button>
+                </div>
               )}
 
               {/* Shaxsiy Ma'lumotlar Kartasi */}
-              <div className="bg-white rounded-[24px] p-4 border border-[#EADBC9] shadow-xs space-y-3">
+              <div className="bg-white rounded-[24px] p-4 border border-[#EADBC9] shadow-xs space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-black text-gray-900">Shaxsiy ma&apos;lumotlar</h4>
+                  <h4 className="text-xs font-black text-gray-900">Shaxsiy va kontakt ma&apos;lumotlar</h4>
                   <button
                     type="button"
-                    onClick={openEditProfile}
+                    onClick={() => openEditProfile("phone")}
                     className="text-[11px] font-bold text-[#6F3A17] hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Pencil className="w-3 h-3" />
                     <span>Tahrirlash</span>
                   </button>
                 </div>
-                <div className="space-y-2 text-xs">
-                  <div className="flex items-center justify-between py-1 border-b border-gray-50">
+                <div className="space-y-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => openEditProfile("name")}
+                    className="w-full flex items-center justify-between py-2 border-b border-gray-100 text-left cursor-pointer hover:bg-[#FAF6F0] rounded-lg px-1.5 transition"
+                  >
                     <span className="text-gray-500 flex items-center gap-1.5">
                       <User className="w-3.5 h-3.5 text-[#6F3A17]" /> Ism:
                     </span>
-                    <span className="font-bold text-gray-900">{userName}</span>
-                  </div>
-                  <div className="flex items-center justify-between py-1 border-b border-gray-50">
+                    <span className="font-bold text-gray-900 inline-flex items-center gap-1.5">
+                      <span>{userName}</span>
+                      <Pencil className="w-3 h-3 text-[#8A6D5B]" />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditProfile("phone")}
+                    className="w-full flex items-center justify-between py-2 border-b border-gray-100 text-left cursor-pointer hover:bg-[#FAF6F0] rounded-lg px-1.5 transition"
+                  >
                     <span className="text-gray-500 flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5 text-[#6F3A17]" /> Telefon:
                     </span>
-                    <span className="font-bold text-gray-900 tabular-nums">{userPhone}</span>
-                  </div>
-                  <div className="flex items-center justify-between py-1 border-b border-gray-50">
+                    <span className="font-bold text-[#5B2E10] tabular-nums inline-flex items-center gap-1.5">
+                      <span>{userPhone}</span>
+                      <Pencil className="w-3 h-3 text-[#8A6D5B]" />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddressModal(true)}
+                    className="w-full flex items-center justify-between py-2 border-b border-gray-100 text-left cursor-pointer hover:bg-[#FAF6F0] rounded-lg px-1.5 transition gap-2"
+                  >
                     <span className="text-gray-500 flex items-center gap-1.5 shrink-0">
                       <MapPin className="w-3.5 h-3.5 text-[#6F3A17]" /> Manzil:
                     </span>
-                    <span className="font-bold text-gray-900 truncate max-w-[60%] text-right">{userAddress}</span>
-                  </div>
-                  <div className="flex items-center justify-between py-1 border-b border-gray-50">
+                    <span className="font-bold text-gray-900 truncate max-w-[60%] text-right inline-flex items-center gap-1.5">
+                      <span className="truncate">{userAddress}</span>
+                      <Pencil className="w-3 h-3 text-[#8A6D5B] shrink-0" />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditProfile("birth")}
+                    className="w-full flex items-center justify-between py-2 border-b border-gray-100 text-left cursor-pointer hover:bg-[#FAF6F0] rounded-lg px-1.5 transition"
+                  >
                     <span className="text-gray-500 flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-[#6F3A17]" /> Tug&apos;ilgan kun:
                     </span>
-                    <span className="font-bold text-gray-900 tabular-nums">{userBirthDate || "Kiritilmagan"}</span>
-                  </div>
-                  <div className="flex items-center justify-between pt-1">
+                    <span className="font-bold text-gray-900 tabular-nums inline-flex items-center gap-1.5">
+                      <span>{userBirthDate || "Kiritilmagan"}</span>
+                      <Pencil className="w-3 h-3 text-[#8A6D5B]" />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditProfile("flavor")}
+                    className="w-full flex items-center justify-between py-2 text-left cursor-pointer hover:bg-[#FAF6F0] rounded-lg px-1.5 transition"
+                  >
                     <span className="text-gray-500 flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-[#6F3A17]" /> Sevimli ta&apos;m:
                     </span>
-                    <span className="font-bold text-gray-900 truncate max-w-[58%] text-right">{favoriteFlavor || "Tanlanmagan"}</span>
-                  </div>
+                    <span className="font-bold text-gray-900 truncate max-w-[58%] text-right inline-flex items-center gap-1.5">
+                      <span className="truncate">{favoriteFlavor || "Tanlanmagan"}</span>
+                      <Pencil className="w-3 h-3 text-[#8A6D5B] shrink-0" />
+                    </span>
+                  </button>
                 </div>
               </div>
 

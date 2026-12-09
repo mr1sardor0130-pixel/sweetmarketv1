@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -30,6 +30,7 @@ export interface OnboardingModalProps {
   supportsWebAppContact: boolean;
   onRequestWebAppContact: () => void;
   onStartTelegramContactLink: () => Promise<void>;
+  onSaveContactPhone: (phone: string) => Promise<{ ok: boolean; error?: string }>;
   onSaveOwnBirthday: (birthDate: string, favoriteFlavor?: string) => Promise<void>;
   onAddReminder: (input: {
     friendName: string;
@@ -54,12 +55,18 @@ export default function OnboardingModal({
   supportsWebAppContact,
   onRequestWebAppContact,
   onStartTelegramContactLink,
+  onSaveContactPhone,
   onSaveOwnBirthday,
   onAddReminder,
   onDeleteReminder,
   onCompleteOnboarding,
 }: OnboardingModalProps) {
   const [step, setStep] = useState<number>(0);
+  const [phoneInput, setPhoneInput] = useState<string>(
+    userPhone && userPhone !== "Kiritilmagan" ? userPhone : ""
+  );
+  const [isSavingPhone, setIsSavingPhone] = useState<boolean>(false);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const [birthDateInput, setBirthDateInput] = useState<string>(userBirthDate || "");
   const [friendName, setFriendName] = useState<string>("");
   const [relation, setRelation] = useState<string>("Do'st");
@@ -69,6 +76,13 @@ export default function OnboardingModal({
   const [isAddingFriend, setIsAddingFriend] = useState<boolean>(false);
   const [isCompleting, setIsCompleting] = useState<boolean>(false);
 
+  useEffect(() => {
+    if (!open) return;
+    setPhoneInput(userPhone && userPhone !== "Kiritilmagan" ? userPhone : "");
+    setPhoneError(null);
+    setBirthDateInput(userBirthDate || "");
+  }, [open, userPhone, userBirthDate]);
+
   if (!open) return null;
 
   const hasValidPhone = Boolean(
@@ -76,6 +90,26 @@ export default function OnboardingModal({
   );
 
   const safeLink = toSafeHref(telegramContactDeepLink);
+
+  const handleSaveManualPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = phoneInput.trim();
+    const digits = trimmed.replace(/\D/g, "").length;
+    if (digits < 7 || digits > 15) {
+      setPhoneError("Telefon raqami kamida 7 ta raqamdan iborat bo'lishi kerak (+998 90 123 45 67).");
+      return;
+    }
+    setPhoneError(null);
+    setIsSavingPhone(true);
+    try {
+      const res = await onSaveContactPhone(trimmed);
+      if (!res.ok) {
+        setPhoneError(res.error || "Telefon raqamini saqlab bo'lmadi.");
+      }
+    } finally {
+      setIsSavingPhone(false);
+    }
+  };
 
   const handleSaveBirthAndNext = async () => {
     if (birthDateInput.trim()) {
@@ -147,7 +181,7 @@ export default function OnboardingModal({
 
         {/* Step Indicator */}
         <div className="grid grid-cols-3 gap-1.5">
-          {["1. Telegram Contact", "2. Tug'ilgan kun", "3. Do'stlar eslatmasi"].map((label, idx) => (
+          {["1. Kontakt raqam", "2. Tug'ilgan kun", "3. Do'stlar eslatmasi"].map((label, idx) => (
             <button
               key={label}
               type="button"
@@ -165,30 +199,60 @@ export default function OnboardingModal({
           ))}
         </div>
 
-        {/* Step 0: Telegram Contact Sharing */}
+        {/* Step 0: Manual Phone Input + Telegram Contact Sharing */}
         {step === 0 && (
           <div className="space-y-4">
-            <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-2xl p-4 space-y-2.5">
+            <div className="bg-[#FAF6F0] border border-[#E6DACB] rounded-2xl p-4 space-y-3">
               <div className="flex items-center gap-2 text-xs font-extrabold text-[#3B1B0B]">
                 <Phone className="w-4 h-4 text-[#5B2E10]" />
-                <span>Telefon raqamni Telegram Contact orqali ulash</span>
+                <span>Telefon raqamingizni kiriting yoki Telegramdan ulang</span>
               </div>
-              <p className="text-xs text-[#5D473A] leading-relaxed">
-                Raqamingizni qo&apos;lda yozish shart emas — Telegram Contact ulashingiz bilan avtomatik saqlanadi. (Buyurtma berishda esa kuryer uchun boshqa ishlab turgan raqam ham kiritish mumkin.)
-              </p>
 
-              {hasValidPhone ? (
+              {hasValidPhone && (
                 <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center gap-2 text-xs font-bold text-emerald-800">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span className="tabular-nums">Ulangan raqam: {userPhone}</span>
+                  <span className="tabular-nums">Saqlangan raqam: {userPhone}</span>
                 </div>
-              ) : (
-                <div className="space-y-2.5 pt-1">
+              )}
+
+              <form onSubmit={handleSaveManualPhone} className="space-y-2">
+                <label className="block text-[11px] font-bold text-[#5D473A]">
+                  Aloqa uchun telefon raqam
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="tel"
+                    value={phoneInput}
+                    onChange={(e) => {
+                      setPhoneInput(e.target.value);
+                      if (phoneError) setPhoneError(null);
+                    }}
+                    placeholder="+998 90 123 45 67"
+                    className="flex-1 min-w-0 min-h-[44px] bg-white border border-[#E0D2C1] rounded-xl px-3.5 py-2 text-xs font-bold tabular-nums focus:outline-none focus:border-[#5B2E10]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSavingPhone}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#5B2E10] hover:bg-[#4B2510] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shrink-0"
+                  >
+                    {isSavingPhone ? "..." : "Saqlash"}
+                  </button>
+                </div>
+                {phoneError && (
+                  <p className="text-[11px] font-semibold text-rose-600">{phoneError}</p>
+                )}
+              </form>
+
+              {!hasValidPhone && (
+                <div className="space-y-2.5 pt-2 border-t border-[#E6DACB]">
+                  <p className="text-[11px] text-[#6E5647]">
+                    Yoki 1 bosishda Telegram Contact orqali ulashing:
+                  </p>
                   {supportsWebAppContact && (
                     <button
                       type="button"
                       onClick={onRequestWebAppContact}
-                      className="w-full min-h-[46px] py-3 bg-sky-500 hover:bg-sky-600 text-white text-xs font-extrabold rounded-2xl flex items-center justify-center gap-2 cursor-pointer transition"
+                      className="w-full min-h-[44px] py-2.5 bg-sky-500 hover:bg-sky-600 text-white text-xs font-extrabold rounded-2xl flex items-center justify-center gap-2 cursor-pointer transition"
                     >
                       <Phone className="w-4 h-4" />
                       <span>Telegram Contact Ulashish (1 bosishda)</span>
@@ -200,7 +264,7 @@ export default function OnboardingModal({
                       type="button"
                       disabled={isCreatingContactLink}
                       onClick={onStartTelegramContactLink}
-                      className="w-full min-h-[46px] py-3 bg-[#5B2E10] hover:bg-[#4B2510] text-white text-xs font-extrabold rounded-2xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition"
+                      className="w-full min-h-[44px] py-2.5 bg-white hover:bg-sky-50 border border-sky-300 text-sky-700 text-xs font-extrabold rounded-2xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition"
                     >
                       {isCreatingContactLink ? (
                         <Loader2 className="w-4 h-4 animate-spin" />

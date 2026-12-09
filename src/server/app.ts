@@ -415,6 +415,8 @@ export function createApiApp() {
             address: restaurants.address,
             phone: restaurants.phone,
             logoUrl: restaurants.logoUrl,
+            bannerImageUrl: restaurants.bannerImageUrl,
+            pickupAddressNote: restaurants.pickupAddressNote,
             isVerified: restaurants.isVerified,
             workingHours: restaurants.workingHours,
             isAcceptingOrders: restaurants.isAcceptingOrders,
@@ -1823,14 +1825,32 @@ export function createApiApp() {
       const userId = req.auth!.userId;
 
       const patchData: Record<string, unknown> = { updatedAt: new Date() };
-      if (typeof req.body?.address === "string" && req.body.address.trim()) {
-        patchData.address = req.body.address.trim().slice(0, 200);
+      if (typeof req.body?.address === "string") {
+        const cleanAddr = req.body.address.trim().slice(0, 200);
+        if (cleanAddr.length > 0) {
+          patchData.address = cleanAddr;
+        }
       }
-      if (typeof req.body?.phone === "string" && req.body.phone.trim()) {
-        patchData.phone = req.body.phone.trim().slice(0, 32);
+      if (typeof req.body?.phone === "string") {
+        const rawPhone = req.body.phone.trim().slice(0, 32);
+        if (rawPhone) {
+          const digitsCount = rawPhone.replace(/\D/g, "").length;
+          if (digitsCount < 7 || digitsCount > 15) {
+            return res.status(400).json({
+              error: "Telefon raqami kamida 7 ta raqamdan iborat bo'lishi kerak (masalan: +998 90 123 45 67).",
+            });
+          }
+          patchData.phone = rawPhone;
+        } else {
+          patchData.phone = null;
+        }
       }
-      if (typeof req.body?.firstName === "string" && req.body.firstName.trim()) {
-        patchData.firstName = req.body.firstName.trim().slice(0, 80);
+      if (typeof req.body?.firstName === "string") {
+        const cleanName = req.body.firstName.trim().slice(0, 80);
+        if (!cleanName) {
+          return res.status(400).json({ error: "Ism bo'sh bo'lishi mumkin emas." });
+        }
+        patchData.firstName = cleanName;
       }
       if (typeof req.body?.birthDate === "string") {
         patchData.birthDate = req.body.birthDate.trim().slice(0, 40) || null;
@@ -1856,6 +1876,10 @@ export function createApiApp() {
         .set(patchData)
         .where(eq(users.id, userId))
         .returning();
+
+      if (!updated.length) {
+        return res.status(404).json({ error: "Foydalanuvchi profili topilmadi." });
+      }
 
       res.json({ user: sanitizeUser(updated[0]) });
     } catch (error) {
