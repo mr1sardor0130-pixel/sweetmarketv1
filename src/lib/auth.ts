@@ -85,6 +85,19 @@ export function timingSafeStringMatch(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+export function signInternalHmac(payload: string): string {
+  return crypto
+    .createHmac("sha256", getSessionSecret())
+    .update(payload)
+    .digest("hex");
+}
+
+export function verifyInternalHmac(payload: string, signatureHex: string): boolean {
+  if (!signatureHex) return false;
+  const expected = signInternalHmac(payload);
+  return timingSafeStringMatch(expected, signatureHex.trim().toLowerCase());
+}
+
 export interface SessionPayload {
   userId: number;
   telegramId?: string | null;

@@ -274,20 +274,20 @@ export function computeCakeVolumeAndWeight(params: {
   };
 }
 
-export const ALLOWED_ONLINE_PAYMENTS = [
-  "TolovGo (Click · Payme · Uzum)",
+export const UNIFIED_PAYMENT_METHOD = "TolovGo" as const;
+
+export const TOLOVGO_GATEWAY_PROVIDERS = [
   "Payme",
   "Click",
-  "Uzum / Paynet",
-  "Uzcard / Humo",
+  "Uzum Bank",
+  "Uzcard",
+  "Humo",
 ] as const;
 
-export function normalizeOnlinePaymentMethod(raw: unknown): string {
-  const s = typeof raw === "string" ? raw.trim() : "";
-  if (!s || /naqd/i.test(s) || /cash/i.test(s)) {
-    return "TolovGo (Click · Payme · Uzum)";
-  }
-  return s.slice(0, 40);
+export const ALLOWED_ONLINE_PAYMENTS = [UNIFIED_PAYMENT_METHOD] as const;
+
+export function normalizeOnlinePaymentMethod(_raw?: unknown): string {
+  return UNIFIED_PAYMENT_METHOD;
 }
 
 export function sanitizeBirthdayExtraIds(raw: unknown): string[] {

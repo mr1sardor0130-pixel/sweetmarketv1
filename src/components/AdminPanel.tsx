@@ -13,6 +13,7 @@ import {
   ChefHat,
   Clock,
   Copy,
+  CreditCard,
   Crown,
   Database,
   Download,
@@ -385,6 +386,11 @@ export default function AdminPanel({
   const [apiTestSort, setApiTestSort] = useState("newest");
   const [apiTestLoading, setApiTestLoading] = useState(false);
   const [apiTestResult, setApiTestResult] = useState<{ status: number; body: any } | null>(null);
+
+  // TolovGo Gateway & Webhook Security Admin Inputs
+  const [tolovgoApiKeyInput, setTolovgoApiKeyInput] = useState("");
+  const [tolovgoSecretKeyInput, setTolovgoSecretKeyInput] = useState("");
+  const [isSavingTolovgo, setIsSavingTolovgo] = useState(false);
 
   const productFileRef = useRef<HTMLInputElement | null>(null);
   const bannerFileRef = useRef<HTMLInputElement | null>(null);
@@ -5492,8 +5498,236 @@ export default function AdminPanel({
                 </div>
               </div>
 
-              {/* Telegram Bot Webhook & Broadcast */}
+              {/* TolovGo Gateway, Telegram Bot Webhook & Broadcast */}
               <div className="space-y-6">
+                {/* TolovGo Unified Payment Gateway & Webhook Security */}
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <CreditCard className="w-4 h-4 text-[#5B2E10]" />
+                      <div>
+                        <h2 className="text-sm font-bold text-slate-900">
+                          TolovGo Yagona To&apos;lov Tizimi &amp; Webhook Himoyasi
+                        </h2>
+                        <p className="text-[11px] text-slate-500">
+                          Ichida Payme, Click, Uzum Bank, Uzcard va Humo mavjud yagona shlyuz
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                        settings?.tolovgoConfigured
+                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          : "bg-amber-50 text-amber-800 border-amber-200"
+                      }`}
+                    >
+                      {settings?.tolovgoConfigured ? "Faol (Ulangan)" : "Kalit kiritilmagan"}
+                    </span>
+                  </div>
+
+                  {settings && (
+                    <div className="space-y-3">
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={settings.tolovgoEnabled !== false}
+                          onChange={(e) =>
+                            setSettings({ ...settings, tolovgoEnabled: e.target.checked })
+                          }
+                          className="rounded border-slate-300"
+                        />
+                        <span>TolovGo orqali onlayn to&apos;lov qabul qilish faol</span>
+                      </label>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Merchant ID (ixtiyoriy)
+                          </label>
+                          <input
+                            type="text"
+                            value={settings.tolovgoMerchantId || ""}
+                            onChange={(e) =>
+                              setSettings({ ...settings, tolovgoMerchantId: e.target.value })
+                            }
+                            placeholder="Masalan: sweetmarket_uz"
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Webhook Ruxsat Etilgan Domen (CORS)
+                          </label>
+                          <input
+                            type="text"
+                            value={settings.tolovgoWebhookDomain ?? "tolovgo.uz"}
+                            onChange={(e) =>
+                              setSettings({ ...settings, tolovgoWebhookDomain: e.target.value })
+                            }
+                            placeholder="tolovgo.uz, pay.tolovgo.uz"
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="font-semibold text-slate-700">
+                              TolovGo API Key (X-Api-Key)
+                            </label>
+                            {settings.hasTolovgoApiKey && (
+                              <span className="text-[10.5px] font-mono text-emerald-700">
+                                Saqlangan: {settings.tolovgoApiKeyMasked || "••••"}
+                              </span>
+                            )}
+                          </div>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={tolovgoApiKeyInput}
+                            onChange={(e) => setTolovgoApiKeyInput(e.target.value)}
+                            placeholder={
+                              settings.hasTolovgoApiKey
+                                ? "Yangilash uchun yangi API kalit kiriting..."
+                                : "TolovGo API kalitini kiriting..."
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="font-semibold text-slate-700">
+                              Webhook Secret Key (HMAC / Kalit)
+                            </label>
+                            {settings.hasTolovgoSecretKey && (
+                              <span className="text-[10.5px] font-mono text-emerald-700">
+                                Saqlangan: {settings.tolovgoSecretKeyMasked || "••••"}
+                              </span>
+                            )}
+                          </div>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={tolovgoSecretKeyInput}
+                            onChange={(e) => setTolovgoSecretKeyInput(e.target.value)}
+                            placeholder={
+                              settings.hasTolovgoSecretKey
+                                ? "Yangilash uchun yangi Secret Key kiriting..."
+                                : "TolovGo Secret Key kiriting..."
+                            }
+                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg space-y-1.5 text-[11px] text-amber-950">
+                        <p className="font-bold">Gibrid Webhook Xavfsizligi (CORS + Secret Key):</p>
+                        <p className="text-amber-900 leading-relaxed">
+                          • <strong>Secret Key bilan kelsa:</strong> Header (
+                          <code className="font-mono">X-TolovGo-Signature</code> /{" "}
+                          <code className="font-mono">X-Webhook-Secret</code>) yoki body kaliti
+                          AES-256 shifrlangan Secret Key bilan solishtiriladi (noto&apos;g&apos;ri bo&apos;lsa 401).
+                          <br />• <strong>Kalitsiz kelsa ham:</strong> So&apos;rov CORS / Origin / Referer yoki
+                          DNS IP orqali faqat yuqoridagi{" "}
+                          <code className="font-mono font-semibold">
+                            {settings.tolovgoWebhookDomain || "tolovgo.uz"}
+                          </code>{" "}
+                          domenidan kelgandagina ruxsat beriladi va TolovGo API orqali qayta tekshiriladi.
+                        </p>
+                      </div>
+
+                      <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-[10.5px] text-slate-500 block">
+                            TolovGo kabinetiga kiritiladigan Webhook / Callback URL:
+                          </span>
+                          <code className="font-mono text-[11px] text-slate-900 truncate block">
+                            {settings.tolovgoWebhookUrl ||
+                              (typeof window !== "undefined"
+                                ? `${window.location.origin}/api/payments/tolovgo/webhook`
+                                : "/api/payments/tolovgo/webhook")}
+                          </code>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url =
+                              settings.tolovgoWebhookUrl ||
+                              `${window.location.origin}/api/payments/tolovgo/webhook`;
+                            navigator.clipboard?.writeText(url);
+                            showToast("TolovGo Webhook URL nusxalandi");
+                          }}
+                          className="px-2.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 rounded-md font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>Nusxalash</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={isSavingTolovgo}
+                          onClick={async () => {
+                            setIsSavingTolovgo(true);
+                            try {
+                              const payload: Record<string, any> = {
+                                tolovgoEnabled: settings.tolovgoEnabled !== false,
+                                tolovgoMerchantId: settings.tolovgoMerchantId || "",
+                                tolovgoWebhookDomain: settings.tolovgoWebhookDomain || "tolovgo.uz",
+                              };
+                              if (tolovgoApiKeyInput.trim()) {
+                                payload.tolovgoApiKey = tolovgoApiKeyInput.trim();
+                              }
+                              if (tolovgoSecretKeyInput.trim()) {
+                                payload.tolovgoSecretKey = tolovgoSecretKeyInput.trim();
+                              }
+                              const res = await apiFetch("/api/admin/settings", {
+                                method: "PATCH",
+                                body: JSON.stringify(payload),
+                              });
+                              if (res.settings) setSettings(res.settings);
+                              setTolovgoApiKeyInput("");
+                              setTolovgoSecretKeyInput("");
+                              showToast("TolovGo sozlamalari shifrlanib saqlandi!");
+                            } catch (err: any) {
+                              showToast(err.message);
+                            } finally {
+                              setIsSavingTolovgo(false);
+                            }
+                          }}
+                          className="px-4 py-2 bg-[#5B2E10] hover:bg-[#4D2409] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                        >
+                          {isSavingTolovgo ? "Saqlanmoqda..." : "TolovGo Kalit va CORSni Saqlash"}
+                        </button>
+                        {settings.hasTolovgoSecretKey && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await apiFetch("/api/admin/settings", {
+                                  method: "PATCH",
+                                  body: JSON.stringify({ clearTolovgoSecretKey: true }),
+                                });
+                                if (res.settings) setSettings(res.settings);
+                                setTolovgoSecretKeyInput("");
+                                showToast("Secret Key o'chirildi (faqat CORS domen nazorati faol)");
+                              } catch (err: any) {
+                                showToast(err.message);
+                              }
+                            }}
+                            className="px-3 py-2 text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg font-semibold cursor-pointer"
+                          >
+                            Secret Keyni o&apos;chirish
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
                   <div className="flex items-center justify-between">
                     <h2 className="text-sm font-bold text-slate-900">Telegram Bot & Webhook</h2>
@@ -6310,13 +6544,15 @@ export default function AdminPanel({
                   </div>
                   <div className="divide-y divide-slate-100 text-[11px]">
                     {[
-                      { m: "GET", path: "/api/v1/bootstrap", desc: "Barcha katalog, bannerlar, restoranlar, sozlamalar" },
-                      { m: "GET", path: "/api/v1/products", desc: "Filtrlar: category, search, minPrice, maxPrice, sortBy" },
+                      { m: "GET", path: "/api/v1/bootstrap", desc: "Katalog, bannerlar, restoranlar, TolovGo holati" },
+                      { m: "GET", path: "/api/v1/products", desc: "Filtrlar: category, search, targetGender, targetRecipient, sortBy" },
                       { m: "GET", path: "/api/v1/restaurants", desc: "Hamkorlar: category, search, acceptsCustomAiCakes" },
                       { m: "POST", path: "/api/v1/auth/telegram-code/create", desc: "Telegram Bot orqali xavfsiz kirish (Bearer token)" },
-                      { m: "GET/PATCH", path: "/api/v1/me", desc: "Mijoz profili, bonuslar, tug'ilgan kun va manzil" },
+                      { m: "GET/PATCH", path: "/api/v1/me", desc: "Mijoz profili, bonuslar, tug'ilgan kun va TolovGo" },
                       { m: "GET/POST", path: "/api/v1/cart/* & /favorites/*", desc: "Savatcha va sevimli mahsulotlarni sinxronlash" },
-                      { m: "GET/POST", path: "/api/v1/orders", desc: "Buyurtma rasmiylashtirish (3+ soat AI tort qoidalari) va Chek" },
+                      { m: "POST", path: "/api/v1/orders", desc: "Buyurtma yaratish (paymentMethod='TolovGo') + payUrl qaytarish" },
+                      { m: "POST", path: "/api/v1/payments/tolovgo/create", desc: "To'lanmagan buyurtma uchun TolovGo havola olish" },
+                      { m: "GET", path: "/api/v1/payments/tolovgo/status/:orderNumber", desc: "Android ilovadan to'lov holatini real-vaqt tekshirish" },
                       { m: "POST", path: "/api/v1/ai-cakes/generate", desc: "AI tort dizayn yaratish va restoranga narx so'rovi yuborish" },
                       { m: "GET/POST", path: "/api/v1/reminders", desc: "Yaqinlarning tug'ilgan kun eslatmalari" },
                     ].map((ep) => (
@@ -6330,6 +6566,19 @@ export default function AdminPanel({
                         </span>
                       </div>
                     ))}
+                  </div>
+                  <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1 text-[11px] text-slate-600">
+                    <div className="font-bold text-slate-900">
+                      Yagona To&apos;lov Qoidasi (Android &amp; Web):
+                    </div>
+                    <p>
+                      Barcha onlayn to&apos;lovlar yagona <strong>TolovGo</strong> tizimi orqali
+                      amalga oshiriladi (ichida Payme, Click, Uzum Bank, Uzcard, Humo mavjud). Android
+                      ilovada <code className="font-mono">paymentMethod: &quot;TolovGo&quot;</code>{" "}
+                      yuboring va qaytgan <code className="font-mono">tolovgoPayUrl</code> ni Custom
+                      Tabs da oching. Sozlamalar bo&apos;limidan TolovGo Secret Key va CORS domenini
+                      boshqarishingiz mumkin.
+                    </p>
                   </div>
                 </div>
               </div>

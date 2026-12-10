@@ -5,8 +5,10 @@ import {
   aiCakes,
   auditLogs,
   cartItems,
+  checkoutSessions,
   mediaFiles,
   OrderAttachmentSnapshot,
+  OrderItemSnapshot,
   orders,
   products,
   promoCodes,
@@ -15,7 +17,11 @@ import {
   storeSettings,
   users,
 } from "../db/schema.ts";
-import { getEnvAdminTelegramIds } from "./auth.ts";
+import {
+  getEnvAdminTelegramIds,
+  signInternalHmac,
+  verifyInternalHmac,
+} from "./auth.ts";
 import {
   computeAuthoritativeOrderCharges,
   DeliverySpeedTier,
@@ -34,7 +40,11 @@ import {
   sendTelegramMessage,
   sendTelegramPhoto,
 } from "./telegramHelpers.ts";
-import { createTolovGoPayment, isTolovGoConfigured } from "./tolovgo.ts";
+import {
+  checkTolovGoPaymentStatus,
+  createTolovGoPayment,
+  isTolovGoConfiguredAsync,
+} from "./tolovgo.ts";
 
 export interface CheckoutItemInput {
   productId?: number | null;
@@ -597,16 +607,6 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     }
   };
 
-  let createdOrder: typeof orders.$inferSelect;
-  let authoritativeBonus = Number(user.bonusCoins || 0);
-  let tolovgoRes: {
-    configured: boolean;
-    ok: boolean;
-    tolovgoOrderId: string | null;
-    payUrl: string | null;
-    error?: string;
-  };
-  let telegramNotified = false;
   let deliveryAddress = "";
   let phone: string | null = null;
   let paymentMethod = "";
@@ -622,8 +622,228 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     pickup: "O'zim olib ketaman",
   };
 
+  deliveryAddress =
+    deliverySpeed === "pickup"
+      ? typeof params.deliveryAddress === "string" && params.deliveryAddress.trim()
+        ? `O'zim olib ketaman (${params.deliveryAddress.trim().slice(0, 140)})`
+        : "O'zim olib ketaman (Restoran manzilidan)"
+      : typeof params.deliveryAddress === "string" && params.deliveryAddress.trim()
+      ? params.deliveryAddress.trim().slice(0, 200)
+      : user.address;
+  const rawPhone =
+    typeof params.phone === "string" && params.phone.trim() && params.phone.trim() !== "Kiritilmagan"
+      ? params.phone.trim().slice(0, 32)
+      : typeof user.phone === "string" && user.phone.trim() && user.phone.trim() !== "Kiritilmagan"
+      ? user.phone.trim().slice(0, 32)
+      : "";
+  const phoneDigits = rawPhone.replace(/\D/g, "");
+  if (phoneDigits.length < 9) {
+    throw Object.assign(
+      new Error("Yetkazib berishda kuryer qo'ng'iroq qilishi uchun ishlab turgan telefon raqamni kiriting (masalan: +998 90 123 45 67)."),
+      { statusCode: 400 }
+    );
+  }
+  phone = rawPhone;
+
+  paymentMethod = normalizeOnlinePaymentMethod(params.paymentMethod || user.preferredPayment);
+  const customerNote =
+    typeof params.customerNote === "string" && params.customerNote.trim()
+      ? params.customerNote.trim().slice(0, 300)
+      : null;
+  orderNumber = `#SW-${crypto.randomInt(100000, 999999)}`;
+
+  const snapshotItems: OrderItemSnapshot[] = sanitizedItems.map((i) => ({
+    productId: i.productId,
+    aiCakeId: i.aiCakeId,
+    name: i.name,
+    quantity: i.quantity,
+    unitPrice: i.unitPrice,
+    image: i.image,
+  }));
+  const primaryRestaurantId = sanitizedItems.find((i) => i.restaurantId)?.restaurantId || null;
+
+  const attachmentMap = new Map<string, OrderAttachmentSnapshot>();
+  const requestedMediaIds = new Set(
+    (Array.isArray(params.attachmentMediaIds) ? params.attachmentMediaIds : [])
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n > 0)
+  );
+  const requestedUrls = new Set(
+    (Array.isArray(params.attachmentUrls) ? params.attachmentUrls : [])
+      .map((u) => (typeof u === "string" ? u.trim() : ""))
+      .filter(Boolean)
+  );
+  for (const m of userMediaRows) {
+    if (requestedMediaIds.has(m.id) || requestedUrls.has(m.blobUrl)) {
+      attachmentMap.set(m.blobUrl, {
+        mediaId: m.id,
+        url: m.blobUrl,
+        fileName: m.fileName,
+        contentType: m.contentType,
+        kind: m.purpose === "custom_cake" ? "reference" : "file",
+      });
+    }
+  }
+  for (const it of sanitizedItems) {
+    if (it.aiCakeId && aiCakeMap.has(it.aiCakeId)) {
+      const cake = aiCakeMap.get(it.aiCakeId)!;
+      if (cake.imageUrl && !attachmentMap.has(cake.imageUrl)) {
+        attachmentMap.set(cake.imageUrl, {
+          mediaId: null,
+          url: cake.imageUrl,
+          fileName: `ai-tort-${cake.id}.png`,
+          contentType: "image/png",
+          kind: "ai_cake",
+        });
+      }
+      if (cake.referenceImageUrl && !attachmentMap.has(cake.referenceImageUrl)) {
+        attachmentMap.set(cake.referenceImageUrl, {
+          mediaId: null,
+          url: cake.referenceImageUrl,
+          fileName: `namuna-${cake.id}.jpg`,
+          contentType: "image/jpeg",
+          kind: "reference",
+        });
+      }
+    }
+  }
+  const orderAttachments = Array.from(attachmentMap.values()).slice(0, 10);
+
+  // PAYMENT-FIRST RULE:
+  // If totalAmount > 0, TolovGo invoice MUST be created from authoritative DB pricing + service/delivery fees.
+  // Order is staged ONLY in checkout_sessions and NEVER saved into `orders` until payment is confirmed!
+  if (totalAmount > 0) {
+    const origin = (params.publicOrigin || process.env.APP_URL || "").replace(/\/$/, "");
+    const tolovgoConfiguredNow = await isTolovGoConfiguredAsync();
+    if (!tolovgoConfiguredNow) {
+      throw Object.assign(
+        new Error("TolovGo to'lov tizimi hozir sozlanmagan. To'lovsiz buyurtma rasmiylashtirilmaydi."),
+        { statusCode: 503 }
+      );
+    }
+    if (!origin) {
+      throw Object.assign(
+        new Error("Server manzili (origin) aniqlanmadi. TolovGo to'lov havolasini yaratib bo'lmadi."),
+        { statusCode: 400 }
+      );
+    }
+
+    const cleanOrderCode = orderNumber.replace(/^#/, "");
+    const callbackUrl = `${origin}/api/payments/tolovgo/callback?order=${encodeURIComponent(orderNumber)}`;
+    const returnUrl = `${origin}/?paid=${encodeURIComponent(cleanOrderCode)}`;
+
+    const tolovgoRes = await createTolovGoPayment({
+      amountUzs: totalAmount,
+      orderNumber,
+      note: `SweetMarket ${orderNumber} · ${sanitizedItems.map((i) => i.name).join(", ")}`,
+      callbackUrl,
+      returnUrl,
+    });
+
+    if (!tolovgoRes.ok || !tolovgoRes.payUrl || !tolovgoRes.tolovgoOrderId) {
+      throw Object.assign(
+        new Error(
+          tolovgoRes.error ||
+            "TolovGo to'lov sahifasini yaratib bo'lmadi. To'lov yaratilmagani uchun buyurtma saqlanmadi."
+        ),
+        { statusCode: 502 }
+      );
+    }
+
+    const integrityPayload = buildCheckoutIntegrityPayload({
+      orderNumber,
+      userId,
+      restaurantId: primaryRestaurantId,
+      subtotalAmount,
+      deliveryFee,
+      serviceFee,
+      bonusUsed,
+      promoCode: promoCodeApplied,
+      promoDiscount,
+      totalAmount,
+      tolovgoOrderId: tolovgoRes.tolovgoOrderId,
+      itemsJson: snapshotItems,
+      birthdayExtrasJson: extrasSummary.ids,
+      birthdayExtrasTotal: extrasSummary.totalAmount,
+    });
+    const integritySig = signInternalHmac(integrityPayload);
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+
+    await db.insert(checkoutSessions).values({
+      orderNumber,
+      userId,
+      restaurantId: primaryRestaurantId,
+      itemsJson: snapshotItems,
+      subtotalAmount,
+      deliverySpeed,
+      deliveryFee,
+      scheduledDeliveryAt: resolvedScheduledDeliveryAt,
+      pickupBonusAwarded,
+      cashbackAwarded: earnedCashback,
+      serviceFee,
+      bonusUsed,
+      promoCode: promoCodeApplied,
+      promoDiscount,
+      totalAmount,
+      paymentMethod,
+      tolovgoOrderId: tolovgoRes.tolovgoOrderId,
+      tolovgoPayUrl: tolovgoRes.payUrl,
+      cakeInscription: cleanInscription,
+      birthdayExtrasJson: extrasSummary.ids,
+      birthdayExtrasTotal: extrasSummary.totalAmount,
+      deliveryAddress,
+      phone,
+      customerNote,
+      attachmentsJson: orderAttachments,
+      notifyTelegram: params.notifyTelegram !== false,
+      integritySig,
+      status: "awaiting_payment",
+      expiresAt,
+    });
+
+    await db.insert(auditLogs).values({
+      actor: user.firstName || "Mijoz",
+      action: "tolovgo_checkout_created",
+      entityType: "checkout_sessions",
+      entityId: orderNumber,
+      details: `${orderNumber}: TolovGo to'lovi yaratildi (${totalAmount.toLocaleString()} so'm = mahsulot ${subtotalAmount.toLocaleString()} + yetkazish ${deliveryFee.toLocaleString()} + xizmat ${serviceFee.toLocaleString()}). Buyurtma to'lov tasdiqlangach saqlanadi.`,
+    });
+
+    return {
+      order: null as any,
+      orderSaved: false,
+      requiresPaymentRedirect: true,
+      pendingSession: {
+        orderNumber,
+        subtotalAmount,
+        deliveryFee,
+        serviceFee,
+        bonusUsed,
+        promoDiscount,
+        totalAmount,
+        paymentMethod,
+        paymentStatus: "awaiting_payment",
+        tolovgoOrderId: tolovgoRes.tolovgoOrderId,
+        tolovgoPayUrl: tolovgoRes.payUrl,
+        pickupBonusAwarded,
+        earnedCashback,
+        expiresAt: expiresAt.toISOString(),
+      },
+      bonusCoins: Number(user.bonusCoins || 0),
+      earnedCashback,
+      pickupBonusAwarded,
+      rewardsPendingPayment: earnedCashback + pickupBonusAwarded > 0,
+      payUrl: tolovgoRes.payUrl,
+      tolovgoConfigured: true,
+      paymentError: null,
+    };
+  }
+
+  // ZERO-SUM CASE (100% covered by verified promo/bonus): commits immediately as paid
+  let createdOrder: typeof orders.$inferSelect;
+  let authoritativeBonus = Number(user.bonusCoins || 0);
+
   try {
-    // 1) Atomically lock promo redemption & usage count (unique index prevents concurrent duplicate redemptions)
     if (validatedPromo) {
       const redemptionRows = await db
         .insert(promoRedemptions)
@@ -659,7 +879,6 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
       claimedPromo = { promoId: validatedPromo.id, redemptionId: redemptionRows[0].id };
     }
 
-    // 2) Atomically claim product stock & quoted AI cakes
     for (const item of sanitizedItems) {
       if (item.productId) {
         const claimedProd = await db
@@ -708,7 +927,6 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
       }
     }
 
-    // 3) Atomically deduct bonus coins if requested
     if (bonusUsed > 0) {
       const deductedUser = await db
         .update(users)
@@ -725,119 +943,6 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
       deductedBonus = bonusUsed;
       authoritativeBonus = deductedUser[0].bonusCoins;
     }
-
-    deliveryAddress =
-      deliverySpeed === "pickup"
-        ? typeof params.deliveryAddress === "string" && params.deliveryAddress.trim()
-          ? `O'zim olib ketaman (${params.deliveryAddress.trim().slice(0, 140)})`
-          : "O'zim olib ketaman (Restoran manzilidan)"
-        : typeof params.deliveryAddress === "string" && params.deliveryAddress.trim()
-        ? params.deliveryAddress.trim().slice(0, 200)
-        : user.address;
-    const rawPhone =
-      typeof params.phone === "string" && params.phone.trim() && params.phone.trim() !== "Kiritilmagan"
-        ? params.phone.trim().slice(0, 32)
-        : typeof user.phone === "string" && user.phone.trim() && user.phone.trim() !== "Kiritilmagan"
-        ? user.phone.trim().slice(0, 32)
-        : "";
-    const phoneDigits = rawPhone.replace(/\D/g, "");
-    if (phoneDigits.length < 9) {
-      throw Object.assign(
-        new Error("Yetkazib berishda kuryer qo'ng'iroq qilishi uchun ishlab turgan telefon raqamni kiriting (masalan: +998 90 123 45 67)."),
-        { statusCode: 400 }
-      );
-    }
-    phone = rawPhone;
-
-    paymentMethod = normalizeOnlinePaymentMethod(params.paymentMethod || user.preferredPayment);
-    const customerNote =
-      typeof params.customerNote === "string" && params.customerNote.trim()
-        ? params.customerNote.trim().slice(0, 300)
-        : null;
-    orderNumber = `#SW-${crypto.randomInt(100000, 999999)}`;
-
-    const origin = (params.publicOrigin || process.env.APP_URL || "").replace(/\/$/, "");
-    const cleanOrderCode = orderNumber.replace(/^#/, "");
-    const callbackUrl = origin
-      ? `${origin}/api/payments/tolovgo/callback?order=${encodeURIComponent(orderNumber)}`
-      : "";
-    const returnUrl = origin ? `${origin}/?paid=${encodeURIComponent(cleanOrderCode)}` : "";
-
-    tolovgoRes =
-      totalAmount > 0 && origin
-        ? await createTolovGoPayment({
-            amountUzs: totalAmount,
-            orderNumber,
-            note: `SweetMarket ${orderNumber} · ${sanitizedItems.map((i) => i.name).join(", ")}`,
-            callbackUrl,
-            returnUrl,
-          })
-        : {
-            configured: isTolovGoConfigured(),
-            ok: false,
-            tolovgoOrderId: null,
-            payUrl: null,
-          };
-
-    const snapshotItems = sanitizedItems.map((i) => ({
-      productId: i.productId,
-      aiCakeId: i.aiCakeId,
-      name: i.name,
-      quantity: i.quantity,
-      unitPrice: i.unitPrice,
-      image: i.image,
-    }));
-    const primaryRestaurantId = sanitizedItems.find((i) => i.restaurantId)?.restaurantId || null;
-
-    const attachmentMap = new Map<string, OrderAttachmentSnapshot>();
-    const requestedMediaIds = new Set(
-      (Array.isArray(params.attachmentMediaIds) ? params.attachmentMediaIds : [])
-        .map((n) => Number(n))
-        .filter((n) => Number.isInteger(n) && n > 0)
-    );
-    const requestedUrls = new Set(
-      (Array.isArray(params.attachmentUrls) ? params.attachmentUrls : [])
-        .map((u) => (typeof u === "string" ? u.trim() : ""))
-        .filter(Boolean)
-    );
-    for (const m of userMediaRows) {
-      if (requestedMediaIds.has(m.id) || requestedUrls.has(m.blobUrl)) {
-        attachmentMap.set(m.blobUrl, {
-          mediaId: m.id,
-          url: m.blobUrl,
-          fileName: m.fileName,
-          contentType: m.contentType,
-          kind: m.purpose === "custom_cake" ? "reference" : "file",
-        });
-      }
-    }
-    for (const it of sanitizedItems) {
-      if (it.aiCakeId && aiCakeMap.has(it.aiCakeId)) {
-        const cake = aiCakeMap.get(it.aiCakeId)!;
-        if (cake.imageUrl && !attachmentMap.has(cake.imageUrl)) {
-          attachmentMap.set(cake.imageUrl, {
-            mediaId: null,
-            url: cake.imageUrl,
-            fileName: `ai-tort-${cake.id}.png`,
-            contentType: "image/png",
-            kind: "ai_cake",
-          });
-        }
-        if (cake.referenceImageUrl && !attachmentMap.has(cake.referenceImageUrl)) {
-          attachmentMap.set(cake.referenceImageUrl, {
-            mediaId: null,
-            url: cake.referenceImageUrl,
-            fileName: `namuna-${cake.id}.jpg`,
-            contentType: "image/jpeg",
-            kind: "reference",
-          });
-        }
-      }
-    }
-    const orderAttachments = Array.from(attachmentMap.values()).slice(0, 10);
-
-    // Note: if totalAmount === 0 (100% covered by verified discount/promo), order settles cleanly without TolovGo invoice
-    const initialPaymentStatus = totalAmount === 0 ? "paid" : "pending";
 
     const created = await db
       .insert(orders)
@@ -860,9 +965,9 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
         totalAmount,
         status: "pending",
         paymentMethod,
-        paymentStatus: initialPaymentStatus,
-        tolovgoOrderId: tolovgoRes.tolovgoOrderId,
-        tolovgoPayUrl: tolovgoRes.payUrl,
+        paymentStatus: "paid",
+        tolovgoOrderId: null,
+        tolovgoPayUrl: null,
         cakeInscription: cleanInscription,
         birthdayExtrasJson: extrasSummary.ids,
         birthdayExtrasTotal: extrasSummary.totalAmount,
@@ -880,7 +985,6 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     throw err;
   }
 
-  // Update contact info (NEVER credit unpaid bonuses!)
   await db
     .update(users)
     .set({
@@ -890,63 +994,151 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     })
     .where(eq(users.id, userId));
 
-  // If 100% covered (totalAmount === 0), credit any eligible reward atomically once
   let finalBonus = authoritativeBonus;
-  if (createdOrder.paymentStatus === "paid") {
-    const rewardRes = await awardOrderCompletionRewards(createdOrder.id);
-    if (rewardRes.bonusCoins !== null) {
-      finalBonus = rewardRes.bonusCoins;
-    }
+  const rewardRes = await awardOrderCompletionRewards(createdOrder.id);
+  if (rewardRes.bonusCoins !== null) {
+    finalBonus = rewardRes.bonusCoins;
   }
 
-  // Clear cart & record audit trail
   await db.delete(cartItems).where(eq(cartItems.userId, userId));
   await db.insert(auditLogs).values({
     actor: user.firstName || "Mijoz",
     action: "order_created",
     entityType: "orders",
     entityId: String(createdOrder.id),
-    details: `${orderNumber} (${totalAmount.toLocaleString()} so'm · ${speedLabels[deliverySpeed]} · ${paymentMethod} · payment=${createdOrder.paymentStatus})`,
+    details: `${orderNumber} (${totalAmount.toLocaleString()} so'm · ${speedLabels[deliverySpeed]} · ${paymentMethod} · payment=paid)`,
   });
 
-  // Notify customer on Telegram
-  if (params.notifyTelegram !== false && user.telegramId && isTelegramConfigured()) {
-    const lines = sanitizedItems.map(
+  if (params.notifyTelegram !== false) {
+    await dispatchOrderConfirmationNotifications({
+      order: createdOrder,
+      user,
+      publicOrigin: params.publicOrigin || null,
+      speedLabels,
+      extrasLabels: extrasSummary.labels,
+    });
+  }
+
+  return {
+    order: createdOrder,
+    orderSaved: true,
+    requiresPaymentRedirect: false,
+    pendingSession: null,
+    bonusCoins: finalBonus,
+    earnedCashback,
+    pickupBonusAwarded,
+    rewardsPendingPayment: false,
+    payUrl: null,
+    tolovgoConfigured: await isTolovGoConfiguredAsync(),
+    paymentError: null,
+  };
+}
+
+function buildCheckoutIntegrityPayload(input: {
+  orderNumber: string;
+  userId: number;
+  restaurantId: number | null;
+  subtotalAmount: number;
+  deliveryFee: number;
+  serviceFee: number;
+  bonusUsed: number;
+  promoCode: string | null;
+  promoDiscount: number;
+  totalAmount: number;
+  tolovgoOrderId: string;
+  itemsJson: OrderItemSnapshot[];
+  birthdayExtrasJson: string[];
+  birthdayExtrasTotal: number;
+}): string {
+  return JSON.stringify({
+    v: 1,
+    orderNumber: input.orderNumber,
+    userId: input.userId,
+    restaurantId: input.restaurantId ?? null,
+    subtotalAmount: Math.round(Number(input.subtotalAmount)),
+    deliveryFee: Math.round(Number(input.deliveryFee)),
+    serviceFee: Math.round(Number(input.serviceFee)),
+    bonusUsed: Math.round(Number(input.bonusUsed)),
+    promoCode: input.promoCode ?? null,
+    promoDiscount: Math.round(Number(input.promoDiscount)),
+    totalAmount: Math.round(Number(input.totalAmount)),
+    tolovgoOrderId: String(input.tolovgoOrderId),
+    itemsJson: input.itemsJson.map((i) => ({
+      productId: i.productId ?? null,
+      aiCakeId: i.aiCakeId ?? null,
+      name: i.name,
+      quantity: i.quantity,
+      unitPrice: i.unitPrice,
+    })),
+    birthdayExtrasJson: input.birthdayExtrasJson,
+    birthdayExtrasTotal: Math.round(Number(input.birthdayExtrasTotal)),
+  });
+}
+
+async function dispatchOrderConfirmationNotifications(params: {
+  order: typeof orders.$inferSelect;
+  user: typeof users.$inferSelect;
+  publicOrigin: string | null;
+  speedLabels?: Record<string, string>;
+  extrasLabels?: string[];
+}) {
+  const db = getDb();
+  const { order: createdOrder, user } = params;
+  if (!isTelegramConfigured()) return;
+
+  const speedLabels = params.speedLabels || {
+    fast: "Tez (Ekspress)",
+    medium: "O'rtacha (Standart)",
+    slow: "Loob (Rejali)",
+    scheduled: "O'zimiz yetkazamiz",
+    pickup: "O'zim olib ketaman",
+  };
+  const extrasSummary =
+    params.extrasLabels && params.extrasLabels.length > 0
+      ? { labels: params.extrasLabels, totalAmount: Number(createdOrder.birthdayExtrasTotal || 0) }
+      : computeBirthdayExtrasSummary(
+          Array.isArray(createdOrder.birthdayExtrasJson) ? createdOrder.birthdayExtrasJson : []
+        );
+
+  const parsedItems = Array.isArray(createdOrder.itemsJson) ? createdOrder.itemsJson : [];
+  const totalReward =
+    Number(createdOrder.cashbackAwarded || 0) + Number(createdOrder.pickupBonusAwarded || 0);
+
+  if (user.telegramId) {
+    const lines = parsedItems.map(
       (i) =>
         `• ${escapeTelegramHtml(i.name)} × ${i.quantity} — ${(i.unitPrice * i.quantity).toLocaleString()} so'm`
     );
     const receiptExtra = [
-      cleanInscription ? `✍️ <b>Tortga yozuv:</b> "${escapeTelegramHtml(cleanInscription)}"` : "",
+      createdOrder.cakeInscription
+        ? `✍️ <b>Tortga yozuv:</b> "${escapeTelegramHtml(createdOrder.cakeInscription)}"`
+        : "",
       extrasSummary.labels.length > 0
         ? `🕯 <b>Bayram qo'shimchalari:</b> ${escapeTelegramHtml(extrasSummary.labels.join(", "))} (+${extrasSummary.totalAmount.toLocaleString()} so'm)`
         : "",
-      resolvedScheduledDeliveryAt
-        ? `📅 <b>Belgilangan vaqt:</b> ${escapeTelegramHtml(resolvedScheduledDeliveryAt)}`
+      createdOrder.scheduledDeliveryAt
+        ? `📅 <b>Belgilangan vaqt:</b> ${escapeTelegramHtml(createdOrder.scheduledDeliveryAt)}`
         : "",
-      pickupBonusAwarded > 0
-        ? `🎁 <b>Olib ketish bonusi:</b> +${pickupBonusAwarded.toLocaleString()} so'm <i>(to'lov tasdiqlangach hisobga tushadi)</i>`
+      Number(createdOrder.pickupBonusAwarded || 0) > 0
+        ? `🎁 <b>Olib ketish bonusi:</b> +${Number(createdOrder.pickupBonusAwarded).toLocaleString()} so'm`
         : "",
-      promoCodeApplied ? `🎟 <b>Promokod (${escapeTelegramHtml(promoCodeApplied)}):</b> -${promoDiscount.toLocaleString()} so'm` : "",
-      bonusUsed > 0 ? `🪙 <b>Bonus ishlatildi:</b> -${bonusUsed.toLocaleString()} so'm` : "",
+      createdOrder.promoCode
+        ? `🎟 <b>Promokod (${escapeTelegramHtml(createdOrder.promoCode)}):</b> -${Number(createdOrder.promoDiscount || 0).toLocaleString()} so'm`
+        : "",
+      Number(createdOrder.bonusUsed || 0) > 0
+        ? `🪙 <b>Bonus ishlatildi:</b> -${Number(createdOrder.bonusUsed).toLocaleString()} so'm`
+        : "",
+      totalReward > 0 ? `🪙 <b>Hisobingizga tushgan bonus:</b> +${totalReward.toLocaleString()} so'm` : "",
     ]
       .filter(Boolean)
       .join("\n");
 
-    const tgOpts = tolovgoRes.payUrl
-      ? {
-          reply_markup: {
-            inline_keyboard: [[{ text: "💳 TolovGo orqali to'lash", url: tolovgoRes.payUrl }]],
-          },
-        }
-      : undefined;
-
     const sent = await sendTelegramMessage(
       user.telegramId,
-      `🎉 <b>Yangi buyurtma qabul qilindi: ${orderNumber}</b>\n\n${lines.join("\n")}\n\n🚚 <b>Usul (${speedLabels[deliverySpeed]}):</b> ${deliveryFee === 0 ? "Bepul (0 so'm)" : deliveryFee.toLocaleString() + " so'm"}\n🛡 <b>Xizmat haqi:</b> ${serviceFee.toLocaleString()} so'm${receiptExtra ? "\n" + receiptExtra : ""}\n💳 <b>To'lov:</b> ${escapeTelegramHtml(paymentMethod)}\n💰 <b>Jami:</b> ${totalAmount.toLocaleString()} so'm\n📍 <b>Manzil:</b> ${escapeTelegramHtml(deliveryAddress)}${tolovgoRes.payUrl ? `\n\n💳 <i>Buyurtma tasdiqlanishi uchun quyidagi TolovGo tugmasi orqali onlayn to'lang:</i>` : ""}`,
-      tgOpts
-    );
-    telegramNotified = Boolean(sent);
-    if (telegramNotified) {
+      `✅ <b>To'lov tasdiqlandi va buyurtma saqlandi: ${escapeTelegramHtml(createdOrder.orderNumber)}</b>\n\n${lines.join("\n")}\n\n🚚 <b>Usul (${escapeTelegramHtml(speedLabels[createdOrder.deliverySpeed] || createdOrder.deliverySpeed)}):</b> ${createdOrder.deliveryFee === 0 ? "Bepul (0 so'm)" : createdOrder.deliveryFee.toLocaleString() + " so'm"}\n🛡 <b>Xizmat haqi:</b> ${createdOrder.serviceFee.toLocaleString()} so'm${receiptExtra ? "\n" + receiptExtra : ""}\n💳 <b>To'lov:</b> ${escapeTelegramHtml(createdOrder.paymentMethod)} (To'langan)\n💰 <b>Jami:</b> ${createdOrder.totalAmount.toLocaleString()} so'm\n📍 <b>Manzil:</b> ${escapeTelegramHtml(createdOrder.deliveryAddress)}`
+    ).catch(() => null);
+
+    if (sent) {
       await db
         .update(orders)
         .set({ telegramNotified: true })
@@ -955,90 +1147,988 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     }
   }
 
-  // Notify partner restaurant (if assigned) and Admin with order details + attached files
-  if (isTelegramConfigured()) {
-    const primaryRestaurantId = createdOrder.restaurantId;
-    const orderAttachments = Array.isArray(createdOrder.attachmentsJson)
-      ? createdOrder.attachmentsJson
-      : [];
-    const restRows = primaryRestaurantId
-      ? await db.select().from(restaurants).where(eq(restaurants.id, primaryRestaurantId)).limit(1)
-      : [];
-    const partnerChatId = restRows[0]?.ownerTelegramId
-      ? String(restRows[0].ownerTelegramId).trim()
-      : null;
-    const adminChatIds = getEnvAdminTelegramIds();
-    const attachmentLine =
-      orderAttachments.length > 0
-        ? `\n📎 Biriktirilgan fayllar: <b>${orderAttachments.length} ta</b>`
-        : "";
-    const scheduleLine = resolvedScheduledDeliveryAt
-      ? `\n📅 Vaqt: <b>${escapeTelegramHtml(resolvedScheduledDeliveryAt)}</b>`
+  const primaryRestaurantId = createdOrder.restaurantId;
+  const orderAttachments = Array.isArray(createdOrder.attachmentsJson)
+    ? createdOrder.attachmentsJson
+    : [];
+  const restRows = primaryRestaurantId
+    ? await db.select().from(restaurants).where(eq(restaurants.id, primaryRestaurantId)).limit(1)
+    : [];
+  const partnerChatId = restRows[0]?.ownerTelegramId
+    ? String(restRows[0].ownerTelegramId).trim()
+    : null;
+  const adminChatIds = getEnvAdminTelegramIds();
+  const attachmentLine =
+    orderAttachments.length > 0
+      ? `\n📎 Biriktirilgan fayllar: <b>${orderAttachments.length} ta</b>`
       : "";
-    const inscriptionLine = cleanInscription
-      ? `\n✍️ Yozuv: <b>"${escapeTelegramHtml(cleanInscription)}"</b>`
+  const scheduleLine = createdOrder.scheduledDeliveryAt
+    ? `\n📅 Vaqt: <b>${escapeTelegramHtml(createdOrder.scheduledDeliveryAt)}</b>`
+    : "";
+  const inscriptionLine = createdOrder.cakeInscription
+    ? `\n✍️ Yozuv: <b>"${escapeTelegramHtml(createdOrder.cakeInscription)}"</b>`
+    : "";
+  const extrasLine =
+    extrasSummary.labels.length > 0
+      ? `\n🕯 Qo'shimchalar: <b>${escapeTelegramHtml(extrasSummary.labels.join(", "))}</b>`
       : "";
-    const extrasLine =
-      extrasSummary.labels.length > 0
-        ? `\n🕯 Qo'shimchalar: <b>${escapeTelegramHtml(extrasSummary.labels.join(", "))}</b>`
-        : "";
 
-    if (partnerChatId) {
-      await sendTelegramMessage(
-        partnerChatId,
-        `🔔 <b>Yangi buyurtma ${orderNumber}!</b>\n🏪 ${escapeTelegramHtml(restRows[0].name)}\n👤 Mijoz: ${escapeTelegramHtml(user.firstName)} (${escapeTelegramHtml(phone || "Raqamsiz")})\n🚚 Usul: ${speedLabels[deliverySpeed]}${scheduleLine}${inscriptionLine}${extrasLine}${attachmentLine}\n💰 Jami: <b>${totalAmount.toLocaleString()} so'm</b> (${escapeTelegramHtml(paymentMethod)})\n📍 ${escapeTelegramHtml(deliveryAddress)}`,
-        {
-          reply_markup: {
-            inline_keyboard: [
-              [
-                {
-                  text: "👨‍🍳 Tayyorlanmoqda",
-                  callback_data: `partner_order_status:${createdOrder.id}:preparing`,
-                },
-                {
-                  text: "🚚 Yo'lda",
-                  callback_data: `partner_order_status:${createdOrder.id}:delivering`,
-                },
-              ],
+  if (partnerChatId) {
+    await sendTelegramMessage(
+      partnerChatId,
+      `🔔 <b>Yangi to'langan buyurtma ${escapeTelegramHtml(createdOrder.orderNumber)}!</b>\n🏪 ${escapeTelegramHtml(restRows[0].name)}\n👤 Mijoz: ${escapeTelegramHtml(user.firstName)} (${escapeTelegramHtml(createdOrder.phone || "Raqamsiz")})\n🚚 Usul: ${escapeTelegramHtml(speedLabels[createdOrder.deliverySpeed] || createdOrder.deliverySpeed)}${scheduleLine}${inscriptionLine}${extrasLine}${attachmentLine}\n💰 Jami: <b>${createdOrder.totalAmount.toLocaleString()} so'm</b> (${escapeTelegramHtml(createdOrder.paymentMethod)} · To'langan ✅)\n📍 ${escapeTelegramHtml(createdOrder.deliveryAddress)}`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: "👨‍🍳 Tayyorlanmoqda",
+                callback_data: `partner_order_status:${createdOrder.id}:preparing`,
+              },
+              {
+                text: "🚚 Yo'lda",
+                callback_data: `partner_order_status:${createdOrder.id}:delivering`,
+              },
             ],
-          },
-        }
-      );
-    }
+          ],
+        },
+      }
+    ).catch(() => {});
+  }
 
-    if (orderAttachments.length > 0) {
-      const origin = (params.publicOrigin || process.env.APP_URL || "").replace(/\/$/, "");
-      const targetStaffIds = new Set<string>(
-        [partnerChatId, adminChatIds[0]].filter((v): v is string => Boolean(v))
-      );
-      for (const targetId of targetStaffIds) {
-        for (const att of orderAttachments.slice(0, 5)) {
-          if (att.contentType === "application/pdf") {
-            await sendTelegramMessage(
-              targetId,
-              `📄 <b>${orderNumber} buyurtma fayli:</b> ${escapeTelegramHtml(att.fileName || "Hujjat")}\n🔗 ${escapeTelegramHtml(att.url)}`
-            ).catch(() => {});
-          } else {
-            const photoUrl = resolveTelegramPhotoUrl(att.url, origin || null);
-            await sendTelegramPhoto(
-              targetId,
-              photoUrl,
-              `📎 <b>${orderNumber}</b> (${att.kind === "ai_cake" ? "AI Tort dizayni" : "Mijoz yuklagan rasm"}): ${escapeTelegramHtml(att.fileName || "")}`
-            ).catch(() => {});
-          }
+  if (orderAttachments.length > 0) {
+    const origin = (params.publicOrigin || process.env.APP_URL || "").replace(/\/$/, "");
+    const targetStaffIds = new Set<string>(
+      [partnerChatId, adminChatIds[0]].filter((v): v is string => Boolean(v))
+    );
+    for (const targetId of targetStaffIds) {
+      for (const att of orderAttachments.slice(0, 5)) {
+        if (att.contentType === "application/pdf") {
+          await sendTelegramMessage(
+            targetId,
+            `📄 <b>${escapeTelegramHtml(createdOrder.orderNumber)} buyurtma fayli:</b> ${escapeTelegramHtml(att.fileName || "Hujjat")}\n🔗 ${escapeTelegramHtml(att.url)}`
+          ).catch(() => {});
+        } else {
+          const photoUrl = resolveTelegramPhotoUrl(att.url, origin || null);
+          await sendTelegramPhoto(
+            targetId,
+            photoUrl,
+            `📎 <b>${escapeTelegramHtml(createdOrder.orderNumber)}</b> (${att.kind === "ai_cake" ? "AI Tort dizayni" : "Mijoz yuklagan rasm"}): ${escapeTelegramHtml(att.fileName || "")}`
+          ).catch(() => {});
         }
       }
     }
   }
+}
+
+export interface VerifyTolovGoResult {
+  ok: boolean;
+  statusCode: number;
+  paid: boolean;
+  saved: boolean;
+  alreadySaved?: boolean;
+  orderNumber?: string;
+  paymentStatus: string;
+  payUrl?: string | null;
+  tolovgoConfigured: boolean;
+  bonusCoins: number | null;
+  order?: typeof orders.$inferSelect | null;
+  verificationMode?: string;
+  error?: string;
+}
+
+/**
+ * Verifies TolovGo payment status + authoritative amount server-to-server, validates HMAC integrity seal
+ * on staged checkout_sessions, atomically claims promo/bonus/stock, and commits the paid order to `orders`.
+ * Unpaid sessions are NEVER saved into `orders`.
+ */
+export async function verifyAndFinalizeTolovGoPayment(params: {
+  orderNumber?: string | null;
+  tolovgoOrderId?: string | null;
+  userId?: number | null;
+  verificationSource?: string;
+  publicOrigin?: string | null;
+}): Promise<VerifyTolovGoResult> {
+  await ensureDatabaseReady();
+  const db = getDb();
+  const tolovgoReady = await isTolovGoConfiguredAsync();
+
+  const rawTolovgoId = String(params.tolovgoOrderId || "").trim();
+  const rawOrderParam = String(params.orderNumber || "").trim();
+  const normalizedOrderNum = rawOrderParam
+    ? rawOrderParam.startsWith("#")
+      ? rawOrderParam.toUpperCase()
+      : `#${rawOrderParam.toUpperCase()}`
+    : "";
+
+  const fetchUserBonus = async (uid: number): Promise<number | null> => {
+    const uRows = await db
+      .select({ bonusCoins: users.bonusCoins })
+      .from(users)
+      .where(eq(users.id, uid))
+      .limit(1);
+    return uRows[0]?.bonusCoins ?? null;
+  };
+
+  // 1) Check if an order already exists in `orders` (either already finalized from session or legacy pre-upgrade order)
+  let existingOrder: typeof orders.$inferSelect | undefined;
+  if (rawTolovgoId) {
+    const rows = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.tolovgoOrderId, rawTolovgoId))
+      .limit(1);
+    existingOrder = rows[0];
+  }
+  if (!existingOrder && normalizedOrderNum) {
+    const rows = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.orderNumber, normalizedOrderNum))
+      .limit(1);
+    existingOrder = rows[0];
+  }
+
+  if (existingOrder) {
+    if (params.userId && existingOrder.userId !== params.userId) {
+      return {
+        ok: false,
+        statusCode: 404,
+        paid: false,
+        saved: false,
+        paymentStatus: "unknown",
+        tolovgoConfigured: tolovgoReady,
+        bonusCoins: null,
+        error: "Buyurtma topilmadi.",
+      };
+    }
+    if (existingOrder.status === "cancelled" || existingOrder.paymentStatus === "refunded") {
+      return {
+        ok: false,
+        statusCode: 400,
+        paid: false,
+        saved: true,
+        orderNumber: existingOrder.orderNumber,
+        paymentStatus: existingOrder.paymentStatus,
+        payUrl: existingOrder.tolovgoPayUrl,
+        tolovgoConfigured: tolovgoReady,
+        bonusCoins: await fetchUserBonus(existingOrder.userId),
+        order: existingOrder,
+        error: "Buyurtma bekor qilingan.",
+      };
+    }
+    if (existingOrder.paymentStatus === "paid") {
+      const rewardRes = await awardOrderCompletionRewards(existingOrder.id);
+      const bonusCoins =
+        rewardRes.bonusCoins !== null ? rewardRes.bonusCoins : await fetchUserBonus(existingOrder.userId);
+      return {
+        ok: true,
+        statusCode: 200,
+        paid: true,
+        saved: true,
+        alreadySaved: true,
+        orderNumber: existingOrder.orderNumber,
+        paymentStatus: "paid",
+        payUrl: existingOrder.tolovgoPayUrl,
+        tolovgoConfigured: tolovgoReady,
+        bonusCoins,
+        order: existingOrder,
+        verificationMode: params.verificationSource,
+      };
+    }
+
+    // Legacy pending order row verification
+    if (!existingOrder.tolovgoOrderId) {
+      return {
+        ok: false,
+        statusCode: 400,
+        paid: false,
+        saved: true,
+        orderNumber: existingOrder.orderNumber,
+        paymentStatus: existingOrder.paymentStatus,
+        payUrl: existingOrder.tolovgoPayUrl,
+        tolovgoConfigured: tolovgoReady,
+        bonusCoins: await fetchUserBonus(existingOrder.userId),
+        order: existingOrder,
+        error: "TolovGo invoice ID biriktirilmagan.",
+      };
+    }
+    if (rawTolovgoId && rawTolovgoId !== String(existingOrder.tolovgoOrderId)) {
+      await db.insert(auditLogs).values({
+        actor: "Security",
+        action: "payment_id_mismatch",
+        entityType: "orders",
+        entityId: String(existingOrder.id),
+        details: `${existingOrder.orderNumber}: kelgan order_id (${rawTolovgoId}) kutilgan (${existingOrder.tolovgoOrderId}) bilan mos emas`,
+      });
+      return {
+        ok: false,
+        statusCode: 403,
+        paid: false,
+        saved: true,
+        orderNumber: existingOrder.orderNumber,
+        paymentStatus: existingOrder.paymentStatus,
+        tolovgoConfigured: tolovgoReady,
+        bonusCoins: null,
+        error: "To'lov invoice ID mos kelmadi.",
+      };
+    }
+
+    if (tolovgoReady) {
+      const verified = await checkTolovGoPaymentStatus(existingOrder.tolovgoOrderId);
+      if (verified.ok && verified.paid) {
+        const expectedAmount = Math.round(Number(existingOrder.totalAmount || 0));
+        const verifiedAmount = verified.amount != null ? Math.round(Number(verified.amount)) : null;
+        if (verifiedAmount === null || !Number.isFinite(verifiedAmount) || verifiedAmount < expectedAmount) {
+          await db.insert(auditLogs).values({
+            actor: "Security",
+            action: "payment_amount_mismatch",
+            entityType: "orders",
+            entityId: String(existingOrder.id),
+            details: `${existingOrder.orderNumber}: TolovGo summasi (${verifiedAmount ?? "null"} so'm) buyurtma summasidan (${expectedAmount} so'm) kam!`,
+          });
+          return {
+            ok: false,
+            statusCode: 400,
+            paid: false,
+            saved: true,
+            orderNumber: existingOrder.orderNumber,
+            paymentStatus: existingOrder.paymentStatus,
+            tolovgoConfigured: tolovgoReady,
+            bonusCoins: null,
+            error: "To'lov summasi buyurtma summasiga mos kelmadi.",
+          };
+        }
+
+        const transitioned = await db
+          .update(orders)
+          .set({ paymentStatus: "paid", updatedAt: new Date() })
+          .where(and(eq(orders.id, existingOrder.id), ne(orders.paymentStatus, "paid")))
+          .returning();
+        const finalOrd = transitioned[0] || existingOrder;
+        const rewardRes = await awardOrderCompletionRewards(finalOrd.id);
+        if (transitioned[0]) {
+          await db.insert(auditLogs).values({
+            actor: "TolovGo",
+            action: "payment_verified",
+            entityType: "orders",
+            entityId: String(finalOrd.id),
+            details: `${finalOrd.orderNumber} to'lovi TolovGo orqali tasdiqlandi (${verifiedAmount.toLocaleString()} so'm · ${params.verificationSource || "verify"})`,
+          });
+        }
+        return {
+          ok: true,
+          statusCode: 200,
+          paid: true,
+          saved: true,
+          orderNumber: finalOrd.orderNumber,
+          paymentStatus: "paid",
+          payUrl: finalOrd.tolovgoPayUrl,
+          tolovgoConfigured: tolovgoReady,
+          bonusCoins: rewardRes.bonusCoins ?? (await fetchUserBonus(finalOrd.userId)),
+          order: finalOrd,
+          verificationMode: params.verificationSource,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      statusCode: 200,
+      paid: false,
+      saved: true,
+      orderNumber: existingOrder.orderNumber,
+      paymentStatus: existingOrder.paymentStatus,
+      payUrl: existingOrder.tolovgoPayUrl,
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: await fetchUserBonus(existingOrder.userId),
+      order: existingOrder,
+    };
+  }
+
+  // 2) Lookup staged payment-first session in `checkout_sessions`
+  let session: typeof checkoutSessions.$inferSelect | undefined;
+  if (rawTolovgoId) {
+    const sRows = await db
+      .select()
+      .from(checkoutSessions)
+      .where(eq(checkoutSessions.tolovgoOrderId, rawTolovgoId))
+      .limit(1);
+    session = sRows[0];
+  }
+  if (!session && normalizedOrderNum) {
+    const sRows = await db
+      .select()
+      .from(checkoutSessions)
+      .where(eq(checkoutSessions.orderNumber, normalizedOrderNum))
+      .limit(1);
+    session = sRows[0];
+  }
+
+  if (!session) {
+    return {
+      ok: false,
+      statusCode: 404,
+      paid: false,
+      saved: false,
+      paymentStatus: "not_found",
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: null,
+      error: "To'lov sessiyasi yoki buyurtma topilmadi.",
+    };
+  }
+
+  if (params.userId && session.userId !== params.userId) {
+    return {
+      ok: false,
+      statusCode: 404,
+      paid: false,
+      saved: false,
+      paymentStatus: "not_found",
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: null,
+      error: "To'lov sessiyasi topilmadi.",
+    };
+  }
+
+  if (rawTolovgoId && rawTolovgoId !== String(session.tolovgoOrderId)) {
+    await db.insert(auditLogs).values({
+      actor: "Security",
+      action: "payment_id_mismatch",
+      entityType: "checkout_sessions",
+      entityId: session.orderNumber,
+      details: `${session.orderNumber}: kelgan order_id (${rawTolovgoId}) kutilgan (${session.tolovgoOrderId}) bilan mos emas`,
+    });
+    return {
+      ok: false,
+      statusCode: 403,
+      paid: false,
+      saved: false,
+      orderNumber: session.orderNumber,
+      paymentStatus: session.status,
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: null,
+      error: "To'lov invoice ID mos kelmadi.",
+    };
+  }
+
+  // Verify HMAC integrity seal so session pricing/items cannot be tampered with
+  const expectedPayload = buildCheckoutIntegrityPayload({
+    orderNumber: session.orderNumber,
+    userId: session.userId,
+    restaurantId: session.restaurantId ?? null,
+    subtotalAmount: session.subtotalAmount,
+    deliveryFee: session.deliveryFee,
+    serviceFee: session.serviceFee,
+    bonusUsed: session.bonusUsed,
+    promoCode: session.promoCode ?? null,
+    promoDiscount: session.promoDiscount,
+    totalAmount: session.totalAmount,
+    tolovgoOrderId: session.tolovgoOrderId,
+    itemsJson: Array.isArray(session.itemsJson) ? session.itemsJson : [],
+    birthdayExtrasJson: Array.isArray(session.birthdayExtrasJson) ? session.birthdayExtrasJson : [],
+    birthdayExtrasTotal: session.birthdayExtrasTotal,
+  });
+
+  if (!verifyInternalHmac(expectedPayload, session.integritySig)) {
+    await db.insert(auditLogs).values({
+      actor: "Security",
+      action: "checkout_session_tampered",
+      entityType: "checkout_sessions",
+      entityId: session.orderNumber,
+      details: `${session.orderNumber}: checkout_sessions HMAC imzosi mos kelmadi!`,
+    });
+    return {
+      ok: false,
+      statusCode: 403,
+      paid: false,
+      saved: false,
+      orderNumber: session.orderNumber,
+      paymentStatus: "rejected",
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: null,
+      error: "To'lov sessiyasi xavfsizlik tekshiruvidan o'tmadi.",
+    };
+  }
+
+  // If already completed, fetch and return the committed order idempotently
+  if (session.status === "completed" && session.committedOrderId) {
+    const committedRows = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.id, session.committedOrderId))
+      .limit(1);
+    const committed = committedRows[0] || null;
+    if (committed) {
+      const rewardRes = await awardOrderCompletionRewards(committed.id);
+      return {
+        ok: true,
+        statusCode: 200,
+        paid: true,
+        saved: true,
+        alreadySaved: true,
+        orderNumber: committed.orderNumber,
+        paymentStatus: "paid",
+        payUrl: committed.tolovgoPayUrl,
+        tolovgoConfigured: tolovgoReady,
+        bonusCoins: rewardRes.bonusCoins ?? (await fetchUserBonus(committed.userId)),
+        order: committed,
+        verificationMode: params.verificationSource,
+      };
+    }
+  }
+
+  if (session.status === "processing") {
+    await new Promise((r) => setTimeout(r, 350));
+    const recheck = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.orderNumber, session.orderNumber))
+      .limit(1);
+    if (recheck[0]) {
+      const rewardRes = await awardOrderCompletionRewards(recheck[0].id);
+      return {
+        ok: true,
+        statusCode: 200,
+        paid: true,
+        saved: true,
+        alreadySaved: true,
+        orderNumber: recheck[0].orderNumber,
+        paymentStatus: "paid",
+        payUrl: recheck[0].tolovgoPayUrl,
+        tolovgoConfigured: tolovgoReady,
+        bonusCoins: rewardRes.bonusCoins ?? (await fetchUserBonus(recheck[0].userId)),
+        order: recheck[0],
+        verificationMode: params.verificationSource,
+      };
+    }
+  }
+
+  if (!tolovgoReady) {
+    return {
+      ok: false,
+      statusCode: 503,
+      paid: false,
+      saved: false,
+      orderNumber: session.orderNumber,
+      paymentStatus: session.status,
+      payUrl: session.tolovgoPayUrl,
+      tolovgoConfigured: false,
+      bonusCoins: await fetchUserBonus(session.userId),
+      error: "TolovGo API kaliti sozlanmagan.",
+    };
+  }
+
+  // Server-to-server confirmation directly with TolovGo API
+  const verified = await checkTolovGoPaymentStatus(session.tolovgoOrderId);
+  if (!verified.ok || !verified.paid) {
+    const expired = new Date(session.expiresAt) < new Date();
+    if (expired && session.status === "awaiting_payment") {
+      await db
+        .update(checkoutSessions)
+        .set({ status: "expired", updatedAt: new Date() })
+        .where(and(eq(checkoutSessions.id, session.id), eq(checkoutSessions.status, "awaiting_payment")));
+    }
+    return {
+      ok: true,
+      statusCode: 200,
+      paid: false,
+      saved: false,
+      orderNumber: session.orderNumber,
+      paymentStatus: expired ? "expired" : "awaiting_payment",
+      payUrl: expired ? null : session.tolovgoPayUrl,
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: await fetchUserBonus(session.userId),
+    };
+  }
+
+  // Exact amount verification (hacker cannot pay less than authoritative DB total)
+  const expectedAmount = Math.round(Number(session.totalAmount || 0));
+  const verifiedAmount = verified.amount != null ? Math.round(Number(verified.amount)) : null;
+  if (verifiedAmount === null || !Number.isFinite(verifiedAmount) || verifiedAmount < expectedAmount) {
+    await db.insert(auditLogs).values({
+      actor: "Security",
+      action: "payment_amount_mismatch",
+      entityType: "checkout_sessions",
+      entityId: session.orderNumber,
+      details: `${session.orderNumber}: TolovGo summasi (${verifiedAmount ?? "null"} so'm) buyurtma summasidan (${expectedAmount} so'm) kam! Buyurtma saqlanmadi.`,
+    });
+    return {
+      ok: false,
+      statusCode: 400,
+      paid: false,
+      saved: false,
+      orderNumber: session.orderNumber,
+      paymentStatus: "amount_mismatch",
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: await fetchUserBonus(session.userId),
+      error: "To'lov summasi buyurtma summasiga mos kelmadi.",
+    };
+  }
+
+  // Atomically acquire lock to commit paid order exactly once
+  const claimedLocks = await db
+    .update(checkoutSessions)
+    .set({ status: "processing", updatedAt: new Date() })
+    .where(and(eq(checkoutSessions.id, session.id), eq(checkoutSessions.status, "awaiting_payment")))
+    .returning();
+
+  if (!claimedLocks.length) {
+    // Lost race to concurrent webhook/poll — fetch committed order
+    await new Promise((r) => setTimeout(r, 300));
+    const recheck = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.orderNumber, session.orderNumber))
+      .limit(1);
+    if (recheck[0]) {
+      const rewardRes = await awardOrderCompletionRewards(recheck[0].id);
+      return {
+        ok: true,
+        statusCode: 200,
+        paid: true,
+        saved: true,
+        alreadySaved: true,
+        orderNumber: recheck[0].orderNumber,
+        paymentStatus: "paid",
+        payUrl: recheck[0].tolovgoPayUrl,
+        tolovgoConfigured: tolovgoReady,
+        bonusCoins: rewardRes.bonusCoins ?? (await fetchUserBonus(recheck[0].userId)),
+        order: recheck[0],
+        verificationMode: params.verificationSource,
+      };
+    }
+    return {
+      ok: false,
+      statusCode: 409,
+      paid: false,
+      saved: false,
+      orderNumber: session.orderNumber,
+      paymentStatus: session.status,
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: await fetchUserBonus(session.userId),
+      error: "Buyurtma hozir yakunlanmoqda, birozdan so'ng qayta tekshiring.",
+    };
+  }
+
+  const claimedProducts: Array<{ id: number; qty: number }> = [];
+  const claimedAiCakeIds: number[] = [];
+  let claimedPromo: { promoId: number; redemptionId: number } | null = null;
+  let deductedBonus = 0;
+  let securityRejected = false;
+
+  const rollbackSessionClaims = async () => {
+    for (const p of claimedProducts) {
+      await db
+        .update(products)
+        .set({
+          stock: sql`${products.stock} + ${p.qty}`,
+          salesCount: sql`GREATEST(0, ${products.salesCount} - ${p.qty})`,
+        })
+        .where(eq(products.id, p.id))
+        .catch(() => {});
+    }
+    for (const cid of claimedAiCakeIds) {
+      await db
+        .update(aiCakes)
+        .set({ quoteStatus: "quoted", status: "quoted" })
+        .where(eq(aiCakes.id, cid))
+        .catch(() => {});
+    }
+    if (claimedPromo) {
+      await db
+        .delete(promoRedemptions)
+        .where(eq(promoRedemptions.id, claimedPromo.redemptionId))
+        .catch(() => {});
+      await db
+        .update(promoCodes)
+        .set({ usedCount: sql`GREATEST(0, ${promoCodes.usedCount} - 1)` })
+        .where(eq(promoCodes.id, claimedPromo.promoId))
+        .catch(() => {});
+    }
+    if (deductedBonus > 0) {
+      await db
+        .update(users)
+        .set({
+          bonusCoins: sql`${users.bonusCoins} + ${deductedBonus}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, session.userId))
+        .catch(() => {});
+    }
+    if (!securityRejected) {
+      await db
+        .update(checkoutSessions)
+        .set({ status: "awaiting_payment", updatedAt: new Date() })
+        .where(eq(checkoutSessions.id, session.id))
+        .catch(() => {});
+    }
+  };
+
+  try {
+    const uRows = await db.select().from(users).where(eq(users.id, session.userId)).limit(1);
+    const user = uRows[0];
+    if (!user) {
+      throw Object.assign(new Error("Foydalanuvchi topilmadi."), { statusCode: 404 });
+    }
+
+    // Double-spend guard for promo code
+    if (session.promoCode) {
+      const pRows = await db
+        .select()
+        .from(promoCodes)
+        .where(and(eq(promoCodes.code, session.promoCode), eq(promoCodes.isActive, true)))
+        .limit(1);
+      if (!pRows.length) {
+        securityRejected = true;
+        await db
+          .update(checkoutSessions)
+          .set({ status: "failed", updatedAt: new Date() })
+          .where(eq(checkoutSessions.id, session.id));
+        throw Object.assign(new Error("Promokod endi faol emas."), { statusCode: 409 });
+      }
+      const redemptionRows = await db
+        .insert(promoRedemptions)
+        .values({ promoId: pRows[0].id, userId: session.userId })
+        .onConflictDoNothing()
+        .returning({ id: promoRedemptions.id });
+      if (!redemptionRows.length) {
+        securityRejected = true;
+        await db
+          .update(checkoutSessions)
+          .set({ status: "failed", updatedAt: new Date() })
+          .where(eq(checkoutSessions.id, session.id));
+        await db.insert(auditLogs).values({
+          actor: "Security",
+          action: "promo_double_spend_blocked",
+          entityType: "checkout_sessions",
+          entityId: session.orderNumber,
+          details: `${session.orderNumber}: bir promokodni parallel sessiyada ikki marta ishlatish urinishi bloklandi.`,
+        });
+        throw Object.assign(new Error("Siz bu promokoddan allaqachon foydalangansiz."), {
+          statusCode: 409,
+        });
+      }
+      const incremented = await db
+        .update(promoCodes)
+        .set({ usedCount: sql`${promoCodes.usedCount} + 1` })
+        .where(and(eq(promoCodes.id, pRows[0].id), sql`${promoCodes.usedCount} < ${promoCodes.maxUses}`))
+        .returning({ id: promoCodes.id });
+      if (!incremented.length) {
+        await db.delete(promoRedemptions).where(eq(promoRedemptions.id, redemptionRows[0].id));
+        securityRejected = true;
+        await db
+          .update(checkoutSessions)
+          .set({ status: "failed", updatedAt: new Date() })
+          .where(eq(checkoutSessions.id, session.id));
+        throw Object.assign(new Error("Promokod limiti tugagan."), { statusCode: 409 });
+      }
+      claimedPromo = { promoId: pRows[0].id, redemptionId: redemptionRows[0].id };
+    }
+
+    // Double-spend guard for bonusCoins
+    let authoritativeBonus = Number(user.bonusCoins || 0);
+    if (session.bonusUsed > 0) {
+      const deductedUser = await db
+        .update(users)
+        .set({
+          bonusCoins: sql`${users.bonusCoins} - ${session.bonusUsed}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(users.id, session.userId), sql`${users.bonusCoins} >= ${session.bonusUsed}`))
+        .returning({ bonusCoins: users.bonusCoins });
+      if (!deductedUser.length) {
+        securityRejected = true;
+        await db
+          .update(checkoutSessions)
+          .set({ status: "failed", updatedAt: new Date() })
+          .where(eq(checkoutSessions.id, session.id));
+        await db.insert(auditLogs).values({
+          actor: "Security",
+          action: "bonus_double_spend_blocked",
+          entityType: "checkout_sessions",
+          entityId: session.orderNumber,
+          details: `${session.orderNumber}: bonus tangalarni parallel sessiyada ikki marta sarflash urinishi bloklandi.`,
+        });
+        throw Object.assign(new Error("Bonus balansingiz yetarli emas."), { statusCode: 409 });
+      }
+      deductedBonus = session.bonusUsed;
+      authoritativeBonus = deductedUser[0].bonusCoins;
+    }
+
+    // Claim product stock & AI cakes
+    const itemsList = Array.isArray(session.itemsJson) ? session.itemsJson : [];
+    const stockNotes: string[] = [];
+    for (const item of itemsList) {
+      if (item.productId) {
+        const dec = await db
+          .update(products)
+          .set({
+            salesCount: sql`${products.salesCount} + ${item.quantity}`,
+            stock: sql`GREATEST(0, ${products.stock} - ${item.quantity})`,
+          })
+          .where(eq(products.id, item.productId))
+          .returning({ id: products.id, stock: products.stock });
+        if (dec.length) {
+          claimedProducts.push({ id: item.productId, qty: item.quantity });
+          if (dec[0].stock === 0) {
+            stockNotes.push(`${item.name} ombori 0 ga tushdi`);
+          }
+        }
+      }
+      if (item.aiCakeId) {
+        const claimedCake = await db
+          .update(aiCakes)
+          .set({ quoteStatus: "ordered", status: "ordered" })
+          .where(and(eq(aiCakes.id, item.aiCakeId), eq(aiCakes.userId, session.userId)))
+          .returning({ id: aiCakes.id });
+        if (claimedCake.length) {
+          claimedAiCakeIds.push(item.aiCakeId);
+        }
+      }
+    }
+
+    // Commit paid order into `orders` ONLY NOW after payment confirmation!
+    const createdRows = await db
+      .insert(orders)
+      .values({
+        orderNumber: session.orderNumber,
+        userId: session.userId,
+        restaurantId: session.restaurantId ?? null,
+        itemsJson: itemsList,
+        subtotalAmount: session.subtotalAmount,
+        deliverySpeed: session.deliverySpeed,
+        deliveryFee: session.deliveryFee,
+        scheduledDeliveryAt: session.scheduledDeliveryAt ?? null,
+        pickupBonusAwarded: session.pickupBonusAwarded,
+        cashbackAwarded: session.cashbackAwarded,
+        rewardsCredited: false,
+        serviceFee: session.serviceFee,
+        bonusUsed: session.bonusUsed,
+        promoCode: session.promoCode ?? null,
+        promoDiscount: session.promoDiscount,
+        totalAmount: session.totalAmount,
+        status: "pending",
+        paymentMethod: "TolovGo",
+        paymentStatus: "paid",
+        tolovgoOrderId: session.tolovgoOrderId,
+        tolovgoPayUrl: session.tolovgoPayUrl,
+        cakeInscription: session.cakeInscription ?? null,
+        birthdayExtrasJson: Array.isArray(session.birthdayExtrasJson)
+          ? session.birthdayExtrasJson
+          : [],
+        birthdayExtrasTotal: session.birthdayExtrasTotal,
+        deliveryAddress: session.deliveryAddress,
+        phone: session.phone ?? null,
+        customerNote: session.customerNote ?? null,
+        adminNote: stockNotes.length ? `Eslatma: ${stockNotes.join("; ")}` : null,
+        attachmentsJson: Array.isArray(session.attachmentsJson) ? session.attachmentsJson : [],
+        telegramNotified: false,
+      })
+      .returning();
+
+    const createdOrder = createdRows[0];
+
+    await db
+      .update(checkoutSessions)
+      .set({
+        status: "completed",
+        committedOrderId: createdOrder.id,
+        updatedAt: new Date(),
+      })
+      .where(eq(checkoutSessions.id, session.id));
+
+    await db.delete(cartItems).where(eq(cartItems.userId, session.userId));
+    await db
+      .update(users)
+      .set({
+        phone: session.phone || user.phone,
+        address: session.deliverySpeed === "pickup" ? user.address : session.deliveryAddress,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, session.userId));
+
+    const rewardRes = await awardOrderCompletionRewards(createdOrder.id);
+    const finalBonus =
+      rewardRes.bonusCoins !== null ? rewardRes.bonusCoins : authoritativeBonus;
+
+    await db.insert(auditLogs).values({
+      actor: "TolovGo",
+      action: "order_paid_and_created",
+      entityType: "orders",
+      entityId: String(createdOrder.id),
+      details: `${createdOrder.orderNumber} to'lovi tasdiqlandi (${verifiedAmount.toLocaleString()} so'm · ${params.verificationSource || "verify"}) va buyurtma saqlandi.`,
+    });
+
+    if (session.notifyTelegram) {
+      await dispatchOrderConfirmationNotifications({
+        order: createdOrder,
+        user,
+        publicOrigin: params.publicOrigin || null,
+      });
+    }
+
+    return {
+      ok: true,
+      statusCode: 200,
+      paid: true,
+      saved: true,
+      orderNumber: createdOrder.orderNumber,
+      paymentStatus: "paid",
+      payUrl: createdOrder.tolovgoPayUrl,
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: finalBonus,
+      order: createdOrder,
+      verificationMode: params.verificationSource,
+    };
+  } catch (err: any) {
+    await rollbackSessionClaims();
+    const statusCode = Number(err?.statusCode || 500);
+    return {
+      ok: false,
+      statusCode,
+      paid: false,
+      saved: false,
+      orderNumber: session.orderNumber,
+      paymentStatus: securityRejected ? "failed" : "awaiting_payment",
+      tolovgoConfigured: tolovgoReady,
+      bonusCoins: await fetchUserBonus(session.userId),
+      error: err?.message || "Buyurtmani saqlashda xatolik yuz berdi.",
+    };
+  }
+}
+
+export async function createOrRefreshTolovGoLinkForOrder(params: {
+  orderIdOrNumber: string | number;
+  userId: number;
+  publicOrigin?: string | null;
+}): Promise<{
+  ok: boolean;
+  statusCode: number;
+  orderNumber?: string;
+  tolovgoOrderId?: string | null;
+  payUrl?: string | null;
+  tolovgoConfigured?: boolean;
+  error?: string;
+}> {
+  await ensureDatabaseReady();
+  const db = getDb();
+
+  const rawRef = String(params.orderIdOrNumber || "").trim();
+  if (!rawRef) {
+    return { ok: false, statusCode: 400, error: "Buyurtma raqami yoki ID ko'rsatilmagan." };
+  }
+
+  let orderRow: typeof orders.$inferSelect | undefined;
+  if (/^\d+$/.test(rawRef)) {
+    const rows = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, Number(rawRef)), eq(orders.userId, params.userId)))
+      .limit(1);
+    orderRow = rows[0];
+  } else {
+    const normalized = rawRef.startsWith("#") ? rawRef : `#${rawRef}`;
+    const rows = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.orderNumber, normalized), eq(orders.userId, params.userId)))
+      .limit(1);
+    orderRow = rows[0];
+
+    if (!orderRow) {
+      const sRows = await db
+        .select()
+        .from(checkoutSessions)
+        .where(
+          and(
+            eq(checkoutSessions.orderNumber, normalized),
+            eq(checkoutSessions.userId, params.userId)
+          )
+        )
+        .limit(1);
+      if (sRows[0] && sRows[0].status === "awaiting_payment") {
+        return {
+          ok: true,
+          statusCode: 200,
+          orderNumber: sRows[0].orderNumber,
+          tolovgoOrderId: sRows[0].tolovgoOrderId,
+          payUrl: sRows[0].tolovgoPayUrl,
+          tolovgoConfigured: await isTolovGoConfiguredAsync(),
+        };
+      }
+    }
+  }
+
+  if (!orderRow) {
+    return { ok: false, statusCode: 404, error: "Buyurtma topilmadi." };
+  }
+  if (orderRow.status === "cancelled" || orderRow.paymentStatus === "refunded") {
+    return { ok: false, statusCode: 400, error: "Bekor qilingan buyurtma uchun to'lov havolasi yaratilmaydi." };
+  }
+  if (orderRow.paymentStatus === "paid") {
+    return {
+      ok: true,
+      statusCode: 200,
+      orderNumber: orderRow.orderNumber,
+      tolovgoOrderId: orderRow.tolovgoOrderId,
+      payUrl: orderRow.tolovgoPayUrl,
+      tolovgoConfigured: await isTolovGoConfiguredAsync(),
+    };
+  }
+  if (orderRow.tolovgoPayUrl && orderRow.tolovgoOrderId) {
+    return {
+      ok: true,
+      statusCode: 200,
+      orderNumber: orderRow.orderNumber,
+      tolovgoOrderId: orderRow.tolovgoOrderId,
+      payUrl: orderRow.tolovgoPayUrl,
+      tolovgoConfigured: await isTolovGoConfiguredAsync(),
+    };
+  }
+
+  const origin = (params.publicOrigin || process.env.APP_URL || "").replace(/\/$/, "");
+  if (!origin) {
+    return { ok: false, statusCode: 400, error: "Server manzili (origin) aniqlanmadi." };
+  }
+  const cleanOrderCode = orderRow.orderNumber.replace(/^#/, "");
+  const callbackUrl = `${origin}/api/payments/tolovgo/callback?order=${encodeURIComponent(orderRow.orderNumber)}`;
+  const returnUrl = `${origin}/?paid=${encodeURIComponent(cleanOrderCode)}`;
+
+  const tolovgoRes = await createTolovGoPayment({
+    amountUzs: Number(orderRow.totalAmount || 0),
+    orderNumber: orderRow.orderNumber,
+    note: `SweetMarket ${orderRow.orderNumber}`,
+    callbackUrl,
+    returnUrl,
+  });
+
+  if (!tolovgoRes.ok || !tolovgoRes.payUrl) {
+    return {
+      ok: false,
+      statusCode: tolovgoRes.configured ? 502 : 400,
+      tolovgoConfigured: tolovgoRes.configured,
+      error: tolovgoRes.error || "TolovGo havolasini yaratib bo'lmadi.",
+    };
+  }
+
+  await db
+    .update(orders)
+    .set({
+      tolovgoOrderId: tolovgoRes.tolovgoOrderId,
+      tolovgoPayUrl: tolovgoRes.payUrl,
+      paymentMethod: "TolovGo",
+      updatedAt: new Date(),
+    })
+    .where(eq(orders.id, orderRow.id));
 
   return {
-    order: createdOrder,
-    bonusCoins: finalBonus,
-    earnedCashback,
-    pickupBonusAwarded,
-    rewardsPendingPayment: createdOrder.paymentStatus !== "paid" && earnedCashback + pickupBonusAwarded > 0,
+    ok: true,
+    statusCode: 200,
+    orderNumber: orderRow.orderNumber,
+    tolovgoOrderId: tolovgoRes.tolovgoOrderId,
     payUrl: tolovgoRes.payUrl,
-    tolovgoConfigured: tolovgoRes.configured,
-    paymentError: tolovgoRes.error || null,
+    tolovgoConfigured: true,
   };
 }
+

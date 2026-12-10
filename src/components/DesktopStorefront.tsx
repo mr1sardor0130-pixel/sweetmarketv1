@@ -49,10 +49,11 @@ import {
   Zap,
 } from "lucide-react";
 import {
-  ALLOWED_ONLINE_PAYMENTS,
   BIRTHDAY_EXTRAS,
   GIFT_GENDER_OPTIONS,
   GIFT_RECIPIENT_OPTIONS,
+  TOLOVGO_GATEWAY_PROVIDERS,
+  UNIFIED_PAYMENT_METHOD,
 } from "../lib/cakeRules";
 import { toSafeHref } from "../lib/safeUrl";
 import AiCakeStudioWizard from "./AiCakeStudioWizard";
@@ -139,6 +140,7 @@ export interface DesktopStorefrontProps {
   tolovgoConfigured: boolean;
   checkingPaymentOrder: string | null;
   handleCheckTolovGoStatus: (orderNumber: string) => Promise<void>;
+  handleCreateTolovGoLink?: (orderNumber: string) => Promise<void>;
   useBonusInCart: boolean;
   setUseBonusInCart: (fn: (prev: boolean) => boolean) => void;
   customerNote: string;
@@ -370,6 +372,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     tolovgoConfigured,
     checkingPaymentOrder,
     handleCheckTolovGoStatus,
+    handleCreateTolovGoLink,
     useBonusInCart,
     setUseBonusInCart,
     customerNote,
@@ -1109,35 +1112,28 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               )}
             </div>
 
-            {/* Payment Method (Online only via TolovGo.uz) */}
+            {/* Unified Payment Gateway (TolovGo) */}
             <div>
               <div className="flex items-center justify-between mb-2">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
-                  Onlayn to&apos;lov (TolovGo.uz)
+                  Yagona onlayn to&apos;lov tizimi
                 </p>
                 <span className="text-[11px] font-semibold text-emerald-700">
                   {tolovgoConfigured ? "TolovGo.uz faol" : "Xavfsiz onlayn to'lov"}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                {ALLOWED_ONLINE_PAYMENTS.map((method) => (
-                  <button
-                    key={method}
-                    type="button"
-                    onClick={() => {
-                      setPaymentMethod(method);
-                      patchProfileFields({ preferredPayment: method });
-                    }}
-                    className={`px-3 py-2.5 rounded-xl text-[12px] font-semibold flex items-center gap-2 border transition cursor-pointer ${
-                      paymentMethod === method
-                        ? "bg-[#4B2510] text-white border-[#4B2510]"
-                        : "bg-white text-[#23140B] border-[#E0D2C1] hover:bg-[#FAF6F0]"
-                    }`}
-                  >
-                    <CreditCard className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{method}</span>
-                  </button>
-                ))}
+              <div className="p-3.5 rounded-xl bg-[#4B2510] text-white border border-[#4B2510] space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="w-4 h-4 shrink-0 text-amber-200" />
+                    <span className="text-[13px] font-bold">{UNIFIED_PAYMENT_METHOD}</span>
+                  </div>
+                  <span className="text-[11px] font-medium text-amber-100">Faol tanlov</span>
+                </div>
+                <p className="text-[11.5px] text-amber-100/90 leading-snug">
+                  To&apos;lov sahifasi ichida Payme, Click, Uzum Bank, Uzcard yoki Humo kartalaridan
+                  birini tanlaysiz.
+                </p>
               </div>
             </div>
 
@@ -1388,7 +1384,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               className="w-full py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14px] font-semibold transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
             >
               {isPlacingOrder ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShoppingBag className="w-4 h-4" />}
-              <span>{isPlacingOrder ? "Saqlanmoqda..." : "Buyurtmani Tasdiqlash"}</span>
+              <span>{isPlacingOrder ? "TolovGo yaratilmoqda..." : "TolovGo orqali to'lash"}</span>
             </button>
             <p className="text-[11px] text-center text-[#6E5647] leading-relaxed">
               Tasdiqlash orqali{" "}
@@ -3376,28 +3372,47 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                             </div>
                           </div>
 
-                          {toSafeHref(ord.tolovgoPayUrl) && ord.paymentStatus !== "paid" && (
-                            <div className="flex items-center gap-2">
-                              <a
-                                href={toSafeHref(ord.tolovgoPayUrl)!}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition"
-                              >
-                                <CreditCard className="w-4 h-4" />
-                                <span>TolovGo orqali to&apos;lash</span>
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
-                              <button
-                                type="button"
-                                disabled={checkingPaymentOrder === ord.orderNumber}
-                                onClick={() => handleCheckTolovGoStatus(ord.orderNumber)}
-                                className="px-4 py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#EFE5D8] text-[#3B1B0B] border border-[#E0D2C1] text-[13px] font-semibold cursor-pointer disabled:opacity-60"
-                              >
-                                {checkingPaymentOrder === ord.orderNumber ? "Tekshirilmoqda..." : "Tekshirish"}
-                              </button>
-                            </div>
-                          )}
+                          {ord.paymentStatus !== "paid" &&
+                            !isCancelled &&
+                            ord.totalAmount > 0 &&
+                            (toSafeHref(ord.tolovgoPayUrl) ? (
+                              <div className="flex items-center gap-2">
+                                <a
+                                  href={toSafeHref(ord.tolovgoPayUrl)!}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition"
+                                >
+                                  <CreditCard className="w-4 h-4" />
+                                  <span>TolovGo orqali to&apos;lash</span>
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                                <button
+                                  type="button"
+                                  disabled={checkingPaymentOrder === ord.orderNumber}
+                                  onClick={() => handleCheckTolovGoStatus(ord.orderNumber)}
+                                  className="px-4 py-2.5 rounded-xl bg-[#FAF6F0] hover:bg-[#EFE5D8] text-[#3B1B0B] border border-[#E0D2C1] text-[13px] font-semibold cursor-pointer disabled:opacity-60"
+                                >
+                                  {checkingPaymentOrder === ord.orderNumber ? "Tekshirilmoqda..." : "Tekshirish"}
+                                </button>
+                              </div>
+                            ) : tolovgoConfigured && handleCreateTolovGoLink ? (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={checkingPaymentOrder === ord.orderNumber}
+                                  onClick={() => handleCreateTolovGoLink(ord.orderNumber)}
+                                  className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60"
+                                >
+                                  <CreditCard className="w-4 h-4" />
+                                  <span>
+                                    {checkingPaymentOrder === ord.orderNumber
+                                      ? "Tayyorlanmoqda..."
+                                      : "TolovGo to'lov havolasini yaratish"}
+                                  </span>
+                                </button>
+                              </div>
+                            ) : null)}
                         </div>
                       </div>
                     );
@@ -4038,30 +4053,29 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                 />
 
                 <div className="bg-white rounded-2xl p-6 border border-[#E6DACB] space-y-4">
-                  <h3 className="font-display text-xl font-semibold text-[#23140B] flex items-center gap-2">
-                    <Wallet className="w-5 h-5 text-[#4B2510]" />
-                    <span>Asosiy to&apos;lov usuli va Bildirishnomalar</span>
-                  </h3>
-                  <div className="flex flex-wrap gap-2">
-                    {ALLOWED_ONLINE_PAYMENTS.map((method) => (
-                      <button
-                        key={method}
-                        type="button"
-                        onClick={() => {
-                          setPaymentMethod(method);
-                          patchProfileFields({ preferredPayment: method });
-                          showToastMsg(`Asosiy to'lov usuli: ${method}`);
-                        }}
-                        className={`px-3.5 py-2.5 rounded-xl text-[12.5px] font-semibold border transition cursor-pointer inline-flex items-center gap-1.5 ${
-                          paymentMethod === method
-                            ? "bg-[#4B2510] text-white border-[#4B2510]"
-                            : "bg-[#FAF6F0] text-[#23140B] border-[#E0D2C1]"
-                        }`}
-                      >
-                        <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                        <span>{method}</span>
-                      </button>
-                    ))}
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-xl font-semibold text-[#23140B] flex items-center gap-2">
+                      <Wallet className="w-5 h-5 text-[#4B2510]" />
+                      <span>Yagona to&apos;lov tizimi va Bildirishnomalar</span>
+                    </h3>
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      {tolovgoConfigured ? "TolovGo faol" : "Ulangan"}
+                    </span>
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#4B2510] text-white space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CreditCard className="w-4 h-4 text-amber-200" />
+                        <span className="text-[14px] font-bold">{UNIFIED_PAYMENT_METHOD}</span>
+                      </div>
+                      <span className="text-[11.5px] text-amber-100">Yagona onlayn shlyuz</span>
+                    </div>
+                    <p className="text-[12px] text-amber-100/90">
+                      Ichidagi to&apos;lov tizimlari:{" "}
+                      <strong className="text-white">
+                        {TOLOVGO_GATEWAY_PROVIDERS.join(" · ")}
+                      </strong>
+                    </p>
                   </div>
 
                   <div className="pt-3 border-t border-[#F1E8DC] space-y-3">
@@ -4309,7 +4323,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               >
                 Ommaviy oferta
               </a>
-              <span>TolovGo.uz · Payme · Click · Uzum · Uzcard / Humo</span>
+              <span>TolovGo yagona to&apos;lov tizimi (Payme · Click · Uzum · Uzcard / Humo)</span>
             </div>
           </div>
         </div>

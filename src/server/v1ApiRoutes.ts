@@ -1,10 +1,11 @@
 import crypto from "crypto";
 import express from "express";
-import { and, desc, eq, lt, sql } from "drizzle-orm";
+import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   aiCakes,
   apiKeys,
+  auditLogs,
   banners,
   birthdayReminders,
   cartItems,
@@ -36,10 +37,25 @@ import {
   submitAiCakeQuoteApplication,
 } from "../lib/aiCakeService.ts";
 import { resolveLegalDocuments } from "../lib/legalDocuments.ts";
-import { matchesGiftAudience } from "../lib/cakeRules.ts";
-import { createAuthoritativeOrderForUser } from "../lib/orderService.ts";
+import {
+  matchesGiftAudience,
+  normalizeOnlinePaymentMethod,
+  TOLOVGO_GATEWAY_PROVIDERS,
+  UNIFIED_PAYMENT_METHOD,
+} from "../lib/cakeRules.ts";
+import {
+  awardOrderCompletionRewards,
+  createAuthoritativeOrderForUser,
+  createOrRefreshTolovGoLinkForOrder,
+  verifyAndFinalizeTolovGoPayment,
+} from "../lib/orderService.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
 import { getClientIp, MAX_MONEY_UZS } from "../lib/security.ts";
+import {
+  checkTolovGoPaymentStatus,
+  isTolovGoConfiguredAsync,
+  sanitizeStoreSettingsForClient,
+} from "../lib/tolovgo.ts";
 import {
   ensureTelegramWebhook,
   getTelegramBotUsername,
@@ -438,15 +454,24 @@ export function createV1ApiRouter() {
         };
       });
 
+      const tolovgoReady = await isTolovGoConfiguredAsync();
+
       res.json({
         ok: true,
         imageAiConfigured: Boolean(detectImageProvider()),
+        tolovgoConfigured: tolovgoReady,
+        paymentGateway: {
+          method: UNIFIED_PAYMENT_METHOD,
+          displayName: "TolovGo (Payme · Click · Uzum Bank · Uzcard · Humo)",
+          providersInside: [...TOLOVGO_GATEWAY_PROVIDERS],
+          configured: tolovgoReady,
+        },
         botUsername: getTelegramBotUsername() || null,
         categories: activeCategories,
         banners: activeBanners,
         restaurants: activeRestaurants,
         products: enrichedProducts,
-        storeSettings: settingsRows[0] || null,
+        storeSettings: sanitizeStoreSettingsForClient(settingsRows[0] || null),
         user: currentUser,
         favoriteProductIds: favoriteIds,
         cartItems: userCart,
@@ -884,7 +909,7 @@ export function createV1ApiRouter() {
         patch.favoriteFlavor = req.body.favoriteFlavor.trim().slice(0, 60) || null;
       }
       if (typeof req.body?.preferredPayment === "string" && req.body.preferredPayment.trim()) {
-        patch.preferredPayment = req.body.preferredPayment.trim().slice(0, 60);
+        patch.preferredPayment = normalizeOnlinePaymentMethod(req.body.preferredPayment);
       }
       if (typeof req.body?.notifyOrders === "boolean") {
         patch.notifyOrders = req.body.notifyOrders;
@@ -1215,14 +1240,29 @@ export function createV1ApiRouter() {
         publicOrigin: getOriginFromReq(req),
       });
 
-      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = result.order as any;
+      const safeOrder = result.order
+        ? (({ adminNote: _adminNote, attachmentsJson: _atts, ...safe }) => safe)(result.order as any)
+        : null;
       res.json({
         ok: true,
         order: safeOrder,
+        orderSaved: Boolean(result.orderSaved),
+        requiresPaymentRedirect: Boolean(result.requiresPaymentRedirect),
+        pendingOrder: result.pendingSession || null,
+        orderNumber: result.order?.orderNumber || result.pendingSession?.orderNumber || null,
+        totalAmount: result.order?.totalAmount ?? result.pendingSession?.totalAmount ?? 0,
+        deliveryFee: result.order?.deliveryFee ?? result.pendingSession?.deliveryFee ?? 0,
+        serviceFee: result.order?.serviceFee ?? result.pendingSession?.serviceFee ?? 0,
         bonusCoins: result.bonusCoins,
         pickupBonusAwarded: result.pickupBonusAwarded,
         payUrl: result.payUrl,
         tolovgoPayUrl: result.payUrl,
+        tolovgoOrderId:
+          result.order?.tolovgoOrderId || result.pendingSession?.tolovgoOrderId || null,
+        tolovgoConfigured: Boolean(result.tolovgoConfigured),
+        paymentMethod: UNIFIED_PAYMENT_METHOD,
+        paymentProviders: [...TOLOVGO_GATEWAY_PROVIDERS],
+        paymentError: result.paymentError || null,
       });
     } catch (error: any) {
       const status = Number(error?.statusCode || 500);
@@ -1230,6 +1270,90 @@ export function createV1ApiRouter() {
         ok: false,
         error: error?.message || "Buyurtma rasmiylashtirib bo'lmadi.",
       });
+    }
+  });
+
+  // Create or return TolovGo unified checkout URL for an unpaid order
+  router.post("/payments/tolovgo/create", requireApiKey("orders"), requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const orderRef = req.body?.orderNumber ?? req.body?.orderId;
+      if (orderRef === undefined || orderRef === null || String(orderRef).trim() === "") {
+        return res.status(400).json({ ok: false, error: "orderNumber yoki orderId majburiy." });
+      }
+      const result = await createOrRefreshTolovGoLinkForOrder({
+        orderIdOrNumber: orderRef,
+        userId: req.auth!.userId,
+        publicOrigin: getOriginFromReq(req),
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({
+          ok: false,
+          error: result.error || "TolovGo havolasini yaratib bo'lmadi.",
+          tolovgoConfigured: Boolean(result.tolovgoConfigured),
+        });
+      }
+      res.json({
+        ok: true,
+        orderNumber: result.orderNumber,
+        tolovgoOrderId: result.tolovgoOrderId || null,
+        payUrl: result.payUrl,
+        tolovgoPayUrl: result.payUrl,
+        tolovgoConfigured: Boolean(result.tolovgoConfigured),
+        paymentMethod: UNIFIED_PAYMENT_METHOD,
+        paymentProviders: [...TOLOVGO_GATEWAY_PROVIDERS],
+      });
+    } catch (err) {
+      console.error("V1 TolovGo create error:", err);
+      res.status(500).json({ ok: false, error: "TolovGo havolasini yaratib bo'lmadi." });
+    }
+  });
+
+  // Server-verified TolovGo payment status check for Android polling after Custom Tab checkout
+  router.get("/payments/tolovgo/status/:orderNumber", requireApiKey("orders"), requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const rawParam = decodeURIComponent(String(req.params.orderNumber || "")).trim();
+      const result = await verifyAndFinalizeTolovGoPayment({
+        orderNumber: rawParam,
+        userId: req.auth!.userId,
+        verificationSource: "android_v1_poll",
+        publicOrigin: getOriginFromReq(req),
+      });
+
+      if (!result.ok && result.statusCode >= 400) {
+        return res.status(result.statusCode).json({
+          ok: false,
+          paid: result.paid,
+          saved: result.saved,
+          orderNumber: result.orderNumber,
+          paymentStatus: result.paymentStatus,
+          payUrl: result.payUrl || null,
+          tolovgoPayUrl: result.payUrl || null,
+          tolovgoConfigured: result.tolovgoConfigured,
+          bonusCoins: result.bonusCoins,
+          error: result.error || "TolovGo to'lov holatini tekshirib bo'lmadi.",
+        });
+      }
+
+      const safeOrder = result.order
+        ? (({ adminNote: _adminNote, attachmentsJson: _atts, ...safe }) => safe)(result.order as any)
+        : null;
+
+      res.json({
+        ok: true,
+        paid: result.paid,
+        saved: result.saved,
+        orderNumber: result.orderNumber,
+        paymentStatus: result.paymentStatus,
+        paymentMethod: UNIFIED_PAYMENT_METHOD,
+        payUrl: result.payUrl || null,
+        tolovgoPayUrl: result.payUrl || null,
+        tolovgoConfigured: result.tolovgoConfigured,
+        bonusCoins: result.bonusCoins,
+        order: safeOrder,
+      });
+    } catch (err) {
+      console.error("V1 TolovGo status error:", err);
+      res.status(500).json({ ok: false, error: "TolovGo to'lov holatini tekshirib bo'lmadi." });
     }
   });
 

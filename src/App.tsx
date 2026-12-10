@@ -68,7 +68,6 @@ import RestaurantPortfolioView from "./components/RestaurantPortfolioView";
 import { downloadOfficialReceiptPdf } from "./lib/receiptPdf";
 import { toSafeHref } from "./lib/safeUrl";
 import {
-  ALLOWED_ONLINE_PAYMENTS,
   BIRTHDAY_EXTRAS,
   BIRTHDAY_INSCRIPTION_PRESETS,
   computeBirthdayExtrasSummary,
@@ -76,6 +75,8 @@ import {
   GIFT_RECIPIENT_OPTIONS,
   matchesGiftAudience,
   normalizeOnlinePaymentMethod,
+  TOLOVGO_GATEWAY_PROVIDERS,
+  UNIFIED_PAYMENT_METHOD,
   validateConfectioneryPrompt,
 } from "./lib/cakeRules";
 import { useAdaptiveViewport } from "./utils/useAdaptiveViewport";
@@ -316,7 +317,7 @@ export default function App() {
   const [birthdayReminders, setBirthdayReminders] = useState<BirthdayReminderRecord[]>([]);
   const [telegramContactSession, setTelegramContactSession] = useState<TelegramAuthSessionUI | null>(null);
   const [isCreatingContactLink, setIsCreatingContactLink] = useState<boolean>(false);
-  const [paymentMethod, setPaymentMethod] = useState<string>("TolovGo (Click · Payme · Uzum)");
+  const [paymentMethod, setPaymentMethod] = useState<string>(UNIFIED_PAYMENT_METHOD);
   const [deliverySpeed, setDeliverySpeed] = useState<
     "fast" | "medium" | "slow" | "scheduled" | "pickup"
   >("medium");
@@ -335,6 +336,15 @@ export default function App() {
   const [showCartBirthdayExtras, setShowCartBirthdayExtras] = useState<boolean>(false);
   const [tolovgoConfigured, setTolovgoConfigured] = useState<boolean>(false);
   const [checkingPaymentOrder, setCheckingPaymentOrder] = useState<string | null>(null);
+  const [pendingTolovGoCheckout, setPendingTolovGoCheckout] = useState<{
+    orderNumber: string;
+    subtotalAmount: number;
+    deliveryFee: number;
+    serviceFee: number;
+    totalAmount: number;
+    payUrl: string;
+  } | null>(null);
+  const [verifyingTolovGoReturn, setVerifyingTolovGoReturn] = useState<boolean>(false);
   const [isPlacingOrder, setIsPlacingOrder] = useState<boolean>(false);
   const [userAvatar, setUserAvatar] = useState<string>(DEFAULT_FOOD_IMAGE);
   const [bonusCoins, setBonusCoins] = useState<number>(0);
@@ -1197,7 +1207,68 @@ export default function App() {
       }
     }
 
+    const paidParam =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("paid")?.trim() || null
+        : null;
+    if (paidParam && typeof window !== "undefined") {
+      try {
+        window.history.replaceState({}, "", window.location.pathname || "/");
+      } catch {
+        // Ignore history restriction
+      }
+    }
+
+    const verifyReturnedPayment = async (orderCode: string, activeToken: string | null) => {
+      setVerifyingTolovGoReturn(true);
+      try {
+        const headers = buildAuthHeaders(activeToken || authTokenRef.current, false);
+        const res = await fetch(
+          `/api/payments/tolovgo/status/${encodeURIComponent(orderCode)}`,
+          { headers, credentials: "include" }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.paid && data.saved) {
+          setPendingTolovGoCheckout(null);
+          setCartItemsList([]);
+          setOrderAttachmentIds([]);
+          setUseBonusInCart(false);
+          setActiveCheckoutPromo(null);
+          setCustomerNote("");
+          setCakeInscription("");
+          setBirthdayExtras([]);
+          setShowCartBirthdayExtras(false);
+          await fetchBootstrap(activeToken || authTokenRef.current);
+          setActiveTab("orders");
+          showToastMsg(
+            `✅ To'lov tasdiqlandi! Buyurtma ${data.orderNumber || ""} saqlandi va tasdiqlandi.`
+          );
+        } else if (res.ok && !data.paid) {
+          if (data.payUrl && toSafeHref(data.payUrl)) {
+            setPendingTolovGoCheckout({
+              orderNumber: data.orderNumber || orderCode,
+              subtotalAmount: 0,
+              deliveryFee: 0,
+              serviceFee: 0,
+              totalAmount: 0,
+              payUrl: toSafeHref(data.payUrl)!,
+            });
+          }
+          showToastMsg("⚠️ To'lov amalga oshirilmadi yoki bekor qilindi. Buyurtma saqlanmadi.");
+        } else {
+          showToastMsg(
+            data.error || "To'lov tasdiqlanmadi. Buyurtma saqlanmadi."
+          );
+        }
+      } catch {
+        showToastMsg("To'lov holatini tekshirib bo'lmadi.");
+      } finally {
+        setVerifyingTolovGoReturn(false);
+      }
+    };
+
     const init = async () => {
+      let resolvedToken: string | null = null;
       if (tg?.initData) {
         try {
           const authRes = await fetch("/api/auth/telegram-webapp", {
@@ -1211,7 +1282,11 @@ export default function App() {
             applyAuthenticatedUser(authData.user, authData.token);
             setCanAccessAdmin(Boolean(authData.canAccessAdmin));
             setIsMasterAdmin(Boolean(authData.isMasterAdmin));
-            await fetchBootstrap(authData.token);
+            resolvedToken = authData.token || null;
+            await fetchBootstrap(resolvedToken);
+            if (paidParam) {
+              await verifyReturnedPayment(paidParam, resolvedToken);
+            }
             return;
           }
         } catch {
@@ -1219,10 +1294,63 @@ export default function App() {
         }
       }
       await fetchBootstrap(null);
+      if (paidParam) {
+        await verifyReturnedPayment(paidParam, authTokenRef.current);
+      }
     };
 
     init();
   }, []);
+
+  useEffect(() => {
+    if (!pendingTolovGoCheckout?.orderNumber) return;
+    let cancelled = false;
+
+    const pollPendingOrder = async () => {
+      if (cancelled) return;
+      try {
+        const token = authTokenRef.current || (hasCookieSessionRef.current ? "cookie-session" : null);
+        if (!token) return;
+        const res = await fetch(
+          `/api/payments/tolovgo/status/${encodeURIComponent(pendingTolovGoCheckout.orderNumber)}`,
+          { headers: buildAuthHeaders(token, false), credentials: "include" }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => ({}));
+        if (data.paid && data.saved) {
+          setPendingTolovGoCheckout(null);
+          setCartItemsList([]);
+          setOrderAttachmentIds([]);
+          setUseBonusInCart(false);
+          setActiveCheckoutPromo(null);
+          setCustomerNote("");
+          setCakeInscription("");
+          setBirthdayExtras([]);
+          setShowCartBirthdayExtras(false);
+          await fetchBootstrap(authTokenRef.current);
+          setActiveTab("orders");
+          showToastMsg(
+            `✅ To'lov tasdiqlandi! Buyurtma ${data.orderNumber || pendingTolovGoCheckout.orderNumber} avtomatik saqlandi!`
+          );
+        }
+      } catch {
+        // Ignore transient poll error
+      }
+    };
+
+    const interval = setInterval(pollPendingOrder, 4500);
+    const onFocus = () => {
+      if (!document.hidden) void pollPendingOrder();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [pendingTolovGoCheckout?.orderNumber]);
 
   const hasPendingQuoteOrActiveOrder =
     aiCakesList.some((c) => c.quoteStatus === "pending_quote") ||
@@ -2432,10 +2560,27 @@ export default function App() {
         `/api/payments/tolovgo/status/${encodeURIComponent(orderNumber)}`,
         { headers: buildAuthHeaders(token, false), credentials: "include" }
       );
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         if (typeof data.bonusCoins === "number") {
           setBonusCoins(data.bonusCoins);
+        }
+        if (data.paid && data.saved) {
+          setPendingTolovGoCheckout(null);
+          setCartItemsList([]);
+          setOrderAttachmentIds([]);
+          setUseBonusInCart(false);
+          setActiveCheckoutPromo(null);
+          setCustomerNote("");
+          setCakeInscription("");
+          setBirthdayExtras([]);
+          setShowCartBirthdayExtras(false);
+          await fetchBootstrap(authTokenRef.current);
+          setActiveTab("orders");
+          showToastMsg(
+            `✅ ${orderNumber} to'lovi TolovGo orqali tasdiqlandi! Buyurtma saqlandi va bonuslar hisobga tushdi.`
+          );
+          return;
         }
         setOrdersList((prev) =>
           prev.map((o) =>
@@ -2448,14 +2593,49 @@ export default function App() {
               : o
           )
         );
-        showToastMsg(
-          data.paymentStatus === "paid"
-            ? `${orderNumber} to'lovi TolovGo orqali tasdiqlandi! Bonuslar hisobga tushdi.`
-            : "To'lov hali tasdiqlanmadi. TolovGo havolasi orqali to'lang."
-        );
+        showToastMsg("To'lov hali tasdiqlanmadi. TolovGo orqali to'lanmasa buyurtma saqlanmaydi.");
+      } else {
+        showToastMsg(data.error || "To'lov holatini tekshirib bo'lmadi.");
       }
     } catch {
       showToastMsg("To'lov holatini tekshirib bo'lmadi.");
+    } finally {
+      setCheckingPaymentOrder(null);
+    }
+  };
+
+  const handleCreateTolovGoLink = async (orderNumber: string) => {
+    setCheckingPaymentOrder(orderNumber);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) return;
+      const res = await fetch("/api/payments/tolovgo/create", {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify({ orderNumber }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "TolovGo havolasini yaratib bo'lmadi.");
+        return;
+      }
+      if (data.payUrl) {
+        setOrdersList((prev) =>
+          prev.map((o) =>
+            o.orderNumber === orderNumber
+              ? {
+                  ...o,
+                  tolovgoOrderId: data.tolovgoOrderId || o.tolovgoOrderId,
+                  tolovgoPayUrl: data.payUrl,
+                }
+              : o
+          )
+        );
+        showToastMsg("TolovGo to'lov havolasi yaratildi! Endi 'TolovGo orqali to'lash' tugmasini bosing.");
+      }
+    } catch {
+      showToastMsg("TolovGo serveriga ulanib bo'lmadi.");
     } finally {
       setCheckingPaymentOrder(null);
     }
@@ -2532,7 +2712,45 @@ export default function App() {
         setBonusCoins(data.bonusCoins);
       }
 
-      if (data.order) {
+      // Payment-First Flow: redirect straight to TolovGo; NEVER save order or clear cart until payment succeeds!
+      if (data.requiresPaymentRedirect && data.payUrl) {
+        const safePayUrl = toSafeHref(data.payUrl);
+        if (!safePayUrl) {
+          showToastMsg("TolovGo to'lov havolasi yaroqsiz. Buyurtma saqlanmadi.");
+          return;
+        }
+        setPendingTolovGoCheckout({
+          orderNumber: data.pendingOrder?.orderNumber || "",
+          subtotalAmount: Number(data.pendingOrder?.subtotalAmount ?? cartSubtotal),
+          deliveryFee: Number(data.pendingOrder?.deliveryFee ?? deliveryFee),
+          serviceFee: Number(data.pendingOrder?.serviceFee ?? serviceFee),
+          totalAmount: Number(data.pendingOrder?.totalAmount ?? cartTotal),
+          payUrl: safePayUrl,
+        });
+
+        const tgWebApp = (window as any).Telegram?.WebApp;
+        const isEmbeddedIframe = (() => {
+          try {
+            return window.self !== window.top;
+          } catch {
+            return true;
+          }
+        })();
+
+        showToastMsg("TolovGo to'lov sahifasiga yo'naltirilmoqda...");
+        if (tgWebApp && typeof tgWebApp.openLink === "function") {
+          try {
+            tgWebApp.openLink(safePayUrl);
+          } catch {
+            window.location.assign(safePayUrl);
+          }
+        } else if (!isEmbeddedIframe) {
+          window.location.assign(safePayUrl);
+        }
+        return;
+      }
+
+      if (data.orderSaved && data.order) {
         const orderSummary = snapshotItems.map((i) => `${i.name} (${i.quantity} dona)`).join(", ");
         setOrdersList((prev) => [
           {
@@ -2546,7 +2764,7 @@ export default function App() {
             image: leadImage,
             deliveryAddress: data.order.deliveryAddress || userAddress,
             paymentMethod: data.order.paymentMethod || normalizeOnlinePaymentMethod(paymentMethod),
-            paymentStatus: data.order.paymentStatus || "pending",
+            paymentStatus: data.order.paymentStatus || "paid",
             tolovgoOrderId: data.order.tolovgoOrderId || null,
             tolovgoPayUrl: data.payUrl || data.order.tolovgoPayUrl || null,
             cakeInscription: data.order.cakeInscription || cakeInscription.trim() || null,
@@ -2561,29 +2779,23 @@ export default function App() {
           },
           ...prev,
         ]);
-      }
 
-      const giftAmt = Number(data.pickupBonusAwarded || 0);
-      showToastMsg(
-        data.payUrl
-          ? giftAmt > 0
-            ? `Buyurtma yaratildi! TolovGo to'lovi tasdiqlangach +${giftAmt.toLocaleString()} so'm bonus tushadi.`
-            : "Buyurtma yaratildi! TolovGo orqali onlayn to'lovni yakunlang."
-          : giftAmt > 0
-          ? data.rewardsPendingPayment
-            ? `Buyurtma qabul qilindi! O'zim olib ketaman bonusi (+${giftAmt.toLocaleString()} so'm) to'lov tasdiqlangach tushadi.`
-            : `Buyurtma qabul qilindi! O'zim olib ketaman bonusi: +${giftAmt.toLocaleString()} so'm sovg'a qo'shildi!`
-          : "Buyurtma muvaffaqiyatli yaratildi!"
-      );
-      setCartItemsList([]);
-      setOrderAttachmentIds([]);
-      setUseBonusInCart(false);
-      setActiveCheckoutPromo(null);
-      setCustomerNote("");
-      setCakeInscription("");
-      setBirthdayExtras([]);
-      setShowCartBirthdayExtras(false);
-      setActiveTab("orders");
+        const giftAmt = Number(data.pickupBonusAwarded || 0);
+        showToastMsg(
+          giftAmt > 0
+            ? `Buyurtma saqlandi! O'zim olib ketaman bonusi: +${giftAmt.toLocaleString()} so'm sovg'a qo'shildi!`
+            : "Buyurtma tasdiqlandi va saqlandi!"
+        );
+        setCartItemsList([]);
+        setOrderAttachmentIds([]);
+        setUseBonusInCart(false);
+        setActiveCheckoutPromo(null);
+        setCustomerNote("");
+        setCakeInscription("");
+        setBirthdayExtras([]);
+        setShowCartBirthdayExtras(false);
+        setActiveTab("orders");
+      }
     } catch {
       showToastMsg("Buyurtma yuborishda tarmoq xatosi");
     } finally {
@@ -3265,6 +3477,122 @@ export default function App() {
         </div>
       )}
 
+      {/* TolovGo Payment Verification / Checkout Redirect Modal */}
+      {(verifyingTolovGoReturn || pendingTolovGoCheckout) && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white w-full max-w-md rounded-[28px] p-6 shadow-2xl border border-emerald-200 space-y-4">
+            {verifyingTolovGoReturn ? (
+              <div className="py-6 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center mx-auto">
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                </div>
+                <h3 className="text-base font-black text-gray-900">
+                  TolovGo to&apos;lovi tekshirilmoqda...
+                </h3>
+                <p className="text-xs text-gray-600">
+                  To&apos;lov tasdiqlanishi bilan buyurtmangiz bazaga avtomatik saqlanadi.
+                </p>
+              </div>
+            ) : (
+              pendingTolovGoCheckout && (
+                <>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0">
+                        <CreditCard className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-black text-gray-900">
+                          TolovGo orqali to&apos;lash
+                        </h3>
+                        <p className="text-[11px] font-bold text-emerald-700">
+                          {pendingTolovGoCheckout.orderNumber} · Payme · Click · Uzum · Uzcard · Humo
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingTolovGoCheckout(null)}
+                      aria-label="Yopish"
+                      className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-600 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {pendingTolovGoCheckout.totalAmount > 0 && (
+                    <div className="bg-[#FAF6F0] rounded-2xl p-3.5 border border-[#E7D5C3] space-y-1.5 text-xs">
+                      <div className="flex justify-between text-gray-600">
+                        <span>Mahsulotlar:</span>
+                        <span className="font-bold text-gray-900 tabular-nums">
+                          {pendingTolovGoCheckout.subtotalAmount.toLocaleString()} so&apos;m
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-gray-600">
+                        <span>Yetkazib berish:</span>
+                        <span className="font-bold text-gray-900 tabular-nums">
+                          {pendingTolovGoCheckout.deliveryFee === 0
+                            ? "Bepul"
+                            : `${pendingTolovGoCheckout.deliveryFee.toLocaleString()} so'm`}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-gray-600">
+                        <span>Xizmat haqi:</span>
+                        <span className="font-bold text-gray-900 tabular-nums">
+                          {pendingTolovGoCheckout.serviceFee.toLocaleString()} so&apos;m
+                        </span>
+                      </div>
+                      <div className="pt-1.5 border-t border-dashed border-[#D8C5B0] flex justify-between items-center">
+                        <span className="font-extrabold text-[#5B2E10]">Jami to&apos;lov:</span>
+                        <span className="text-base font-black text-[#5B2E10] tabular-nums">
+                          {pendingTolovGoCheckout.totalAmount.toLocaleString()} so&apos;m
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 text-[11px] text-amber-900 leading-relaxed">
+                    <strong>Muhim qoida:</strong> Buyurtmangiz faqat TolovGo to&apos;lovi tasdiqlangandan so&apos;ng bazaga saqlanadi va tayyorlashga yuboriladi. To&apos;lov qilinmasa savatingiz o&apos;zgarmaydi va buyurtma yaratilmaydi.
+                  </div>
+
+                  <div className="space-y-2">
+                    <a
+                      href={pendingTolovGoCheckout.payUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-md transition"
+                    >
+                      <CreditCard className="w-4 h-4" />
+                      <span>TolovGo to&apos;lov sahifasiga o&apos;tish</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={checkingPaymentOrder === pendingTolovGoCheckout.orderNumber}
+                        onClick={() => handleCheckTolovGoStatus(pendingTolovGoCheckout.orderNumber)}
+                        className="py-2.5 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-[#5B2E10] text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                      >
+                        {checkingPaymentOrder === pendingTolovGoCheckout.orderNumber
+                          ? "Tekshirilmoqda..."
+                          : "To'lovni tekshirish"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingTolovGoCheckout(null)}
+                        className="py-2.5 px-3 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold cursor-pointer"
+                      >
+                        Bekor qilish
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )
+            )}
+          </div>
+        </div>
+      )}
+
       {isDesktop ? (
         <DesktopStorefront
           activeTab={activeTab}
@@ -3320,6 +3648,7 @@ export default function App() {
           tolovgoConfigured={tolovgoConfigured}
           checkingPaymentOrder={checkingPaymentOrder}
           handleCheckTolovGoStatus={handleCheckTolovGoStatus}
+          handleCreateTolovGoLink={handleCreateTolovGoLink}
           useBonusInCart={useBonusInCart}
           setUseBonusInCart={setUseBonusInCart}
           customerNote={customerNote}
@@ -5287,29 +5616,28 @@ export default function App() {
                     <div className="border-t border-gray-100 pt-3">
                       <div className="flex items-center justify-between mb-2">
                         <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">
-                          Onlayn to&apos;lov (TolovGo.uz)
+                          Yagona onlayn to&apos;lov tizimi
                         </p>
-                        <span className="text-[9.5px] font-semibold text-emerald-700">Xavfsiz to&apos;lov</span>
+                        <span className="text-[9.5px] font-semibold text-emerald-700">
+                          {tolovgoConfigured ? "TolovGo faol" : "Xavfsiz onlayn to'lov"}
+                        </span>
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        {ALLOWED_ONLINE_PAYMENTS.map((method) => (
-                          <button
-                            key={method}
-                            type="button"
-                            onClick={() => {
-                              setPaymentMethod(method);
-                              patchProfileFields({ preferredPayment: method });
-                            }}
-                            className={`px-3 py-2 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border transition cursor-pointer ${
-                              paymentMethod === method
-                                ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
-                                : "bg-[#FAF8F5] text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
-                            }`}
-                          >
-                            <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">{method}</span>
-                          </button>
-                        ))}
+                      <div className="p-3 rounded-2xl bg-[#5B2E10] text-white border border-[#5B2E10] shadow-xs space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <CreditCard className="w-4 h-4 shrink-0 text-amber-200" />
+                            <span className="text-xs font-extrabold">{UNIFIED_PAYMENT_METHOD}</span>
+                          </div>
+                          <span className="text-[10px] font-semibold text-amber-100">
+                            Tanlangan
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-amber-100/90 leading-snug">
+                          To&apos;lov oynasi ichida istalgan usulni tanlaysiz:{" "}
+                          <strong className="text-white">
+                            {TOLOVGO_GATEWAY_PROVIDERS.join(" · ")}
+                          </strong>
+                        </p>
                       </div>
                     </div>
 
@@ -5570,7 +5898,7 @@ export default function App() {
                       ) : (
                         <ShoppingBag className="w-4 h-4" />
                       )}
-                      <span>{isPlacingOrder ? "Saqlanmoqda..." : "Buyurtma Berish"}</span>
+                      <span>{isPlacingOrder ? "TolovGo yaratilmoqda..." : "TolovGo orqali to'lash"}</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                     <p className="text-[10px] text-center text-gray-500 pt-1 leading-relaxed">
@@ -5838,28 +6166,47 @@ export default function App() {
                             </div>
                           </div>
 
-                          {toSafeHref(ord.tolovgoPayUrl) && ord.paymentStatus !== "paid" && (
-                            <div className="flex items-center gap-2 pt-1">
-                              <a
-                                href={toSafeHref(ord.tolovgoPayUrl)!}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition"
-                              >
-                                <CreditCard className="w-3.5 h-3.5" />
-                                <span>TolovGo orqali to&apos;lash</span>
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                              <button
-                                type="button"
-                                disabled={checkingPaymentOrder === ord.orderNumber}
-                                onClick={() => handleCheckTolovGoStatus(ord.orderNumber)}
-                                className="px-3 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-[#5B2E10] border border-amber-200 text-[11px] font-bold cursor-pointer disabled:opacity-60"
-                              >
-                                {checkingPaymentOrder === ord.orderNumber ? "..." : "Tekshirish"}
-                              </button>
-                            </div>
-                          )}
+                          {ord.paymentStatus !== "paid" &&
+                            !isCancelled &&
+                            ord.totalAmount > 0 &&
+                            (toSafeHref(ord.tolovgoPayUrl) ? (
+                              <div className="flex items-center gap-2 pt-1">
+                                <a
+                                  href={toSafeHref(ord.tolovgoPayUrl)!}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition"
+                                >
+                                  <CreditCard className="w-3.5 h-3.5" />
+                                  <span>TolovGo orqali to&apos;lash</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                                <button
+                                  type="button"
+                                  disabled={checkingPaymentOrder === ord.orderNumber}
+                                  onClick={() => handleCheckTolovGoStatus(ord.orderNumber)}
+                                  className="px-3 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-[#5B2E10] border border-amber-200 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                                >
+                                  {checkingPaymentOrder === ord.orderNumber ? "..." : "Tekshirish"}
+                                </button>
+                              </div>
+                            ) : tolovgoConfigured ? (
+                              <div className="flex items-center gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  disabled={checkingPaymentOrder === ord.orderNumber}
+                                  onClick={() => handleCreateTolovGoLink(ord.orderNumber)}
+                                  className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                                >
+                                  <CreditCard className="w-3.5 h-3.5" />
+                                  <span>
+                                    {checkingPaymentOrder === ord.orderNumber
+                                      ? "Tayyorlanmoqda..."
+                                      : "TolovGo to'lov havolasini yaratish"}
+                                  </span>
+                                </button>
+                              </div>
+                            ) : null)}
                         </div>
                       );
                     })}
@@ -6717,32 +7064,28 @@ export default function App() {
                 </div>
               </div>
 
-              {/* To'lov usullari */}
+              {/* To'lov usuli */}
               <div className="bg-white rounded-[24px] p-4 border border-[#EADBC9] shadow-xs space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <Wallet className="w-4 h-4 text-[#6F3A17]" />
-                  <h4 className="text-xs font-black text-gray-900">Asosiy to'lov usuli</h4>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-[#6F3A17]" />
+                    <h4 className="text-xs font-black text-gray-900">Yagona to&apos;lov tizimi</h4>
+                  </div>
+                  <span className="text-[10px] font-bold text-emerald-700">
+                    {tolovgoConfigured ? "Faol" : "Ulangan"}
+                  </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {ALLOWED_ONLINE_PAYMENTS.map((method) => (
-                    <button
-                      key={method}
-                      type="button"
-                      onClick={() => {
-                        setPaymentMethod(method);
-                        patchProfileFields({ preferredPayment: method });
-                        showToastMsg(`Asosiy to'lov usuli: ${method}`);
-                      }}
-                      className={`px-3 py-2 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border transition cursor-pointer ${
-                        paymentMethod === method
-                          ? "bg-[#5B2E10] text-white border-[#5B2E10] shadow-xs"
-                          : "bg-[#FAF8F5] text-gray-700 border-[#E7D5C3] hover:bg-amber-50"
-                      }`}
-                    >
-                      <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{method}</span>
-                    </button>
-                  ))}
+                <div className="p-3 rounded-2xl bg-[#5B2E10] text-white space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <CreditCard className="w-4 h-4 text-amber-200" />
+                      <span className="text-xs font-extrabold">{UNIFIED_PAYMENT_METHOD}</span>
+                    </div>
+                    <span className="text-[10px] font-semibold text-amber-100">Asosiy tizim</span>
+                  </div>
+                  <p className="text-[10.5px] text-amber-100/90 leading-snug">
+                    Ichida Payme, Click, Uzum Bank, Uzcard va Humo mavjud.
+                  </p>
                 </div>
               </div>
 

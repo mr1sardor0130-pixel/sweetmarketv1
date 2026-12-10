@@ -310,8 +310,8 @@ export async function buildAndroidApiDocx(opts: BuildDocxOptions): Promise<Buffe
               ["GET /api/v1/me", "Authorization: Bearer", "Joriy foydalanuvchi profili, bonus tangalari va manzili."],
               [
                 "PATCH /api/v1/me",
-                "{ firstName, phone, birthDate, address, favoriteFlavor, preferredPayment, onboardingCompleted }",
-                "Mijoz profili va tug'ilgan kun ma'lumotlarini yangilash.",
+                "{ firstName, phone, birthDate, address, favoriteFlavor, preferredPayment?, onboardingCompleted }",
+                "Mijoz profilini yangilash. Onlayn to'lov usuli serverda avtomatik ravishda yagona 'TolovGo' ga normallashtiriladi.",
               ],
             ]
           ),
@@ -329,15 +329,57 @@ export async function buildAndroidApiDocx(opts: BuildDocxOptions): Promise<Buffe
               ["GET /api/v1/orders", "Authorization: Bearer", "Mijozning barcha buyurtmalari tarixi va holatlari."],
               [
                 "POST /api/v1/orders",
-                "{ items, deliverySpeed, scheduledDate, scheduledTimeSlot, deliveryAddress, phone, paymentMethod, useBonus, promoCode, cakeInscription, birthdayExtras }",
-                "Server tomonida qat'iy narx hisoblaydi (AI tort uchun 3+ soat tekshiruvi bilan), buyurtma yaratadi va TolovGo havolasini qaytaradi.",
+                "{ items, deliverySpeed, scheduledDate, scheduledTimeSlot, deliveryAddress, phone, paymentMethod: 'TolovGo', useBonus, promoCode, cakeInscription, birthdayExtras }",
+                "Server bazadan mahsulot + yetkazish + xizmat haqini hisoblab TolovGo invoice yaratadi (orderSaved=false) va tolovgoPayUrl qaytaradi. To'lov qilinmaguncha buyurtma bazaga saqlanmaydi!",
               ],
               ["GET /api/v1/orders/:id/receipt", "Authorization: Bearer", "Fiskal QR-kodli rasmiy chek ma'lumotlari (JSON)."],
               ["POST /api/v1/orders/:id/cancel", "{ reason? }", "Kutilayotgan buyurtmani bekor qilish."],
             ]
           ),
 
-          heading1("5. AI Tort Studiyasi va Eslatmalar (Scopes: ai_cake, reminders)"),
+          heading1("5. Yagona TolovGo To'lov Tizimi va Webhook Xavfsizlik Qoidalari"),
+          bodyPara(
+            "SweetMarket veb-sayti va Kotlin Android ilovasida barcha onlayn to'lovlar FAQAT yagona TolovGo tizimi orqali amalga oshiriladi. Ilova UI qismida Payme, Click, Uzum Bank, Uzcard yoki Humo uchun alohida tugmalar chiqarmang — mijoz 'TolovGo orqali to'lash' tugmasini bosganda ochiladigan TolovGo sahifasining ichida barcha mahalliy to'lov usullari mavjud bo'ladi. QAT'IY QOIDA: To'lov yaratilgandan so'ng mijoz darhol tolovgoPayUrl sahifasiga o'tkaziladi; to'lov qilinmasa buyurtma bazaga saqlanmaydi va savat o'chirilmaydi!"
+          ),
+          makeTable(
+            ["Metod va URL", "Body / Parametrlar", "Vazifasi"],
+            [
+              [
+                "POST /api/v1/payments/tolovgo/create",
+                "{ orderNumber } yoki { orderId }",
+                "Faol to'lov sessiyasi yoki to'lanmagan buyurtma uchun TolovGo havolasini (payUrl, tolovgoOrderId) qaytaradi.",
+              ],
+              [
+                "GET /api/v1/payments/tolovgo/status/:orderNumber",
+                "Authorization: Bearer",
+                "Mijoz TolovGo oynasidan qaytgach to'lov holati va summasini server-to-server tekshiradi. To'lov tasdiqlansa server buyurtmani bazaga saqlaydi (saved=true, paid=true), savatni tozalaydi va bonus/keshbekni yozadi; to'lanmasa saved=false qaytadi.",
+              ],
+              [
+                "GET/POST /api/payments/tolovgo/webhook",
+                "TolovGo Server -> SweetMarket",
+                "TolovGo serveridan keladigan gibrid himoyali rasmiy webhook callback (Admin paneldan sozlanadi).",
+              ],
+            ]
+          ),
+          heading2("5.1 Webhook Gibrid Xavfsizlik va Anti-Hacker Qoidalari"),
+          bodyPara(
+            "1) Admin Panelda Secret Key, Merchant ID, API Key va Ruxsat etilgan Webhook Domeni (sukut bo'yicha tolovgo.uz) shifrlangan holda saqlanadi.",
+            "Sozlash: "
+          ),
+          bodyPara(
+            "2) Agar webhook so'rovi Secret Key (X-TolovGo-Signature, X-Webhook-Secret yoki HMAC-SHA256) bilan kelsa — kalit timing-safe usulda tekshiriladi; noto'g'ri bo'lsa HTTP 401 qaytariladi.",
+            "Kalit tekshiruvi: "
+          ),
+          bodyPara(
+            "3) Agar webhook so'rovi kalitsiz (secret key'siz) kelsa — CORS Origin / Referer yoki server DNS IP manzili Admin panelda belgilangan TolovGo domeniga (tolovgo.uz / api.tolovgo.uz / pay.tolovgo.uz) qat'iy mos kelishi shart; aks holda HTTP 403 qaytariladi (wildcard * ishlatilmaydi).",
+            "Domen & CORS himoyasi: "
+          ),
+          bodyPara(
+            "4) Vaqtinchalik to'lov sessiyasi (checkout_sessions) server HMAC-SHA256 imzosi bilan muhrlanadi. Webhook yoki Android tekshiruvi kelganda server TolovGo API bilan qayta bog'lanib status='paid' va summa >= DB totalAmount ekanini tasdiqlagandan keyingina buyurtmani atomik qulf bilan saqlaydi (ikki marta bonus/promo ishlatish bloklanadi).",
+            "To'lovsiz saqlanmaydi: "
+          ),
+
+          heading1("6. AI Tort Studiyasi va Eslatmalar (Scopes: ai_cake, reminders)"),
           makeTable(
             ["Metod va URL", "Body / Parametrlar", "Natija"],
             [
@@ -358,8 +400,8 @@ export async function buildAndroidApiDocx(opts: BuildDocxOptions): Promise<Buffe
             ]
           ),
 
-          heading1("6. Kotlin Android (OkHttp3 + Retrofit2) Tayyor Integratsiya Kodi"),
-          bodyPara("Quyidagi kodni Android Studio loyihangizga nusxalab qo'shishingiz mumkin:"),
+          heading1("7. Kotlin Android (OkHttp3 + Retrofit2 + TolovGo) Tayyor Integratsiya Kodi"),
+          bodyPara("Quyidagi interceptor va TolovGo checkout kodini Android Studio loyihangizga qo'shing:"),
           codeBlock([
             "import okhttp3.Interceptor",
             "import okhttp3.OkHttpClient",
@@ -401,7 +443,7 @@ export async function buildAndroidApiDocx(opts: BuildDocxOptions): Promise<Buffe
             "}",
           ]),
           codeBlock([
-            "// Retrofit Builder:",
+            "// Retrofit Builder & TolovGo Yagona To'lov Oqimi:",
             "val client = OkHttpClient.Builder()",
             "    .addInterceptor(SweetMarketSecurityInterceptor(tokenProvider = { prefs.getString(\"token\", null) }))",
             "    .build()",
@@ -411,6 +453,12 @@ export async function buildAndroidApiDocx(opts: BuildDocxOptions): Promise<Buffe
             "    .client(client)",
             "    .addConverterFactory(GsonConverterFactory.create())",
             "    .build()",
+            "",
+            "// 1) Buyurtmada paymentMethod = \"TolovGo\" yuboring -> response.tolovgoPayUrl qaytadi.",
+            "// 2) TolovGo sahifasini Chrome Custom Tabs bilan oching (Payme/Click/Uzum/Uzcard/Humo ichida):",
+            "// val customTabs = CustomTabsIntent.Builder().build()",
+            "// customTabs.launchUrl(context, Uri.parse(payUrl))",
+            "// 3) Foydalanuvchi ilovaga qaytgach GET /api/v1/payments/tolovgo/status/{orderNumber} chaqiring!",
           ]),
         ],
       },

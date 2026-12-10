@@ -68,6 +68,8 @@ import {
 import {
   awardOrderCompletionRewards,
   createAuthoritativeOrderForUser,
+  createOrRefreshTolovGoLinkForOrder,
+  verifyAndFinalizeTolovGoPayment,
 } from "../lib/orderService.ts";
 import {
   applySecurityHeaders,
@@ -76,7 +78,14 @@ import {
   parseStrictInt,
 } from "../lib/security.ts";
 import { resolveLegalDocuments } from "../lib/legalDocuments.ts";
-import { checkTolovGoPaymentStatus, isTolovGoConfigured } from "../lib/tolovgo.ts";
+import {
+  checkTolovGoPaymentStatus,
+  getTolovGoRuntimeConfig,
+  isTolovGoConfiguredAsync,
+  sanitizeStoreSettingsForClient,
+  setTolovGoCorsHeaders,
+  verifyTolovGoWebhookSecurity,
+} from "../lib/tolovgo.ts";
 import {
   ensureTelegramWebhook,
   escapeTelegramHtml,
@@ -119,7 +128,16 @@ export function createApiApp() {
   const app = express();
   app.set("trust proxy", true);
   app.use(applySecurityHeaders);
-  app.use(express.json({ limit: "10mb" }));
+  app.use(
+    express.json({
+      limit: "10mb",
+      verify: (req: any, _res, buf) => {
+        if (buf && buf.length > 0) {
+          req.rawBody = buf.toString("utf8");
+        }
+      },
+    })
+  );
   startBirthdayReminderScheduler();
 
   const partnerApplyLimiter = createRateLimiter({
@@ -572,7 +590,7 @@ export function createApiApp() {
         dbConnected: true,
         blobConfigured: isBlobConfigured(),
         telegramConfigured: isTelegramConfigured(),
-        tolovgoConfigured: isTolovGoConfigured(),
+        tolovgoConfigured: await isTolovGoConfiguredAsync(),
         imageAiConfigured: Boolean(imageProvider),
         imageProvider,
         botUsername: getTelegramBotUsername() || null,
@@ -580,7 +598,7 @@ export function createApiApp() {
         categories: activeCategories,
         banners: activeBanners,
         restaurants: activeRestaurants,
-        storeSettings: settingsRows[0] || null,
+        storeSettings: sanitizeStoreSettingsForClient(settingsRows[0] || null),
         user: sanitizeUser(currentUser),
         canAccessAdmin: adminFlags.canAccessAdmin,
         isMasterAdmin: adminFlags.isMasterAdmin,
@@ -700,7 +718,7 @@ export function createApiApp() {
         dbConnected: true,
         products: enrichedProducts,
         restaurants: activeRestaurants,
-        storeSettings: settingsRows[0] || null,
+        storeSettings: sanitizeStoreSettingsForClient(settingsRows[0] || null),
         cartItems: userCart,
         orders: userOrders,
         aiCakes: userAiCakes,
@@ -1570,11 +1588,15 @@ export function createApiApp() {
         publicOrigin: getOriginFromReq(req),
       });
 
-      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrderForCustomer } =
-        result.order as any;
+      const safeOrderForCustomer = result.order
+        ? (({ adminNote: _adminNote, attachmentsJson: _atts, ...safe }) => safe)(result.order as any)
+        : null;
 
       res.json({
         order: safeOrderForCustomer,
+        orderSaved: Boolean(result.orderSaved),
+        requiresPaymentRedirect: Boolean(result.requiresPaymentRedirect),
+        pendingOrder: result.pendingSession || null,
         bonusCoins: result.bonusCoins,
         pickupBonusAwarded: result.pickupBonusAwarded,
         earnedCashback: result.earnedCashback,
@@ -1592,7 +1614,17 @@ export function createApiApp() {
     }
   });
 
-  // TolovGo Server-Verified Callback (GET or POST from pay.tolovgo.uz)
+  // TolovGo Strict CORS Preflight for Callback & Webhook
+  const handleTolovGoWebhookOptions = async (req: express.Request, res: express.Response) => {
+    const cfg = await getTolovGoRuntimeConfig();
+    const matchedOrigin = setTolovGoCorsHeaders(req, res, cfg.webhookDomain);
+    if (!matchedOrigin) {
+      return res.status(403).end();
+    }
+    return res.status(204).end();
+  };
+
+  // TolovGo Hybrid-Verified Callback & Webhook (GET or POST from pay.tolovgo.uz / configured domain)
   const handleTolovGoCallback = async (req: express.Request, res: express.Response) => {
     try {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
@@ -1600,11 +1632,33 @@ export function createApiApp() {
         return res.status(503).json({ ok: false, error: "Database unavailable" });
       }
       const db = getDb();
+      const cfg = await getTolovGoRuntimeConfig();
+      const sec = await verifyTolovGoWebhookSecurity(req, res, cfg);
+      if (!sec.ok) {
+        await db
+          .insert(auditLogs)
+          .values({
+            actor: "Security",
+            action: "tolovgo_webhook_blocked",
+            entityType: "payments",
+            entityId: "tolovgo",
+            details: `${sec.reason} (origin=${req.get("origin") || "-"}, referer=${req.get("referer") || "-"})`,
+          })
+          .catch(() => {});
+        return res.status(sec.status).json({ ok: false, error: sec.reason });
+      }
+
+      const rawNote = typeof req.body?.note === "string" ? req.body.note : "";
+      const noteOrderMatch = rawNote.match(/#SW-\d{6}/i);
       const rawOrderNum =
         typeof req.query?.order === "string"
           ? req.query.order.trim()
           : typeof req.body?.order === "string"
           ? req.body.order.trim()
+          : typeof req.body?.order_number === "string"
+          ? req.body.order_number.trim()
+          : noteOrderMatch
+          ? noteOrderMatch[0]
           : "";
       const rawTolovgoId =
         typeof req.query?.order_id === "string"
@@ -1615,201 +1669,106 @@ export function createApiApp() {
           ? String(req.body.id).trim()
           : "";
 
-      let orderRow: any = null;
-      if (rawTolovgoId) {
-        const rows = await db
-          .select()
-          .from(orders)
-          .where(eq(orders.tolovgoOrderId, rawTolovgoId))
-          .limit(1);
-        orderRow = rows[0] || null;
-      }
-      if (!orderRow && rawOrderNum) {
-        const normalizedNum = rawOrderNum.startsWith("#") ? rawOrderNum : `#${rawOrderNum}`;
-        const rows = await db
-          .select()
-          .from(orders)
-          .where(eq(orders.orderNumber, normalizedNum))
-          .limit(1);
-        orderRow = rows[0] || null;
-      }
+      const result = await verifyAndFinalizeTolovGoPayment({
+        orderNumber: rawOrderNum || null,
+        tolovgoOrderId: rawTolovgoId || null,
+        verificationSource: sec.mode,
+        publicOrigin: getOriginFromReq(req),
+      });
 
-      if (!orderRow) {
-        return res.status(404).json({ ok: false, error: "Buyurtma topilmadi." });
-      }
-
-      if (orderRow.status === "cancelled" || orderRow.paymentStatus === "refunded") {
-        return res.status(400).json({ ok: false, paid: false, error: "Buyurtma bekor qilingan." });
-      }
-
-      if (orderRow.paymentStatus === "paid") {
-        await awardOrderCompletionRewards(orderRow.id);
-        return res.json({ ok: true, paid: true, orderNumber: orderRow.orderNumber });
-      }
-
-      // Strictly bind callback verification ONLY to server-issued orderRow.tolovgoOrderId
-      if (!orderRow.tolovgoOrderId) {
-        return res.status(400).json({ ok: false, paid: false, error: "TolovGo invoice ID biriktirilmagan." });
-      }
-      if (rawTolovgoId && rawTolovgoId !== String(orderRow.tolovgoOrderId)) {
-        await db.insert(auditLogs).values({
-          actor: "Security",
-          action: "payment_id_mismatch",
-          entityType: "orders",
-          entityId: String(orderRow.id),
-          details: `${orderRow.orderNumber}: kelgan order_id (${rawTolovgoId}) kutilgan (${orderRow.tolovgoOrderId}) bilan mos emas`,
+      if (!result.ok) {
+        return res.status(result.statusCode).json({
+          ok: false,
+          paid: result.paid,
+          saved: result.saved,
+          error: result.error || "To'lovni tasdiqlab bo'lmadi.",
         });
-        return res.status(403).json({ ok: false, paid: false, error: "To'lov invoice ID mos kelmadi." });
-      }
-
-      const verifyId = String(orderRow.tolovgoOrderId);
-      const verified = await checkTolovGoPaymentStatus(verifyId);
-      if (verified.ok && verified.paid) {
-        const expectedAmount = Math.round(Number(orderRow.totalAmount || 0));
-        const verifiedAmount = verified.amount != null ? Math.round(Number(verified.amount)) : null;
-
-        if (verifiedAmount === null || !Number.isFinite(verifiedAmount) || verifiedAmount < expectedAmount) {
-          await db.insert(auditLogs).values({
-            actor: "Security",
-            action: "payment_amount_mismatch",
-            entityType: "orders",
-            entityId: String(orderRow.id),
-            details: `${orderRow.orderNumber}: TolovGo summasi (${verifiedAmount ?? "null"} so'm) buyurtma summasidan (${expectedAmount} so'm) kam!`,
-          });
-          return res.status(400).json({
-            ok: false,
-            paid: false,
-            error: "To'lov summasi buyurtma summasiga mos kelmadi.",
-          });
-        }
-
-        // Atomic transition prevents concurrent duplicate notifications / reward crediting
-        const transitioned = await db
-          .update(orders)
-          .set({ paymentStatus: "paid", updatedAt: new Date() })
-          .where(and(eq(orders.id, orderRow.id), ne(orders.paymentStatus, "paid")))
-          .returning();
-
-        if (transitioned.length > 0) {
-          const rewardRes = await awardOrderCompletionRewards(orderRow.id);
-
-          await db.insert(auditLogs).values({
-            actor: "TolovGo",
-            action: "payment_verified",
-            entityType: "orders",
-            entityId: String(orderRow.id),
-            details: `${orderRow.orderNumber} to'lovi TolovGo orqali tasdiqlandi (${verifiedAmount.toLocaleString()} so'm)`,
-          });
-
-          const custRows = await db.select().from(users).where(eq(users.id, orderRow.userId)).limit(1);
-          if (custRows[0]?.telegramId && isTelegramConfigured()) {
-            const rewardNote =
-              rewardRes.credited && rewardRes.amount > 0
-                ? `\n🎁 <b>Bonus & Keshbek:</b> +${rewardRes.amount.toLocaleString()} so'm hisobingizga qo'shildi!`
-                : "";
-            await sendTelegramMessage(
-              custRows[0].telegramId,
-              `✅ <b>To'lov tasdiqlandi!</b>\nBuyurtma: <b>${escapeTelegramHtml(orderRow.orderNumber)}</b>\nSumma: <b>${expectedAmount.toLocaleString()} so'm</b> (TolovGo onlayn)${rewardNote}\n\nBuyurtmangiz tez orada tayyorlanadi!`
-            );
-          }
-        }
-
-        return res.json({ ok: true, paid: true, orderNumber: orderRow.orderNumber });
       }
 
       return res.json({
         ok: true,
-        paid: false,
-        status: verified.status || orderRow.paymentStatus,
-        orderNumber: orderRow.orderNumber,
+        paid: result.paid,
+        saved: result.saved,
+        status: result.paymentStatus,
+        orderNumber: result.orderNumber,
+        verificationMode: sec.mode,
       });
     } catch (error) {
       console.error("TolovGo callback error:", error);
       return res.status(500).json({ ok: false, error: "Callback tekshiruv xatosi." });
     }
   };
+  app.options("/api/payments/tolovgo/callback", handleTolovGoWebhookOptions);
   app.get("/api/payments/tolovgo/callback", paymentLimiter, handleTolovGoCallback);
   app.post("/api/payments/tolovgo/callback", paymentLimiter, handleTolovGoCallback);
+  app.options("/api/payments/tolovgo/webhook", handleTolovGoWebhookOptions);
+  app.get("/api/payments/tolovgo/webhook", paymentLimiter, handleTolovGoCallback);
+  app.post("/api/payments/tolovgo/webhook", paymentLimiter, handleTolovGoCallback);
 
-  // Authenticated client-facing check for TolovGo payment status
+  // Authenticated on-demand TolovGo pay link creation for existing unpaid order
+  app.post("/api/payments/tolovgo/create", requireAuth, paymentLimiter, async (req: AuthenticatedRequest, res) => {
+    try {
+      const orderRef = req.body?.orderNumber ?? req.body?.orderId ?? "";
+      const result = await createOrRefreshTolovGoLinkForOrder({
+        orderIdOrNumber: orderRef,
+        userId: req.auth!.userId,
+        publicOrigin: getOriginFromReq(req),
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({
+          error: result.error,
+          tolovgoConfigured: Boolean(result.tolovgoConfigured),
+        });
+      }
+      res.json(result);
+    } catch (error) {
+      console.error("TolovGo create link error:", error);
+      res.status(500).json({ error: "TolovGo to'lov havolasini yaratib bo'lmadi." });
+    }
+  });
+
+  // Authenticated client-facing check for TolovGo payment status (commits paid session to orders atomically)
   app.get("/api/payments/tolovgo/status/:orderNumber", requireAuth, paymentLimiter, async (req: AuthenticatedRequest, res) => {
     try {
-      await ensureDatabaseReady();
-      const db = getDb();
       const rawParam = decodeURIComponent(String(req.params.orderNumber || "")).trim();
-      const normalized = rawParam.startsWith("#") ? rawParam : `#${rawParam}`;
-      const rows = await db
-        .select()
-        .from(orders)
-        .where(and(eq(orders.orderNumber, normalized), eq(orders.userId, req.auth!.userId)))
-        .limit(1);
+      const result = await verifyAndFinalizeTolovGoPayment({
+        orderNumber: rawParam,
+        userId: req.auth!.userId,
+        verificationSource: "browser_return_poll",
+        publicOrigin: getOriginFromReq(req),
+      });
 
-      if (!rows.length) {
-        return res.status(404).json({ error: "Buyurtma topilmadi." });
+      if (!result.ok && result.statusCode === 404) {
+        return res.status(404).json({ error: result.error || "Buyurtma topilmadi." });
       }
-      let ord = rows[0];
-      let latestBonusCoins: number | null = null;
-
-      if (
-        ord.paymentStatus !== "paid" &&
-        ord.status !== "cancelled" &&
-        ord.tolovgoOrderId &&
-        isTolovGoConfigured()
-      ) {
-        const verified = await checkTolovGoPaymentStatus(ord.tolovgoOrderId);
-        const expectedAmount = Math.round(Number(ord.totalAmount || 0));
-        const verifiedAmount = verified.amount != null ? Math.round(Number(verified.amount)) : null;
-
-        if (verified.ok && verified.paid) {
-          if (verifiedAmount !== null && Number.isFinite(verifiedAmount) && verifiedAmount >= expectedAmount) {
-            const updated = await db
-              .update(orders)
-              .set({ paymentStatus: "paid", updatedAt: new Date() })
-              .where(and(eq(orders.id, ord.id), ne(orders.paymentStatus, "paid")))
-              .returning();
-            if (updated[0]) {
-              ord = updated[0];
-              await db.insert(auditLogs).values({
-                actor: "TolovGo",
-                action: "payment_verified",
-                entityType: "orders",
-                entityId: String(ord.id),
-                details: `${ord.orderNumber} to'lovi tekshiruv orqali tasdiqlandi (${verifiedAmount.toLocaleString()} so'm)`,
-              });
-            }
-          } else {
-            await db.insert(auditLogs).values({
-              actor: "Security",
-              action: "payment_amount_mismatch",
-              entityType: "orders",
-              entityId: String(ord.id),
-              details: `${ord.orderNumber}: status tekshiruvi summasi (${verifiedAmount ?? "null"}) < (${expectedAmount})`,
-            });
-          }
-        }
+      if (!result.ok && result.statusCode >= 400) {
+        return res.status(result.statusCode).json({
+          ok: false,
+          paid: result.paid,
+          saved: result.saved,
+          orderNumber: result.orderNumber,
+          paymentStatus: result.paymentStatus,
+          payUrl: result.payUrl || null,
+          tolovgoConfigured: result.tolovgoConfigured,
+          bonusCoins: result.bonusCoins,
+          error: result.error || "To'lov holatini tekshirib bo'lmadi.",
+        });
       }
 
-      if (ord.paymentStatus === "paid") {
-        const rewardRes = await awardOrderCompletionRewards(ord.id);
-        if (rewardRes.bonusCoins !== null) {
-          latestBonusCoins = rewardRes.bonusCoins;
-        }
-      }
-      if (latestBonusCoins === null) {
-        const uRows = await db
-          .select({ bonusCoins: users.bonusCoins })
-          .from(users)
-          .where(eq(users.id, req.auth!.userId))
-          .limit(1);
-        latestBonusCoins = uRows[0]?.bonusCoins ?? null;
-      }
+      const safeOrder = result.order
+        ? (({ adminNote: _adminNote, attachmentsJson: _atts, ...safe }) => safe)(result.order as any)
+        : null;
 
       res.json({
-        orderNumber: ord.orderNumber,
-        paymentStatus: ord.paymentStatus,
-        payUrl: ord.tolovgoPayUrl,
-        tolovgoConfigured: isTolovGoConfigured(),
-        bonusCoins: latestBonusCoins,
+        ok: true,
+        paid: result.paid,
+        saved: result.saved,
+        orderNumber: result.orderNumber,
+        paymentStatus: result.paymentStatus,
+        payUrl: result.payUrl || null,
+        tolovgoConfigured: result.tolovgoConfigured,
+        bonusCoins: result.bonusCoins,
+        order: safeOrder,
       });
     } catch (error) {
       console.error("TolovGo status check error:", error);

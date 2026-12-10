@@ -60,7 +60,12 @@ import {
   parseStrictInt,
 } from "../lib/security.ts";
 import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
-import { isTolovGoConfigured } from "../lib/tolovgo.ts";
+import {
+  buildAdminTolovGoSummary,
+  isTolovGoConfiguredAsync,
+  sanitizeStoreSettingsForClient,
+  sanitizeTolovGoWebhookDomain,
+} from "../lib/tolovgo.ts";
 import { sanitizeRestaurant } from "./partnerRoutes.ts";
 import {
   callTelegramBotApi,
@@ -757,7 +762,7 @@ export function createAdminRouter() {
         recentOrders: allOrders.slice(0, 8),
         recentAiCakes: allAiCakes.slice(0, 6),
         auditLogs: recentLogs,
-        settings: settingsRows[0] || null,
+        settings: settingsRows[0] ? sanitizeStoreSettingsForClient(settingsRows[0]) : null,
         security: {
           envAdminIdConfigured: getEnvAdminTelegramIds().length > 0,
           envPasscodeActive: Boolean((process.env.ADMIN_PASSCODE || "").trim()),
@@ -2259,17 +2264,23 @@ export function createAdminRouter() {
   });
 
   // Store Settings CRUD
-  router.get("/settings", async (_req, res) => {
+  router.get("/settings", async (req, res) => {
     try {
       await ensureDatabaseReady();
       const db = getDb();
       const rows = await db.select().from(storeSettings).limit(1);
       const row = rows[0] || null;
       const legal = resolveLegalDocuments(row);
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const origin = resolvePublicHttpsOrigin(host, proto);
+      const tolovgoSummary = buildAdminTolovGoSummary(row, origin);
+
       res.json({
         settings: row
           ? {
-              ...row,
+              ...sanitizeStoreSettingsForClient(row),
+              ...tolovgoSummary,
               resolvedPrivacyPolicyText: legal.privacyPolicyText,
               resolvedPublicOfferText: legal.publicOfferText,
             }
@@ -2440,6 +2451,41 @@ export function createAdminRouter() {
         patch.legalUpdatedAt = new Date();
       }
 
+      // TolovGo Gateway Credentials & Webhook Security Settings (encrypted at rest)
+      let tolovgoChanged = false;
+      if (typeof req.body?.tolovgoEnabled === "boolean") {
+        patch.tolovgoEnabled = req.body.tolovgoEnabled;
+        tolovgoChanged = true;
+      }
+      if (typeof req.body?.tolovgoMerchantId === "string") {
+        patch.tolovgoMerchantId = req.body.tolovgoMerchantId.trim().slice(0, 120) || null;
+        tolovgoChanged = true;
+      }
+      if (typeof req.body?.tolovgoWebhookDomain === "string") {
+        patch.tolovgoWebhookDomain = sanitizeTolovGoWebhookDomain(req.body.tolovgoWebhookDomain);
+        tolovgoChanged = true;
+      }
+      if (req.body?.clearTolovgoApiKey === true) {
+        patch.tolovgoApiKeyEncrypted = null;
+        tolovgoChanged = true;
+      } else if (typeof req.body?.tolovgoApiKey === "string") {
+        const rawKey = req.body.tolovgoApiKey.trim();
+        if (rawKey && !rawKey.includes("****") && !rawKey.includes("••••")) {
+          patch.tolovgoApiKeyEncrypted = encryptField(rawKey.slice(0, 260));
+          tolovgoChanged = true;
+        }
+      }
+      if (req.body?.clearTolovgoSecretKey === true) {
+        patch.tolovgoSecretKeyEncrypted = null;
+        tolovgoChanged = true;
+      } else if (typeof req.body?.tolovgoSecretKey === "string") {
+        const rawSec = req.body.tolovgoSecretKey.trim();
+        if (rawSec && !rawSec.includes("****") && !rawSec.includes("••••")) {
+          patch.tolovgoSecretKeyEncrypted = encryptField(rawSec.slice(0, 260));
+          tolovgoChanged = true;
+        }
+      }
+
       let updated;
       if (rows.length > 0) {
         updated = await db
@@ -2451,9 +2497,27 @@ export function createAdminRouter() {
         updated = await db.insert(storeSettings).values(patch as any).returning();
       }
 
-      await logAudit("Admin", "settings_updated", "store_settings", updated[0].id);
+      await logAudit(
+        "Admin",
+        tolovgoChanged ? "tolovgo_settings_updated" : "settings_updated",
+        "store_settings",
+        updated[0].id,
+        tolovgoChanged ? `TolovGo webhook domain: ${updated[0].tolovgoWebhookDomain}` : undefined
+      );
       const legal = resolveLegalDocuments(updated[0] || null);
-      res.json({ settings: updated[0], legal });
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const origin = resolvePublicHttpsOrigin(host, proto);
+      const tolovgoSummary = buildAdminTolovGoSummary(updated[0], origin);
+      res.json({
+        settings: {
+          ...sanitizeStoreSettingsForClient(updated[0]),
+          ...tolovgoSummary,
+          resolvedPrivacyPolicyText: legal.privacyPolicyText,
+          resolvedPublicOfferText: legal.publicOfferText,
+        },
+        legal,
+      });
     } catch (error) {
       console.error("Admin settings update error:", error);
       res.status(500).json({ error: "Sozlamalarni saqlab bo'lmadi." });
@@ -3133,7 +3197,7 @@ export function createAdminRouter() {
             stabilityConfigured: Boolean((process.env.STABILITY_API_KEY || "").trim()),
             geminiConfigured: Boolean((process.env.GEMINI_API_KEY || "").trim()),
           },
-          tolovgo: { configured: isTolovGoConfigured() },
+          tolovgo: { configured: await isTolovGoConfiguredAsync() },
           blobStorage: { configured: isBlobConfigured() },
           encryption: {
             aes256Active: true,

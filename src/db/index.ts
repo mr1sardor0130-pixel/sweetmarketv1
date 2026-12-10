@@ -90,7 +90,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         role TEXT NOT NULL DEFAULT 'customer',
         birth_date TEXT,
         favorite_flavor TEXT,
-        preferred_payment TEXT NOT NULL DEFAULT 'Payme',
+        preferred_payment TEXT NOT NULL DEFAULT 'TolovGo',
         notify_orders BOOLEAN NOT NULL DEFAULT TRUE,
         notify_promos BOOLEAN NOT NULL DEFAULT TRUE,
         is_blocked BOOLEAN NOT NULL DEFAULT FALSE,
@@ -102,7 +102,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
 
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date TEXT`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS favorite_flavor TEXT`;
-    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS preferred_payment TEXT NOT NULL DEFAULT 'Payme'`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS preferred_payment TEXT NOT NULL DEFAULT 'TolovGo'`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_orders BOOLEAN NOT NULL DEFAULT TRUE`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_promos BOOLEAN NOT NULL DEFAULT TRUE`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT FALSE`;
@@ -332,7 +332,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         promo_discount INTEGER NOT NULL DEFAULT 0,
         total_amount INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending',
-        payment_method TEXT NOT NULL DEFAULT 'Payme',
+        payment_method TEXT NOT NULL DEFAULT 'TolovGo',
         payment_status TEXT NOT NULL DEFAULT 'pending',
         delivery_address TEXT NOT NULL,
         phone TEXT,
@@ -354,7 +354,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS bonus_used INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_code TEXT`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_discount INTEGER NOT NULL DEFAULT 0`;
-    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'Payme'`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method TEXT NOT NULL DEFAULT 'TolovGo'`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'pending'`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS courier_name TEXT`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_note TEXT`;
@@ -368,6 +368,46 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS cashback_awarded INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS rewards_credited BOOLEAN NOT NULL DEFAULT FALSE`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS checkout_sessions (
+        id SERIAL PRIMARY KEY,
+        order_number TEXT NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        restaurant_id INTEGER REFERENCES restaurants(id) ON DELETE SET NULL,
+        items_json JSONB NOT NULL,
+        subtotal_amount INTEGER NOT NULL DEFAULT 0,
+        delivery_speed TEXT NOT NULL DEFAULT 'medium',
+        delivery_fee INTEGER NOT NULL DEFAULT 0,
+        scheduled_delivery_at TEXT,
+        pickup_bonus_awarded INTEGER NOT NULL DEFAULT 0,
+        cashback_awarded INTEGER NOT NULL DEFAULT 0,
+        service_fee INTEGER NOT NULL DEFAULT 0,
+        bonus_used INTEGER NOT NULL DEFAULT 0,
+        promo_code TEXT,
+        promo_discount INTEGER NOT NULL DEFAULT 0,
+        total_amount INTEGER NOT NULL,
+        payment_method TEXT NOT NULL DEFAULT 'TolovGo',
+        tolovgo_order_id TEXT NOT NULL,
+        tolovgo_pay_url TEXT NOT NULL,
+        cake_inscription TEXT,
+        birthday_extras_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        birthday_extras_total INTEGER NOT NULL DEFAULT 0,
+        delivery_address TEXT NOT NULL,
+        phone TEXT,
+        customer_note TEXT,
+        attachments_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        notify_telegram BOOLEAN NOT NULL DEFAULT TRUE,
+        integrity_sig TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'awaiting_payment',
+        committed_order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+        expires_at TIMESTAMP NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_checkout_sessions_tolovgo_id ON checkout_sessions (tolovgo_order_id)`;
+    await sql`CREATE INDEX IF NOT EXISTS idx_checkout_sessions_user_status ON checkout_sessions (user_id, status)`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS ai_cakes (
@@ -546,6 +586,11 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS android_api_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS android_min_version_code INTEGER NOT NULL DEFAULT 1`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS android_maintenance_message TEXT DEFAULT 'Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz.'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tolovgo_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tolovgo_merchant_id TEXT`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tolovgo_api_key_encrypted TEXT`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tolovgo_secret_key_encrypted TEXT`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tolovgo_webhook_domain TEXT NOT NULL DEFAULT 'tolovgo.uz'`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS media_files (

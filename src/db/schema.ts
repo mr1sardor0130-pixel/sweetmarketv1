@@ -26,7 +26,7 @@ export const users = pgTable("users", {
   isTotpEnabled: boolean("is_totp_enabled").notNull().default(false),
   birthDate: text("birth_date"),
   favoriteFlavor: text("favorite_flavor"),
-  preferredPayment: text("preferred_payment").notNull().default("TolovGo (Click · Payme · Uzum)"),
+  preferredPayment: text("preferred_payment").notNull().default("TolovGo"),
   notifyOrders: boolean("notify_orders").notNull().default(true),
   notifyPromos: boolean("notify_promos").notNull().default(true),
   onboardingCompleted: boolean("onboarding_completed").notNull().default(false),
@@ -236,7 +236,7 @@ export const orders = pgTable("orders", {
   promoDiscount: integer("promo_discount").notNull().default(0),
   totalAmount: integer("total_amount").notNull(),
   status: text("status").notNull().default("pending"), // pending | preparing | delivering | completed | cancelled
-  paymentMethod: text("payment_method").notNull().default("TolovGo (Click · Payme · Uzum)"),
+  paymentMethod: text("payment_method").notNull().default("TolovGo"),
   paymentStatus: text("payment_status").notNull().default("pending"), // pending | paid | refunded
   tolovgoOrderId: text("tolovgo_order_id"),
   tolovgoPayUrl: text("tolovgo_pay_url"),
@@ -250,6 +250,48 @@ export const orders = pgTable("orders", {
   adminNote: text("admin_note"),
   attachmentsJson: jsonb("attachments_json").$type<OrderAttachmentSnapshot[]>().notNull().default([]),
   telegramNotified: boolean("telegram_notified").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const checkoutSessions = pgTable("checkout_sessions", {
+  id: serial("id").primaryKey(),
+  orderNumber: text("order_number").notNull().unique(),
+  userId: integer("user_id")
+    .references(() => users.id, { onDelete: "cascade" })
+    .notNull(),
+  restaurantId: integer("restaurant_id").references(() => restaurants.id, {
+    onDelete: "set null",
+  }),
+  itemsJson: jsonb("items_json").$type<OrderItemSnapshot[]>().notNull(),
+  subtotalAmount: integer("subtotal_amount").notNull().default(0),
+  deliverySpeed: text("delivery_speed").notNull().default("medium"),
+  deliveryFee: integer("delivery_fee").notNull().default(0),
+  scheduledDeliveryAt: text("scheduled_delivery_at"),
+  pickupBonusAwarded: integer("pickup_bonus_awarded").notNull().default(0),
+  cashbackAwarded: integer("cashback_awarded").notNull().default(0),
+  serviceFee: integer("service_fee").notNull().default(0),
+  bonusUsed: integer("bonus_used").notNull().default(0),
+  promoCode: text("promo_code"),
+  promoDiscount: integer("promo_discount").notNull().default(0),
+  totalAmount: integer("total_amount").notNull(),
+  paymentMethod: text("payment_method").notNull().default("TolovGo"),
+  tolovgoOrderId: text("tolovgo_order_id").notNull(),
+  tolovgoPayUrl: text("tolovgo_pay_url").notNull(),
+  cakeInscription: text("cake_inscription"),
+  birthdayExtrasJson: jsonb("birthday_extras_json").$type<string[]>().notNull().default([]),
+  birthdayExtrasTotal: integer("birthday_extras_total").notNull().default(0),
+  deliveryAddress: text("delivery_address").notNull(),
+  phone: text("phone"),
+  customerNote: text("customer_note"),
+  attachmentsJson: jsonb("attachments_json").$type<OrderAttachmentSnapshot[]>().notNull().default([]),
+  notifyTelegram: boolean("notify_telegram").notNull().default(true),
+  integritySig: text("integrity_sig").notNull(),
+  status: text("status").notNull().default("awaiting_payment"), // awaiting_payment | processing | completed | expired | failed
+  committedOrderId: integer("committed_order_id").references(() => orders.id, {
+    onDelete: "set null",
+  }),
+  expiresAt: timestamp("expires_at").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -386,6 +428,11 @@ export const storeSettings = pgTable("store_settings", {
   androidMaintenanceMessage: text("android_maintenance_message").default(
     "Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz."
   ),
+  tolovgoEnabled: boolean("tolovgo_enabled").notNull().default(true),
+  tolovgoMerchantId: text("tolovgo_merchant_id"),
+  tolovgoApiKeyEncrypted: text("tolovgo_api_key_encrypted"),
+  tolovgoSecretKeyEncrypted: text("tolovgo_secret_key_encrypted"),
+  tolovgoWebhookDomain: text("tolovgo_webhook_domain").notNull().default("tolovgo.uz"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
