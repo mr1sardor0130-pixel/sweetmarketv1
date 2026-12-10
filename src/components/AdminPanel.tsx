@@ -59,6 +59,14 @@ import {
 } from "lucide-react";
 import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
 import { toSafeHref } from "../lib/safeUrl";
+import {
+  downloadProfessionalCsv,
+  formatDeliverySpeedUz,
+  formatOrderStatusUz,
+  formatPaymentStatusUz,
+  formatQuoteStatusUz,
+  formatUserRoleUz,
+} from "../lib/csvExport";
 
 type AdminSection =
   | "overview"
@@ -107,25 +115,6 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   api_system: "Android & API Tizimi (Kalitlar, Himoya & DOCX)",
   settings: "Tariflar, Xavfsizlik & Diagnostika",
 };
-
-function downloadCsvFile(filename: string, headers: string[], rows: (string | number | null | undefined)[][]) {
-  const escapeCell = (val: string | number | null | undefined) => {
-    const str = String(val ?? "").replace(/"/g, '""');
-    return `"${str}"`;
-  };
-  const csvContent =
-    "\uFEFF" +
-    [headers.map(escapeCell).join(","), ...rows.map((r) => r.map(escapeCell).join(","))].join("\n");
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
 
 export default function AdminPanel({
   onExitAdmin,
@@ -1588,7 +1577,35 @@ export default function AdminPanel({
 
                 {/* Real Audit Log */}
                 <div className="bg-white border border-slate-200 rounded-xl p-5">
-                  <h2 className="text-sm font-bold text-slate-900 mb-3">Tizim Harakatlari Jurnali</h2>
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <h2 className="text-sm font-bold text-slate-900">Tizim Harakatlari Jurnali</h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const logs = dashboard?.auditLogs || [];
+                        downloadProfessionalCsv({
+                          filename: `sweetmarket-audit-jurnali-${new Date().toISOString().slice(0, 10)}.csv`,
+                          title: "SWEETMARKET — TIZIM HARAKATLARI VA XAVFSIZLIK JURNALI",
+                          organization: "SweetMarket Admin CRM",
+                          filterSummary: "Oxirgi tizim hodisalari",
+                          columns: [
+                            { header: "Sana va vaqt", type: "date", value: (l: any) => l.createdAt },
+                            { header: "Ijrochi", type: "text", value: (l: any) => l.actor || "Tizim" },
+                            { header: "Harakat (Action)", type: "code", value: (l: any) => l.action },
+                            { header: "Bo'lim", type: "text", value: (l: any) => l.entityType || "-" },
+                            { header: "Ob'ekt ID", type: "code", value: (l: any) => l.entityId || "-" },
+                            { header: "Tafsilotlar", type: "text", value: (l: any) => l.details || "-" },
+                          ],
+                          rows: logs,
+                        });
+                        showToast("Tizim jurnali CSV fayliga eksport qilindi");
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>CSV</span>
+                    </button>
+                  </div>
                   <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
                     {(dashboard?.auditLogs || []).length === 0 ? (
                       <p className="text-xs text-slate-400 py-4 text-center">Yozuvlar yo'q</p>
@@ -1660,29 +1677,114 @@ export default function AdminPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      downloadCsvFile(
-                        `sweetmarket-orders-${new Date().toISOString().slice(0, 10)}.csv`,
-                        ["Raqam", "Sana", "Mijoz", "Telefon", "Manzil", "To'lov", "Holat", "Promokod", "Chegirma", "Bonus", "Jami (so'm)"],
-                        filteredOrders.map((o) => [
-                          o.orderNumber,
-                          new Date(o.createdAt).toLocaleString("uz-UZ"),
-                          o.customerName,
-                          o.phone || "",
-                          o.deliveryAddress,
-                          `${o.paymentMethod} (${o.paymentStatus})`,
-                          o.status,
-                          o.promoCode || "",
-                          o.promoDiscount || 0,
-                          o.bonusUsed || 0,
-                          o.totalAmount,
-                        ])
-                      );
-                      showToast("Buyurtmalar CSV fayliga eksport qilindi");
+                      const restMap = new Map(restaurants.map((r) => [r.id, r.name]));
+                      const statusLabels: Record<string, string> = {
+                        all: "Barchasi",
+                        pending: "Kutilmoqda",
+                        preparing: "Tayyorlanmoqda",
+                        delivering: "Yetkazilmoqda",
+                        completed: "Yetkazildi",
+                        cancelled: "Bekor qilingan",
+                      };
+                      downloadProfessionalCsv({
+                        filename: `sweetmarket-buyurtmalar-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: "SWEETMARKET — BUYURTMALAR REESTRI (CRM)",
+                        organization: "SweetMarket Admin CRM",
+                        filterSummary: `Holat: ${statusLabels[orderStatusFilter] || orderStatusFilter}${
+                          orderSearch.trim() ? ` | Qidiruv: "${orderSearch.trim()}"` : ""
+                        }`,
+                        columns: [
+                          { header: "Buyurtma №", type: "code", value: (o) => o.orderNumber },
+                          { header: "Sana va vaqt", type: "date", value: (o) => o.createdAt },
+                          { header: "Mijoz", type: "text", value: (o) => o.customerName },
+                          { header: "Telefon", type: "phone", value: (o) => o.phone },
+                          {
+                            header: "Telegram",
+                            type: "text",
+                            value: (o) => (o.customerTelegram ? `@${o.customerTelegram}` : "-"),
+                          },
+                          {
+                            header: "Hamkor do'kon",
+                            type: "text",
+                            value: (o) => (o.restaurantId ? restMap.get(o.restaurantId) || `#${o.restaurantId}` : "-"),
+                          },
+                          {
+                            header: "Tarkibi",
+                            type: "text",
+                            value: (o) =>
+                              Array.isArray(o.itemsJson)
+                                ? o.itemsJson.map((i: any) => `${i.name} ×${i.quantity}`).join("; ")
+                                : "-",
+                          },
+                          {
+                            header: "Yetkazish usuli",
+                            type: "text",
+                            value: (o) => formatDeliverySpeedUz(o.deliverySpeed),
+                          },
+                          {
+                            header: "Belgilangan vaqt",
+                            type: "text",
+                            value: (o) => o.scheduledDeliveryAt || "-",
+                          },
+                          { header: "Yetkazish manzili", type: "text", value: (o) => o.deliveryAddress },
+                          { header: "Kuryer", type: "text", value: (o) => o.courierName || "-" },
+                          {
+                            header: "Mahsulot summasi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => Number(o.subtotalAmount || 0),
+                          },
+                          {
+                            header: "Yetkazish haqi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => Number(o.deliveryFee || 0),
+                          },
+                          {
+                            header: "Xizmat haqi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => Number(o.serviceFee || 0),
+                          },
+                          { header: "Promokod", type: "code", value: (o) => o.promoCode || "-" },
+                          {
+                            header: "Promokod chegirma (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => Number(o.promoDiscount || 0),
+                          },
+                          {
+                            header: "Bonus ishlatildi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => Number(o.bonusUsed || 0),
+                          },
+                          {
+                            header: "Jami to'lov (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => Number(o.totalAmount || 0),
+                          },
+                          { header: "To'lov usuli", type: "text", value: (o) => o.paymentMethod },
+                          {
+                            header: "To'lov holati",
+                            type: "text",
+                            value: (o) => formatPaymentStatusUz(o.paymentStatus),
+                          },
+                          {
+                            header: "Buyurtma holati",
+                            type: "text",
+                            value: (o) => formatOrderStatusUz(o.status),
+                          },
+                        ],
+                        rows: filteredOrders,
+                      });
+                      showToast("Buyurtmalar professional CSV fayliga eksport qilindi");
                     }}
                     className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>CSV</span>
+                    <span>CSV Eksport</span>
                   </button>
                 </div>
               </div>
@@ -1864,21 +1966,70 @@ export default function AdminPanel({
                     className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
                   />
                 </div>
-                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
-                  {["Barchasi", ...categories.map((c) => c.name)].map((catName) => (
-                    <button
-                      key={catName}
-                      type="button"
-                      onClick={() => setProductCategoryFilter(catName)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap cursor-pointer ${
-                        productCategoryFilter === catName
-                          ? "bg-white text-slate-900 shadow-xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      {catName}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+                    {["Barchasi", ...categories.map((c) => c.name)].map((catName) => (
+                      <button
+                        key={catName}
+                        type="button"
+                        onClick={() => setProductCategoryFilter(catName)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition whitespace-nowrap cursor-pointer ${
+                          productCategoryFilter === catName
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {catName}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadProfessionalCsv({
+                        filename: `sweetmarket-mahsulotlar-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: "SWEETMARKET — MAHSULOTLAR KATALOGI VA OMBOR",
+                        organization: "SweetMarket Admin CRM",
+                        filterSummary: `Kategoriya: ${productCategoryFilter}${
+                          productSearch.trim() ? ` | Qidiruv: "${productSearch.trim()}"` : ""
+                        }`,
+                        columns: [
+                          { header: "ID", type: "integer", value: (p) => p.id },
+                          { header: "Mahsulot nomi", type: "text", value: (p) => p.name },
+                          { header: "Kategoriya", type: "text", value: (p) => p.category },
+                          { header: "Sotuvchi / Hamkor", type: "text", value: (p) => p.seller },
+                          { header: "Narx (so'm)", type: "currency", value: (p) => Number(p.price || 0) },
+                          { header: "Vazni / Hajmi", type: "text", value: (p) => p.weight || "-" },
+                          { header: "Tayyorlash vaqti", type: "text", value: (p) => p.prepTime || "-" },
+                          { header: "Ombor (ta)", type: "integer", sum: true, value: (p) => Number(p.stock || 0) },
+                          {
+                            header: "Sotilgan (ta)",
+                            type: "integer",
+                            sum: true,
+                            value: (p) => Number(p.salesCount || 0),
+                          },
+                          {
+                            header: "Taxminiy tushum (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (p) => Number(p.price || 0) * Number(p.salesCount || 0),
+                          },
+                          { header: "Reyting", type: "number", value: (p) => Number(p.rating || 0) },
+                          {
+                            header: "Holat",
+                            type: "text",
+                            value: (p) => (p.isActive ? "Faol" : "Yashirin"),
+                          },
+                        ],
+                        rows: filteredProducts,
+                      });
+                      showToast("Mahsulotlar katalogi CSV fayliga eksport qilindi");
+                    }}
+                    className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV Eksport</span>
+                  </button>
                 </div>
               </div>
 
@@ -2015,27 +2166,57 @@ export default function AdminPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      downloadCsvFile(
-                        `sweetmarket-customers-${new Date().toISOString().slice(0, 10)}.csv`,
-                        ["ID", "Ism", "Telegram", "Telefon", "Manzil", "Rol", "Buyurtmalar", "Jami Xarid", "Bonus"],
-                        filteredCustomers.map((c) => [
-                          c.id,
-                          `${c.firstName} ${c.lastName || ""}`.trim(),
-                          c.telegramUsername ? `@${c.telegramUsername}` : "",
-                          c.phone || "",
-                          c.address,
-                          c.role,
-                          c.ordersCount,
-                          c.totalSpent || 0,
-                          c.bonusCoins || 0,
-                        ])
-                      );
-                      showToast("Mijozlar CSV fayliga eksport qilindi");
+                      downloadProfessionalCsv({
+                        filename: `sweetmarket-mijozlar-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: "SWEETMARKET — MIJOZLAR VA FOYDALANUVCHILAR REESTRI",
+                        organization: "SweetMarket Admin CRM",
+                        filterSummary: customerSearch.trim()
+                          ? `Qidiruv: "${customerSearch.trim()}"`
+                          : "Barcha ro'yxatdan o'tgan foydalanuvchilar",
+                        columns: [
+                          { header: "Mijoz ID", type: "integer", value: (c) => c.id },
+                          {
+                            header: "F.I.Sh",
+                            type: "text",
+                            value: (c) => `${c.firstName || ""} ${c.lastName || ""}`.trim(),
+                          },
+                          {
+                            header: "Telegram",
+                            type: "text",
+                            value: (c) => (c.telegramUsername ? `@${c.telegramUsername}` : "-"),
+                          },
+                          { header: "Telegram ID", type: "code", value: (c) => c.telegramId || "-" },
+                          { header: "Telefon", type: "phone", value: (c) => c.phone },
+                          { header: "Manzil", type: "text", value: (c) => c.address || "-" },
+                          { header: "Rol", type: "text", value: (c) => formatUserRoleUz(c.role) },
+                          {
+                            header: "Buyurtmalar (ta)",
+                            type: "integer",
+                            sum: true,
+                            value: (c) => Number(c.ordersCount || 0),
+                          },
+                          {
+                            header: "Jami Xarid (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (c) => Number(c.totalSpent || 0),
+                          },
+                          {
+                            header: "Bonus Balansi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (c) => Number(c.bonusCoins || 0),
+                          },
+                          { header: "Ro'yxatdan o'tgan sana", type: "date", value: (c) => c.createdAt },
+                        ],
+                        rows: filteredCustomers,
+                      });
+                      showToast("Mijozlar bazasi professional CSV fayliga eksport qilindi");
                     }}
                     className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>CSV</span>
+                    <span>CSV Eksport</span>
                   </button>
                 </div>
               </div>
@@ -2668,6 +2849,95 @@ export default function AdminPanel({
                       </button>
                     ))}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (restaurantFilter === "applications") {
+                        downloadProfessionalCsv({
+                          filename: `sweetmarket-hamkor-arizalari-${new Date().toISOString().slice(0, 10)}.csv`,
+                          title: "SWEETMARKET — HAMKOR BO'LISH ARIZALARI REESTRI",
+                          organization: "SweetMarket Admin CRM",
+                          filterSummary: "Hamkor bo'ling arizalari",
+                          columns: [
+                            { header: "Ariza kodi", type: "code", value: (a) => a.applicationCode },
+                            { header: "Sana", type: "date", value: (a) => a.createdAt },
+                            { header: "Tashkilot turi", type: "text", value: (a) => a.entityType || "-" },
+                            { header: "Toifa", type: "text", value: (a) => a.partnerCategory || "-" },
+                            { header: "Brend nomi", type: "text", value: (a) => a.businessName },
+                            { header: "Yuridik nomi", type: "text", value: (a) => a.legalName || "-" },
+                            { header: "STIR (INN)", type: "code", value: (a) => a.stirInn || "-" },
+                            { header: "MFO", type: "code", value: (a) => a.mfo || "-" },
+                            { header: "Hisob raqam (H/R)", type: "code", value: (a) => a.bankAccount || "-" },
+                            { header: "Rahbar F.I.Sh", type: "text", value: (a) => a.ownerName || "-" },
+                            { header: "Telefon", type: "phone", value: (a) => a.phone },
+                            { header: "Shahar / Manzil", type: "text", value: (a) => a.cityAddress || "-" },
+                            {
+                              header: "Telegram",
+                              type: "text",
+                              value: (a) => (a.telegramUsername ? `@${a.telegramUsername}` : "-"),
+                            },
+                            {
+                              header: "Holat",
+                              type: "text",
+                              value: (a) =>
+                                a.status === "approved"
+                                  ? "Tasdiqlangan"
+                                  : a.status === "rejected"
+                                  ? "Rad etilgan"
+                                  : a.status === "contacted"
+                                  ? "Bog'lanildi"
+                                  : "Yangi ariza",
+                            },
+                            { header: "Admin izohi", type: "text", value: (a) => a.adminNote || "-" },
+                          ],
+                          rows: partnerApplications,
+                        });
+                        showToast("Hamkor arizalari CSV fayliga eksport qilindi");
+                      } else {
+                        const filteredRests = restaurants.filter((r) => {
+                          if (restaurantFilter === "pending_brand") return r.brandStatus === "pending";
+                          if (restaurantFilter === "verified") return Boolean(r.isVerified);
+                          return true;
+                        });
+                        downloadProfessionalCsv({
+                          filename: `sweetmarket-hamkorlar-${new Date().toISOString().slice(0, 10)}.csv`,
+                          title: "SWEETMARKET — HAMKOR QANDOLATXONALAR VA RESTORANLAR REESTRI",
+                          organization: "SweetMarket Admin CRM",
+                          filterSummary:
+                            restaurantFilter === "verified"
+                              ? "Faqat tasdiqlangan hamkorlar"
+                              : restaurantFilter === "pending_brand"
+                              ? "Brend tasdig'i kutilayotganlar"
+                              : "Barcha hamkorlar",
+                          columns: [
+                            { header: "ID", type: "integer", value: (r) => r.id },
+                            { header: "Hamkor nomi", type: "text", value: (r) => r.name },
+                            { header: "Slug / Havola", type: "code", value: (r) => `/partner/${r.slug}` },
+                            { header: "Toifa", type: "text", value: (r) => r.partnerCategory || "Restoran" },
+                            { header: "Yuridik nomi", type: "text", value: (r) => r.legalName || "-" },
+                            { header: "STIR (INN)", type: "code", value: (r) => r.stirInn || "-" },
+                            { header: "MFO", type: "code", value: (r) => r.mfo || "-" },
+                            { header: "Hisob raqam (H/R)", type: "code", value: (r) => r.bankAccount || "-" },
+                            { header: "QQS (%)", type: "percent", value: (r) => Number(r.vatRate || 0) },
+                            { header: "Telefon", type: "phone", value: (r) => r.phone },
+                            { header: "Manzil", type: "text", value: (r) => r.address || "-" },
+                            { header: "Ish vaqti", type: "text", value: (r) => r.workingHours || "-" },
+                            { header: "Kunlik quvvat", type: "integer", value: (r) => Number(r.prepCapacity || 0) },
+                            { header: "Reyting", type: "number", value: (r) => Number(r.rating || 0) },
+                            { header: "Tasdiqlangan", type: "boolean", value: (r) => Boolean(r.isVerified) },
+                            { header: "Faol", type: "boolean", value: (r) => Boolean(r.isActive) },
+                            { header: "Qo'shilgan sana", type: "date", value: (r) => r.createdAt },
+                          ],
+                          rows: filteredRests,
+                        });
+                        showToast("Hamkorlar reestri CSV fayliga eksport qilindi");
+                      }
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV Eksport</span>
+                  </button>
                 </div>
 
                 {restaurantFilter === "applications" ? (
@@ -3206,27 +3476,63 @@ export default function AdminPanel({
                 <button
                   type="button"
                   onClick={() => {
-                    downloadCsvFile(
-                      `sweetmarket-payouts-${new Date().toISOString().slice(0, 10)}.csv`,
-                      ["Hamkor", "Yuridik nomi", "STIR", "Buyurtmalar", "Jami savdo", "Komissiya", "Hamkor ulushi", "To'langan", "Qoldiq"],
-                      payoutSummaries.map((s) => [
-                        s.restaurantName,
-                        s.legalName,
-                        s.stirInn || "",
-                        s.ordersCount,
-                        s.grossSales,
-                        s.platformFees,
-                        s.netOwedTotal,
-                        s.paidTotal,
-                        s.balanceDue,
-                      ])
-                    );
-                    showToast("Hisob-kitob CSV fayliga eksport qilindi");
+                    downloadProfessionalCsv({
+                      filename: `sweetmarket-hamkor-balanslari-${new Date().toISOString().slice(0, 10)}.csv`,
+                      title: "SWEETMARKET — HAMKORLAR MOLIYAVIY HISOB-KITOB REESTRI",
+                      organization: "SweetMarket Moliya Bo'limi",
+                      filterSummary: "Joriy balans va o'tkazmalar holati",
+                      columns: [
+                        { header: "Hamkor", type: "text", value: (s) => s.restaurantName },
+                        { header: "Yuridik nomi", type: "text", value: (s) => s.legalName || "-" },
+                        { header: "STIR (INN)", type: "code", value: (s) => s.stirInn || "-" },
+                        { header: "MFO", type: "code", value: (s) => s.mfo || "-" },
+                        { header: "Hisob raqami (H/R)", type: "code", value: (s) => s.bankAccount || "-" },
+                        { header: "QQS (%)", type: "percent", value: (s) => Number(s.vatRate || 0) },
+                        {
+                          header: "Buyurtmalar (ta)",
+                          type: "integer",
+                          sum: true,
+                          value: (s) => Number(s.ordersCount || 0),
+                        },
+                        {
+                          header: "Jami savdo (so'm)",
+                          type: "currency",
+                          sum: true,
+                          value: (s) => Number(s.grossSales || 0),
+                        },
+                        {
+                          header: "Platforma haqi (so'm)",
+                          type: "currency",
+                          sum: true,
+                          value: (s) => Number(s.platformFees || 0),
+                        },
+                        {
+                          header: "Hamkor sof ulushi (so'm)",
+                          type: "currency",
+                          sum: true,
+                          value: (s) => Number(s.netOwedTotal || 0),
+                        },
+                        {
+                          header: "O'tkazilgan (so'm)",
+                          type: "currency",
+                          sum: true,
+                          value: (s) => Number(s.paidTotal || 0),
+                        },
+                        {
+                          header: "Qoldiq qarzdorlik (so'm)",
+                          type: "currency",
+                          sum: true,
+                          value: (s) => Number(s.balanceDue || 0),
+                        },
+                      ],
+                      rows: payoutSummaries,
+                    });
+                    showToast("Hamkor hisob-kitob reestri CSV fayliga eksport qilindi");
                   }}
                   className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>CSV Eksport</span>
+                  <span>Reestr CSV</span>
                 </button>
               </div>
 
@@ -3291,8 +3597,40 @@ export default function AdminPanel({
               </div>
 
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200 font-bold text-xs text-slate-800">
-                  O&apos;tkazilgan To&apos;lovlar Tarixi ({payoutRecords.length})
+                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <span className="font-bold text-xs text-slate-800">
+                    O&apos;tkazilgan To&apos;lovlar Tarixi ({payoutRecords.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadProfessionalCsv({
+                        filename: `sweetmarket-otkazmalar-tarixi-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: "SWEETMARKET — HAMKORLARGA O'TKAZILGAN TO'LOVLAR JURNALI",
+                        organization: "SweetMarket Moliya Bo'limi",
+                        columns: [
+                          { header: "ID", type: "integer", value: (p) => p.id },
+                          { header: "To'lov sanasi", type: "date", value: (p) => p.paidAt || p.createdAt },
+                          { header: "Hamkor", type: "text", value: (p) => p.restaurantName },
+                          { header: "Hisob davri", type: "text", value: (p) => p.periodLabel || "-" },
+                          { header: "To'lov usuli", type: "text", value: (p) => p.paymentMethod || "-" },
+                          { header: "Hujjat / Izoh", type: "text", value: (p) => p.referenceNote || p.note || "-" },
+                          {
+                            header: "O'tkazilgan summa (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (p) => Number(p.amount || 0),
+                          },
+                        ],
+                        rows: payoutRecords,
+                      });
+                      showToast("O'tkazmalar tarixi CSV fayliga eksport qilindi");
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>O&apos;tkazmalar CSV</span>
+                  </button>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -3423,42 +3761,113 @@ export default function AdminPanel({
                     type="button"
                     onClick={() => {
                       const rows = monitoringData?.orders || [];
-                      downloadCsvFile(
-                        `sweetmarket-monitoring-${new Date().toISOString().slice(0, 10)}.csv`,
-                        [
-                          "Buyurtma",
-                          "Sana",
-                          "Hamkor",
-                          "Toifa",
-                          "Jami Savdo (GMV)",
-                          "Restoran haqqi (soliqsiz)",
-                          "Bizning komissiya",
-                          "Aylanma soliq",
-                          "Qo'shimcha soliq",
-                          "Jami soliq",
-                          "Sof foyda",
-                          "To'lov holati",
+                      const periodLabels: Record<string, string> = {
+                        today: "Bugun",
+                        "7d": "So'nggi 7 kun",
+                        "30d": "So'nggi 30 kun",
+                        month: "Ushbu oy",
+                        all: "Barcha davr",
+                        custom: `${monitoringFrom || "-"} dan ${monitoringTo || "-"} gacha`,
+                      };
+                      const summary = monitoringData?.summary || {};
+                      downloadProfessionalCsv({
+                        filename: `sweetmarket-oborot-soliq-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: "SWEETMARKET — OBOROT MONITORINGI, SOF FOYDA VA SOLIQ HISOBOTI",
+                        organization: "SweetMarket Buxgalteriya & Tahlil",
+                        filterSummary: `Davr: ${periodLabels[monitoringPeriod] || monitoringPeriod} | Rejim: ${
+                          monitoringStatusMode === "paid"
+                            ? "Faqat to'langan / yetkazilgan"
+                            : "Barcha faol buyurtmalar"
+                        }`,
+                        metadata: [
+                          {
+                            label: "Soliqqa tortiladigan baza",
+                            value:
+                              settings?.turnoverTaxBase === "gross"
+                                ? "Jami aylanma (GMV)"
+                                : "Platforma komissiyasi (Hamkor ulushi soliqsiz)",
+                          },
+                          {
+                            label: "Oborot solig'i stavkasi",
+                            value: `${Number(settings?.turnoverTaxPercent ?? 4)}% (${
+                              settings?.turnoverTaxName || "Aylanma solig'i"
+                            })`,
+                          },
+                          {
+                            label: "Jami GMV (ekran bo'yicha)",
+                            value: `${Number(summary.grossTurnover || 0).toLocaleString()} so'm`,
+                          },
+                          {
+                            label: "Sof foyda (soliqdan keyin)",
+                            value: `${Number(summary.netProfit || 0).toLocaleString()} so'm`,
+                          },
                         ],
-                        rows.map((o: any) => [
-                          o.orderNumber,
-                          new Date(o.createdAt).toLocaleString("uz-UZ"),
-                          o.restaurantName,
-                          o.partnerCategory,
-                          o.grossTurnover,
-                          o.partnerShare,
-                          o.platformCut,
-                          o.turnoverTax,
-                          o.extraTaxes,
-                          o.totalTaxes,
-                          o.netProfit,
-                          o.paymentStatus,
-                        ])
-                      );
+                        columns: [
+                          { header: "Buyurtma №", type: "code", value: (o: any) => o.orderNumber },
+                          { header: "Sana va vaqt", type: "date", value: (o: any) => o.createdAt },
+                          { header: "Hamkor", type: "text", value: (o: any) => o.restaurantName },
+                          { header: "Hamkor toifasi", type: "text", value: (o: any) => o.partnerCategory || "-" },
+                          {
+                            header: "Jami Savdo GMV (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o: any) => Number(o.grossTurnover || 0),
+                          },
+                          {
+                            header: "Hamkor haqqi soliqsiz (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o: any) => Number(o.partnerShare || 0),
+                          },
+                          {
+                            header: "Platforma komissiyasi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o: any) => Number(o.platformCut || 0),
+                          },
+                          {
+                            header: "Aylanma solig'i (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o: any) => Number(o.turnoverTax || 0),
+                          },
+                          {
+                            header: "Qo'shimcha soliq (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o: any) => Number(o.extraTaxes || 0),
+                          },
+                          {
+                            header: "Jami soliq (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o: any) => Number(o.totalTaxes || 0),
+                          },
+                          {
+                            header: "Sof foyda (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o: any) => Number(o.netProfit || 0),
+                          },
+                          {
+                            header: "To'lov holati",
+                            type: "text",
+                            value: (o: any) => formatPaymentStatusUz(o.paymentStatus),
+                          },
+                          {
+                            header: "Buyurtma holati",
+                            type: "text",
+                            value: (o: any) => formatOrderStatusUz(o.status),
+                          },
+                        ],
+                        rows,
+                      });
+                      showToast("Oborot va soliq hisoboti CSV fayliga eksport qilindi");
                     }}
                     className="px-3.5 py-2 bg-[#5B2E10] hover:bg-[#462109] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>CSV Eksport</span>
+                    <span>Hisobot CSV</span>
                   </button>
                 </div>
               </div>
@@ -3902,9 +4311,65 @@ export default function AdminPanel({
                     );
                   })}
                 </div>
-                <span className="text-[11px] text-slate-500">
-                  Telegram bot buyrug&apos;i: <code className="bg-slate-100 px-1.5 py-0.5 rounded font-mono">/narx &lt;ID&gt; &lt;summa&gt; [vaqt]</code>
-                </span>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-[11px] text-slate-500">
+                    Telegram bot buyrug&apos;i: <code className="bg-slate-100 px-1.5 py-0.5 rounded font-mono">/narx &lt;ID&gt; &lt;summa&gt; [vaqt]</code>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const filteredCakes = aiCakes.filter(
+                        (c) => aiCakeStatusFilter === "all" || (c.quoteStatus || "generated") === aiCakeStatusFilter
+                      );
+                      downloadProfessionalCsv({
+                        filename: `sweetmarket-ai-tort-arizalari-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: "SWEETMARKET — AI TORT STUDIYASI ARIZALARI",
+                        organization: "SweetMarket Admin CRM",
+                        filterSummary: `Holat: ${
+                          aiCakeStatusFilter === "all" ? "Barchasi" : formatQuoteStatusUz(aiCakeStatusFilter)
+                        }`,
+                        columns: [
+                          { header: "Ariza ID", type: "integer", value: (c) => c.id },
+                          { header: "Sana", type: "date", value: (c) => c.createdAt },
+                          { header: "Ta'm", type: "text", value: (c) => c.flavor },
+                          { header: "Hajm", type: "text", value: (c) => c.size },
+                          { header: "Bezak", type: "text", value: (c) => c.topping },
+                          { header: "Tadbir", type: "text", value: (c) => c.occasion },
+                          { header: "Biriktirilgan hamkor", type: "text", value: (c) => c.matchedRestaurantName || "Tanlanmagan" },
+                          {
+                            header: "Min. taxmin (so'm)",
+                            type: "currency",
+                            value: (c) => Number(c.estimatedMinPrice || 0),
+                          },
+                          {
+                            header: "Max. taxmin (so'm)",
+                            type: "currency",
+                            value: (c) => Number(c.estimatedMaxPrice || 0),
+                          },
+                          {
+                            header: "Tasdiqlangan narx (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (c) => Number(c.ownerQuotedPrice || 0),
+                          },
+                          { header: "Tayyorlash muddati", type: "text", value: (c) => c.ownerPrepTime || "-" },
+                          {
+                            header: "Holat",
+                            type: "text",
+                            value: (c) => formatQuoteStatusUz(c.quoteStatus || "generated"),
+                          },
+                          { header: "Tavsif / Prompt", type: "text", value: (c) => c.prompt || "-" },
+                        ],
+                        rows: filteredCakes,
+                      });
+                      showToast("AI tort arizalari CSV fayliga eksport qilindi");
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV Eksport</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
@@ -4392,7 +4857,58 @@ export default function AdminPanel({
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
               {/* Promo Codes Card */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <h2 className="text-sm font-bold text-slate-900">Promokodlar Boshqaruvi</h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-slate-900">Promokodlar Boshqaruvi</h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadProfessionalCsv({
+                        filename: `sweetmarket-promokodlar-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: "SWEETMARKET — PROMOKODLAR VA AKSIYALAR REESTRI",
+                        organization: "SweetMarket Marketing",
+                        columns: [
+                          { header: "Kod", type: "code", value: (pr) => pr.code },
+                          { header: "Tavsif", type: "text", value: (pr) => pr.title },
+                          {
+                            header: "Chegirma turi",
+                            type: "text",
+                            value: (pr) =>
+                              pr.discountType === "percent"
+                                ? "Foiz (%)"
+                                : pr.discountType === "bonus_coins"
+                                ? "Bonus tanga (so'm)"
+                                : "Qat'iy chegirma (so'm)",
+                          },
+                          { header: "Qiymati", type: "number", value: (pr) => Number(pr.value || 0) },
+                          {
+                            header: "Min. buyurtma (so'm)",
+                            type: "currency",
+                            value: (pr) => Number(pr.minOrderAmount || 0),
+                          },
+                          {
+                            header: "Ishlatilgan (ta)",
+                            type: "integer",
+                            sum: true,
+                            value: (pr) => Number(pr.usedCount || 0),
+                          },
+                          {
+                            header: "Limit (ta)",
+                            type: "integer",
+                            sum: true,
+                            value: (pr) => Number(pr.maxUses || 0),
+                          },
+                          { header: "Faol", type: "boolean", value: (pr) => Boolean(pr.isActive) },
+                        ],
+                        rows: promos,
+                      });
+                      showToast("Promokodlar CSV fayliga eksport qilindi");
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>CSV</span>
+                  </button>
+                </div>
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();

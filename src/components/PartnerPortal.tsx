@@ -47,6 +47,13 @@ import {
 import { toSafeHref, toSafeTelHref } from "../lib/safeUrl";
 import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
 import { GIFT_RECIPIENT_OPTIONS, PRODUCT_GENDER_OPTIONS } from "../lib/cakeRules";
+import {
+  downloadProfessionalCsv,
+  formatDeliverySpeedUz,
+  formatOrderStatusUz,
+  formatPaymentStatusUz,
+  formatQuoteStatusUz,
+} from "../lib/csvExport";
 
 type PartnerSection =
   | "overview"
@@ -2470,6 +2477,49 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
 
                   <button
                     type="button"
+                    onClick={() => {
+                      downloadProfessionalCsv({
+                        filename: `${restaurant?.slug || "hamkor"}-mahsulotlar-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: `${String(restaurant?.name || "HAMKOR").toUpperCase()} — MAHSULOTLAR KATALOGI`,
+                        organization: restaurant?.name || "SweetMarket Hamkori",
+                        filterSummary: `Kategoriya: ${productCatFilter}${
+                          productSearch.trim() ? ` | Qidiruv: "${productSearch.trim()}"` : ""
+                        }`,
+                        columns: [
+                          { header: "ID", type: "integer", value: (p) => p.id },
+                          { header: "Mahsulot nomi", type: "text", value: (p) => p.name },
+                          { header: "Kategoriya", type: "text", value: (p) => p.category },
+                          { header: "Narx (so'm)", type: "currency", value: (p) => Number(p.price || 0) },
+                          { header: "Vazni", type: "text", value: (p) => p.weight || "-" },
+                          { header: "Tayyorlash vaqti", type: "text", value: (p) => p.prepTime || "-" },
+                          { header: "Ombor (ta)", type: "integer", sum: true, value: (p) => Number(p.stock || 0) },
+                          {
+                            header: "Sotilgan (ta)",
+                            type: "integer",
+                            sum: true,
+                            value: (p) => Number(p.salesCount || 0),
+                          },
+                          {
+                            header: "Taxminiy savdo (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (p) => Number(p.price || 0) * Number(p.salesCount || 0),
+                          },
+                          { header: "Reyting", type: "number", value: (p) => Number(p.rating || 0) },
+                          { header: "Holat", type: "text", value: (p) => (p.isActive ? "Faol" : "Yashirin") },
+                        ],
+                        rows: filteredProducts,
+                      });
+                      showToast("Mahsulotlar katalogi CSV fayliga eksport qilindi!");
+                    }}
+                    className="px-3 py-2 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#4B2510] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={openNewProductModal}
                     className="px-4 py-2 bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
@@ -2833,35 +2883,88 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
           {/* 3. AI CAKE QUOTES (ARIZALAR) */}
           {section === "quotes" && (
             <div className="space-y-4">
-              <div className="bg-white border border-[#E6DFD6] rounded-xl p-3 flex flex-wrap items-center gap-1.5 text-xs">
-                {[
-                  {
-                    id: "pending_quote",
-                    label: `Kutilmoqda (${quotes.filter((q) => q.quoteStatus === "pending_quote").length})`,
-                  },
-                  {
-                    id: "quoted",
-                    label: `Narx berilgan (${quotes.filter((q) => q.quoteStatus === "quoted").length})`,
-                  },
-                  {
-                    id: "rejected",
-                    label: `Rad etilgan (${quotes.filter((q) => q.quoteStatus === "rejected").length})`,
-                  },
-                  { id: "all", label: `Barchasi (${quotes.length})` },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setQuoteFilter(tab.id as any)}
-                    className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
-                      quoteFilter === tab.id
-                        ? "bg-[#4B2510] text-white"
-                        : "text-[#5D473A] hover:bg-[#FAF6F0]"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+              <div className="bg-white border border-[#E6DFD6] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    {
+                      id: "pending_quote",
+                      label: `Kutilmoqda (${quotes.filter((q) => q.quoteStatus === "pending_quote").length})`,
+                    },
+                    {
+                      id: "quoted",
+                      label: `Narx berilgan (${quotes.filter((q) => q.quoteStatus === "quoted").length})`,
+                    },
+                    {
+                      id: "rejected",
+                      label: `Rad etilgan (${quotes.filter((q) => q.quoteStatus === "rejected").length})`,
+                    },
+                    { id: "all", label: `Barchasi (${quotes.length})` },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setQuoteFilter(tab.id as any)}
+                      className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                        quoteFilter === tab.id
+                          ? "bg-[#4B2510] text-white"
+                          : "text-[#5D473A] hover:bg-[#FAF6F0]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadProfessionalCsv({
+                      filename: `${restaurant?.slug || "hamkor"}-ai-arizalar-${new Date().toISOString().slice(0, 10)}.csv`,
+                      title: `${String(restaurant?.name || "HAMKOR").toUpperCase()} — AI TORT ARIZALARI`,
+                      organization: restaurant?.name || "SweetMarket Hamkori",
+                      filterSummary:
+                        quoteFilter === "all" ? "Barchasi" : formatQuoteStatusUz(quoteFilter),
+                      columns: [
+                        { header: "Ariza ID", type: "integer", value: (q) => q.id },
+                        { header: "Sana", type: "date", value: (q) => q.createdAt },
+                        { header: "Mijoz", type: "text", value: (q) => q.creatorName || "Mijoz" },
+                        { header: "Telefon", type: "phone", value: (q) => q.creatorPhone },
+                        { header: "Ta'm", type: "text", value: (q) => q.flavor },
+                        { header: "Hajm", type: "text", value: (q) => q.size },
+                        { header: "Bezak", type: "text", value: (q) => q.topping },
+                        { header: "Tadbir", type: "text", value: (q) => q.occasion },
+                        {
+                          header: "Min. taxmin (so'm)",
+                          type: "currency",
+                          value: (q) => Number(q.estimatedMinPrice || 0),
+                        },
+                        {
+                          header: "Max. taxmin (so'm)",
+                          type: "currency",
+                          value: (q) => Number(q.estimatedMaxPrice || 0),
+                        },
+                        {
+                          header: "Taklif etilgan narx (so'm)",
+                          type: "currency",
+                          sum: true,
+                          value: (q) => Number(q.ownerQuotedPrice || 0),
+                        },
+                        { header: "Tayyorlash muddati", type: "text", value: (q) => q.ownerPrepTime || "-" },
+                        {
+                          header: "Holat",
+                          type: "text",
+                          value: (q) => formatQuoteStatusUz(q.quoteStatus),
+                        },
+                        { header: "Mijoz tavsifi", type: "text", value: (q) => q.prompt || "-" },
+                      ],
+                      rows: filteredQuotes,
+                    });
+                    showToast("AI tort arizalari CSV fayliga eksport qilindi!");
+                  }}
+                  className="px-3 py-1.5 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#4B2510] font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>CSV Eksport</span>
+                </button>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
@@ -3113,14 +3216,107 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                   ))}
                 </div>
 
-                <div className="relative min-w-[200px] sm:max-w-xs flex-1">
-                  <Search className="w-3.5 h-3.5 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    value={orderSearch}
-                    onChange={(e) => setOrderSearch(e.target.value)}
-                    placeholder="Buyurtma #, mijoz, telefon..."
-                    className="w-full pl-8 pr-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-                  />
+                <div className="flex items-center gap-2 sm:max-w-sm flex-1">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Search className="w-3.5 h-3.5 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={orderSearch}
+                      onChange={(e) => setOrderSearch(e.target.value)}
+                      placeholder="Buyurtma #, mijoz, telefon..."
+                      className="w-full pl-8 pr-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const filterLabels: Record<string, string> = {
+                        all: "Barchasi",
+                        active: "Faol buyurtmalar",
+                        pickup: "O'zim olib ketaman",
+                        scheduled: "Vaqtli yetkazish",
+                        completed: "Yetkazildi",
+                        cancelled: "Bekor qilingan",
+                      };
+                      downloadProfessionalCsv({
+                        filename: `${restaurant?.slug || "hamkor"}-buyurtmalar-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: `${String(restaurant?.name || "HAMKOR").toUpperCase()} — BUYURTMALAR REESTRI`,
+                        organization: restaurant?.name || "SweetMarket Hamkori",
+                        filterSummary: `Filtr: ${filterLabels[orderFilter] || orderFilter}${
+                          orderSearch.trim() ? ` | Qidiruv: "${orderSearch.trim()}"` : ""
+                        }`,
+                        columns: [
+                          { header: "Buyurtma №", type: "code", value: (o) => o.orderNumber },
+                          { header: "Sana va vaqt", type: "date", value: (o) => o.createdAt },
+                          { header: "Mijoz", type: "text", value: (o) => o.customerName },
+                          { header: "Telefon", type: "phone", value: (o) => o.customerPhone || o.phone },
+                          {
+                            header: "Tarkibi",
+                            type: "text",
+                            value: (o) =>
+                              Array.isArray(o.itemsJson)
+                                ? o.itemsJson.map((i: any) => `${i.name} ×${i.quantity}`).join("; ")
+                                : "-",
+                          },
+                          {
+                            header: "Yetkazish usuli",
+                            type: "text",
+                            value: (o) => formatDeliverySpeedUz(o.deliverySpeed),
+                          },
+                          {
+                            header: "Belgilangan vaqt",
+                            type: "text",
+                            value: (o) => o.scheduledDeliveryAt || "-",
+                          },
+                          { header: "Manzil", type: "text", value: (o) => o.deliveryAddress || "-" },
+                          { header: "Tortga yozuv", type: "text", value: (o) => o.cakeInscription || "-" },
+                          { header: "Kuryer", type: "text", value: (o) => o.courierName || "-" },
+                          {
+                            header: "Mahsulot summasi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => Number(o.subtotalAmount || 0),
+                          },
+                          {
+                            header: "Hamkor sof ulushi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => {
+                              const sub = Number(o.subtotalAmount || 0);
+                              const extras = Number(o.birthdayExtrasTotal || 0);
+                              const selfDel = o.deliverySpeed === "scheduled" ? Number(o.deliveryFee || 0) : 0;
+                              const gross = sub + extras + selfDel;
+                              return gross > 0
+                                ? Math.min(Number(o.totalAmount || 0), gross)
+                                : Math.max(0, Number(o.totalAmount || 0) - Number(o.serviceFee || 0));
+                            },
+                          },
+                          {
+                            header: "Jami chek summasi (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (o) => Number(o.totalAmount || 0),
+                          },
+                          { header: "To'lov usuli", type: "text", value: (o) => o.paymentMethod || "-" },
+                          {
+                            header: "To'lov holati",
+                            type: "text",
+                            value: (o) => formatPaymentStatusUz(o.paymentStatus),
+                          },
+                          {
+                            header: "Buyurtma holati",
+                            type: "text",
+                            value: (o) => formatOrderStatusUz(o.status),
+                          },
+                        ],
+                        rows: filteredOrders,
+                      });
+                      showToast("Buyurtmalar professional CSV fayliga eksport qilindi!");
+                    }}
+                    className="px-3 py-2 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#4B2510] font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV</span>
+                  </button>
                 </div>
               </div>
 
@@ -3502,9 +3698,67 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
 
               {/* Payout History */}
               <div className="bg-white border border-[#E6DFD6] rounded-xl overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#F0EAE2] flex items-center justify-between">
-                  <h2 className="text-sm font-bold text-[#23140B]">Hisob-Kitob va O&apos;tkazmalar Tarixi</h2>
-                  <span className="text-[11px] text-[#8A6D5B] tabular-nums">{payouts.length} ta yozuv</span>
+                <div className="px-5 py-4 border-b border-[#F0EAE2] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#23140B]">Hisob-Kitob va O&apos;tkazmalar Tarixi</h2>
+                    <span className="text-[11px] text-[#8A6D5B] tabular-nums">{payouts.length} ta yozuv</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadProfessionalCsv({
+                        filename: `${restaurant?.slug || "hamkor"}-moliya-otkazmalar-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: `${String(restaurant?.name || "HAMKOR").toUpperCase()} — MOLIYAVIY HISOBOT VA O'TKAZMALAR`,
+                        organization: restaurant?.legalName || restaurant?.name || "SweetMarket Hamkori",
+                        metadata: [
+                          {
+                            label: "STIR (INN)",
+                            value: restaurant?.stirInn || "Kiritilmagan",
+                          },
+                          {
+                            label: "Hisob raqami (H/R)",
+                            value: restaurant?.bankAccount || "Kiritilmagan",
+                          },
+                          {
+                            label: "Jami Savdo (Brutto)",
+                            value: `${Number(financeData?.totalRevenue ?? stats.totalRevenue ?? 0).toLocaleString()} so'm`,
+                          },
+                          {
+                            label: "Hamkor Sof Ulushi",
+                            value: `${Number(financeData?.totalNetPayout ?? stats.totalNetPayout ?? 0).toLocaleString()} so'm`,
+                          },
+                          {
+                            label: "Hisobga o'tkazilgan",
+                            value: `${Number(financeData?.totalPaidOut ?? stats.totalPaidOut ?? 0).toLocaleString()} so'm`,
+                          },
+                          {
+                            label: "Kutilayotgan balans",
+                            value: `${Number(financeData?.pendingPayoutBalance ?? stats.pendingPayoutBalance ?? 0).toLocaleString()} so'm`,
+                          },
+                        ],
+                        columns: [
+                          { header: "To'lov ID", type: "integer", value: (pay) => pay.id },
+                          { header: "O'tkazma sanasi", type: "date", value: (pay) => pay.paidAt || pay.createdAt },
+                          { header: "Hisob davri", type: "text", value: (pay) => pay.periodLabel || "-" },
+                          { header: "To'lov usuli", type: "text", value: (pay) => pay.paymentMethod || "-" },
+                          { header: "Hujjat №", type: "code", value: (pay) => pay.referenceNumber || "-" },
+                          { header: "Izoh", type: "text", value: (pay) => pay.note || "-" },
+                          {
+                            header: "O'tkazilgan summa (so'm)",
+                            type: "currency",
+                            sum: true,
+                            value: (pay) => Number(pay.amount || 0),
+                          },
+                        ],
+                        rows: payouts,
+                      });
+                      showToast("Moliyaviy hisobot CSV fayliga eksport qilindi!");
+                    }}
+                    className="px-3 py-1.5 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#4B2510] font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Moliya CSV</span>
+                  </button>
                 </div>
                 {payouts.length === 0 ? (
                   <div className="p-8 text-center text-[#8A6D5B]">
@@ -3613,6 +3867,40 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               </div>
 
               <div className="bg-white border border-[#E6DFD6] rounded-xl divide-y divide-[#F0EAE2]">
+                <div className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 bg-[#FAF8F5]">
+                  <h2 className="text-sm font-bold text-[#23140B]">
+                    Mijozlar Sharhlari ({partnerReviews.length})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadProfessionalCsv({
+                        filename: `${restaurant?.slug || "hamkor"}-sharhlar-${new Date().toISOString().slice(0, 10)}.csv`,
+                        title: `${String(restaurant?.name || "HAMKOR").toUpperCase()} — MIJOZLAR SHARHLARI VA BAHOLARI`,
+                        organization: restaurant?.name || "SweetMarket Hamkori",
+                        metadata: [
+                          {
+                            label: "O'rtacha reyting",
+                            value: `${Number(stats.avgRating || restaurant?.rating || 4.9).toFixed(1)} / 5`,
+                          },
+                        ],
+                        columns: [
+                          { header: "Sana", type: "date", value: (rv) => rv.createdAt },
+                          { header: "Mijoz", type: "text", value: (rv) => rv.reviewerName || "Mijoz" },
+                          { header: "Mahsulot", type: "text", value: (rv) => rv.productName || "Umumiy xizmat" },
+                          { header: "Baho (1-5)", type: "integer", value: (rv) => Number(rv.rating || 5) },
+                          { header: "Sharh matni", type: "text", value: (rv) => rv.comment || "-" },
+                        ],
+                        rows: partnerReviews,
+                      });
+                      showToast("Sharhlar CSV fayliga eksport qilindi!");
+                    }}
+                    className="px-3 py-1.5 bg-white hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#4B2510] font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Sharhlar CSV</span>
+                  </button>
+                </div>
                 {partnerReviews.length === 0 ? (
                   <div className="p-10 text-center text-[#8A6D5B]">
                     Hozircha mijozlardan sharh qoldirilmagan. Buyurtmalar &quot;Yetkazildi&quot; bo&apos;lgach mijozlar baho va izoh qoldirishi mumkin.
