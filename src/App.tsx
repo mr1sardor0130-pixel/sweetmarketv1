@@ -59,6 +59,7 @@ import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
 import DeliveryAddressMapModal from "./components/DeliveryAddressMapModal";
 import DesktopStorefront from "./components/DesktopStorefront";
+import GiftAssistantChat, { GiftChatMessage } from "./components/GiftAssistantChat";
 import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView";
 import OnboardingModal from "./components/OnboardingModal";
 import PartnerApplyPage from "./components/PartnerApplyPage";
@@ -286,6 +287,9 @@ export default function App() {
   const [showPromoModal, setShowPromoModal] = useState<boolean>(false);
   const [showTelegramAuthModal, setShowTelegramAuthModal] = useState<boolean>(false);
   const [showEditProfileModal, setShowEditProfileModal] = useState<boolean>(false);
+  const [isGiftChatOpen, setIsGiftChatOpen] = useState<boolean>(false);
+  const [giftChatMessages, setGiftChatMessages] = useState<GiftChatMessage[]>([]);
+  const [desktopCartSignal, setDesktopCartSignal] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
 
   // Auth & Profile state (session token in React memory + HttpOnly signed sw_session cookie)
@@ -3807,6 +3811,8 @@ export default function App() {
           onOpenRestaurantPortfolio={openRestaurantPortfolio}
           onNavigateBack={handleNavigateBack}
           onOrderAiCakeAtStore={handleOrderAiCakeAtStore}
+          onOpenGiftChat={() => setIsGiftChatOpen(true)}
+          openCartSignal={desktopCartSignal}
         />
       ) : (
         <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
@@ -4276,14 +4282,24 @@ export default function App() {
                         Jins va yaqinlar uchun sovg&apos;alar
                       </h2>
                     </div>
-                    <button
-                      type="button"
-                      onClick={launchAiGiftForCurrentFilter}
-                      className="min-h-[34px] px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200 text-[#6F3A17] text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      <span>AI yasash</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setIsGiftChatOpen(true)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-[#5B2E10] text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Gift className="w-3 h-3 text-amber-200" />
+                        <span>AI Chat</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={launchAiGiftForCurrentFilter}
+                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200 text-[#6F3A17] text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>AI yasash</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -4470,11 +4486,21 @@ export default function App() {
 
           {activeTab === "search" && (
             <div className="px-5 pt-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xl font-black text-gray-900">Katalog va Qidiruv</h2>
-                <span className="text-[11px] font-bold text-[#6F3A17] bg-amber-100/80 px-2.5 py-1 rounded-full tabular-nums">
-                  {filteredProducts.length} ta mahsulot
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-xl font-black text-gray-900">Katalog va Qidiruv</h2>
+                  <p className="text-[11px] text-[#6E5647] tabular-nums">
+                    {filteredProducts.length} ta mahsulot mavjud
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsGiftChatOpen(true)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#5B2E10] text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Gift className="w-3.5 h-3.5 text-amber-200" />
+                  <span>AI Sovg&apos;a Chat</span>
+                </button>
               </div>
 
               <div className="w-full rounded-[22px] bg-white p-1.5 pl-2 border border-[#E7D5C3] shadow-[0_10px_24px_-6px_rgba(91,46,16,0.14)] focus-within:border-[#6F3A17] focus-within:ring-4 focus-within:ring-[#6F3A17]/10 transition-all flex items-center gap-2.5">
@@ -7466,6 +7492,40 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Conversational AI Gift Shopping Assistant */}
+      <GiftAssistantChat
+        isOpen={isGiftChatOpen}
+        onClose={() => setIsGiftChatOpen(false)}
+        messages={giftChatMessages}
+        setMessages={setGiftChatMessages}
+        isDesktop={isDesktop}
+        cartCount={cartCount}
+        cartSubtotal={cartSubtotal}
+        authToken={authToken}
+        onOpenProduct={(product) => {
+          setIsGiftChatOpen(false);
+          openProductPage(product);
+        }}
+        onAddToCart={async (product) => {
+          await addToCart(product.name, product.price, product.image, product.id);
+        }}
+        onGoToCheckout={() => {
+          setIsGiftChatOpen(false);
+          if (isDesktop) {
+            setDesktopCartSignal((v) => v + 1);
+          } else {
+            setActiveTab("cart");
+          }
+        }}
+        onOpenAiCakeStudio={(prefill) => {
+          setIsGiftChatOpen(false);
+          if (prefill?.occasion) setCakeOccasion(prefill.occasion);
+          if (prefill?.recipient) setAiTargetRecipient(prefill.recipient);
+          if (prefill?.gender) setAiTargetGender(prefill.gender);
+          setActiveTab("ai_cake");
+        }}
+      />
     </>
   );
 }

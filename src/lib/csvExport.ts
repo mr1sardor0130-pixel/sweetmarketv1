@@ -1,13 +1,13 @@
 /**
- * Professional Accounting & CRM CSV Export Engine (RFC 4180 + Excel UTF-8 BOM)
+ * Professional Accounting & CRM CSV Export Engine (Excel-ready UTF-8 BOM + Semicolon Delimiter)
  *
  * Features:
- * - UTF-8 BOM (\uFEFF) so Microsoft Excel & LibreOffice render Uzbek/Cyrillic characters cleanly
- * - CRLF (\r\n) line endings per RFC 4180
- * - CWE-1236 CSV Formula Injection defense (=, +, -, @, \t, \r prefix neutralization)
- * - Automatic digit preservation for bank accounts, STIR/INN, MFO, and +998 phones
- * - Structured Business Header Block (Title, Organization, Tashkent timestamp, Filters, Row count)
- * - Automatic sequence column (№) and JAMI totals footer row for numeric/currency columns
+ * - UTF-8 BOM (\uFEFF) + semicolon (;) delimiter so Microsoft Excel (UZ/RU/EU),
+ *   LibreOffice Calc, and Google Sheets automatically split every column cleanly
+ * - Minimal RFC 4180 quoting (quotes ONLY when cell contains ;, ", or line breaks — zero "" clutter)
+ * - Clean CWE-1236 formula defense without ugly visible ' prefixes on @usernames or +998 phones:
+ *   @username -> t.me/username, +998901234567 -> 998 90 123 45 67, 20-digit bank H/R -> 4-digit groups
+ * - CRLF (\r\n) line endings, Tashkent UTC+5 timestamps, sequence column (№), and aligned JAMI row
  */
 
 export type CsvColumnType =
@@ -49,6 +49,7 @@ export interface ProfessionalCsvOptions<T> {
   totalRowLabel?: string;
 }
 
+const CSV_DELIMITER = ";";
 const FORMULA_PREFIX_RE = /^[\s]*[=+\-@\t\r]/;
 const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
 
@@ -74,19 +75,20 @@ export function formatCsvDate(input: string | number | Date | null | undefined):
 }
 
 /**
- * Formats Uzbek phone numbers cleanly (e.g. +998 90 123 45 67)
+ * Formats Uzbek phone numbers cleanly for Excel CSV without leading '+' formula trigger
+ * (e.g. "998 90 123 45 67" — displays cleanly as text in Excel with no scientific notation or ' prefix)
  */
 export function formatCsvPhone(raw: string | null | undefined): string {
   const cleaned = String(raw || "").trim();
-  if (!cleaned || cleaned === "Kiritilmagan") return "";
+  if (!cleaned || cleaned === "-" || cleaned.toLowerCase() === "kiritilmagan") return "";
   const digits = cleaned.replace(/\D/g, "");
   if (digits.length === 12 && digits.startsWith("998")) {
-    return `+998 ${digits.slice(3, 5)} ${digits.slice(5, 8)} ${digits.slice(8, 10)} ${digits.slice(10, 12)}`;
+    return `998 ${digits.slice(3, 5)} ${digits.slice(5, 8)} ${digits.slice(8, 10)} ${digits.slice(10, 12)}`;
   }
   if (digits.length === 9) {
-    return `+998 ${digits.slice(0, 2)} ${digits.slice(2, 5)} ${digits.slice(5, 7)} ${digits.slice(7, 9)}`;
+    return `998 ${digits.slice(0, 2)} ${digits.slice(2, 5)} ${digits.slice(5, 7)} ${digits.slice(7, 9)}`;
   }
-  return cleaned;
+  return cleaned.replace(/^\+/, "");
 }
 
 export function formatOrderStatusUz(status: string | null | undefined): string {
@@ -171,34 +173,60 @@ export function formatQuoteStatusUz(status: string | null | undefined): string {
 }
 
 /**
- * Neutralizes CSV formula payloads (CWE-1236) and normalizes line breaks so each record stays on a single row.
+ * Formats bank account numbers / ultra-long digit codes into 4-digit readable blocks
+ * so Excel keeps all 20 digits intact without converting to 2.02E+19 or showing a literal `'`.
  */
-function sanitizeTextValue(raw: string, preserveDigits = false): string {
+function formatCodeForSpreadsheet(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "-") return "-";
+  if (/^\d{16,24}$/.test(trimmed)) {
+    return trimmed.replace(/(\d{4})(?=\d)/g, "$1 ").trim();
+  }
+  return trimmed;
+}
+
+/**
+ * Neutralizes CSV formula payloads (CWE-1236) cleanly without ugly visible apostrophes
+ * for Telegram handles (@user -> t.me/user) or harmless '-' placeholders.
+ */
+function sanitizeTextValue(raw: string, isCode = false): string {
   const singleLine = raw
     .replace(/\r\n|\r|\n/g, " ")
     .replace(/\s{2,}/g, " ")
     .trim();
 
   if (!singleLine) return "";
+  if (singleLine === "-") return "-";
 
-  if (FORMULA_PREFIX_RE.test(singleLine)) {
-    return `'${singleLine}`;
+  // Turn @username into clickable t.me/username (safe from '@' operator & clean in Excel)
+  const tgMatch = singleLine.match(/^@([A-Za-z0-9_]{3,})$/);
+  if (tgMatch) {
+    return `t.me/${tgMatch[1]}`;
   }
 
-  // Prevent Excel from turning long numeric IDs (bank accounts, MFO with leading zero, STIR) into 2.02E+19
-  if (preserveDigits && (/^0\d+$/.test(singleLine) || /^\d{11,}$/.test(singleLine))) {
-    return `'${singleLine}`;
+  const normalized = isCode ? formatCodeForSpreadsheet(singleLine) : singleLine;
+
+  if (FORMULA_PREFIX_RE.test(normalized)) {
+    return `'${normalized}`;
   }
 
-  return singleLine;
+  return normalized;
 }
 
+/**
+ * Minimal RFC 4180 cell encoder using semicolon (;) delimiter:
+ * avoids wrapping plain values or empty cells in unnecessary quotes.
+ */
 function encodeCsvCell(value: string | number, isNumericLiteral = false): string {
   if (isNumericLiteral && typeof value === "number" && Number.isFinite(value)) {
     return String(value);
   }
-  const str = String(value ?? "").replace(/"/g, '""');
-  return `"${str}"`;
+  const str = String(value ?? "");
+  if (str === "") return "";
+  if (str.includes(CSV_DELIMITER) || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
 }
 
 function formatTypedCell(
@@ -284,28 +312,32 @@ export function buildProfessionalCsvContent<T>(options: ProfessionalCsvOptions<T
   lines.push(
     [encodeCsvCell(sanitizeTextValue(title)), subtitle ? encodeCsvCell(sanitizeTextValue(subtitle)) : ""]
       .filter(Boolean)
-      .join(",")
+      .join(CSV_DELIMITER)
   );
-  lines.push(`${encodeCsvCell("Tashkilot / Bo'lim:")},${encodeCsvCell(sanitizeTextValue(organization))}`);
-  lines.push(`${encodeCsvCell("Shakllantirilgan vaqt:")},${encodeCsvCell(exportedAt)}`);
+  lines.push(
+    `${encodeCsvCell("Tashkilot / Bo'lim:")}${CSV_DELIMITER}${encodeCsvCell(sanitizeTextValue(organization))}`
+  );
+  lines.push(`${encodeCsvCell("Shakllantirilgan vaqt:")}${CSV_DELIMITER}${encodeCsvCell(exportedAt)}`);
   if (filterSummary) {
-    lines.push(`${encodeCsvCell("Qo'llanilgan filtr:")},${encodeCsvCell(sanitizeTextValue(filterSummary))}`);
+    lines.push(
+      `${encodeCsvCell("Qo'llanilgan filtr:")}${CSV_DELIMITER}${encodeCsvCell(sanitizeTextValue(filterSummary))}`
+    );
   }
   for (const meta of metadata) {
     lines.push(
-      `${encodeCsvCell(sanitizeTextValue(`${meta.label}:`))},${encodeCsvCell(
+      `${encodeCsvCell(sanitizeTextValue(`${meta.label}:`))}${CSV_DELIMITER}${encodeCsvCell(
         sanitizeTextValue(String(meta.value))
       )}`
     );
   }
-  lines.push(`${encodeCsvCell("Jami yozuvlar soni:")},${encodeCsvCell(rows.length, true)}`);
+  lines.push(`${encodeCsvCell("Jami yozuvlar soni:")}${CSV_DELIMITER}${encodeCsvCell(rows.length, true)}`);
   lines.push(""); // Blank visual separator row in Excel/Sheets
 
   // 2. Table Column Headers
   const headerCells = includeRowNumber
     ? [encodeCsvCell("№"), ...columns.map((c) => encodeCsvCell(sanitizeTextValue(c.header)))]
     : columns.map((c) => encodeCsvCell(sanitizeTextValue(c.header)));
-  lines.push(headerCells.join(","));
+  lines.push(headerCells.join(CSV_DELIMITER));
 
   // 3. Data Rows + Column Summation
   const sums = new Array<number>(columns.length).fill(0);
@@ -324,7 +356,7 @@ export function buildProfessionalCsvContent<T>(options: ProfessionalCsvOptions<T
       }
       rowCells.push(encoded);
     });
-    lines.push(rowCells.join(","));
+    lines.push(rowCells.join(CSV_DELIMITER));
   });
 
   // 4. Totals Summary Row (if at least one column requested summation and rows exist)
@@ -345,10 +377,10 @@ export function buildProfessionalCsvContent<T>(options: ProfessionalCsvOptions<T
       } else if (!includeRowNumber && colIdx === 0) {
         totalCells.push(encodeCsvCell(sanitizeTextValue(totalRowLabel)));
       } else {
-        totalCells.push(encodeCsvCell(""));
+        totalCells.push("");
       }
     });
-    lines.push(totalCells.join(","));
+    lines.push(totalCells.join(CSV_DELIMITER));
   }
 
   return "\uFEFF" + lines.join("\r\n") + "\r\n";

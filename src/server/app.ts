@@ -61,6 +61,7 @@ import {
   notifyCustomerAiCakeQuoted,
   submitAiCakeQuoteApplication,
 } from "../lib/aiCakeService.ts";
+import { GiftDatabaseUnavailableError, runGiftAssistantSearch } from "../lib/giftAssistantService.ts";
 import {
   normalizeOnlinePaymentMethod,
   validateConfectioneryPrompt,
@@ -2658,6 +2659,70 @@ MUHIM QOIDALAR:
       console.error("Gemini API Error:", error);
       res.status(500).json({
         error: "Sun'iy intellekt bilan bog'lanishda xatolik yuz berdi.",
+      });
+    }
+  });
+
+  // Conversational AI Gift Shopping Assistant (budget + categories + real catalog search + ordering)
+  app.post("/api/ai/gift-assistant", optionalAuth, aiRecommendLimiter, async (req: AuthenticatedRequest, res) => {
+    try {
+      const rawMessage = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+      if (rawMessage.length < 2 || rawMessage.length > 500) {
+        return res.status(400).json({
+          error: "Iltimos, sovg'a haqida 2 tadan 500 tagacha belgidan iborat so'rov yozing.",
+        });
+      }
+
+      const validation = validateConfectioneryPrompt({ customPrompt: rawMessage.slice(0, 280) });
+      if (!validation.ok) {
+        return res.status(400).json({ error: validation.error });
+      }
+
+      const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+      const cleanHistory = rawHistory
+        .filter((h: any) => h && (h.role === "user" || h.role === "assistant") && typeof h.text === "string")
+        .slice(-6)
+        .map((h: any) => ({
+          role: h.role as "user" | "assistant",
+          text: String(h.text).trim().slice(0, 300),
+        }));
+
+      let ai: GoogleGenAI;
+      try {
+        ai = getAiClient();
+      } catch (cfgErr: any) {
+        return res.status(503).json({
+          error: cfgErr?.message || "GEMINI_API_KEY sozlanmagan. Settings > Secrets bo'limidan tekshiring.",
+        });
+      }
+
+      const result = await runGiftAssistantSearch({
+        ai,
+        message: rawMessage,
+        history: cleanHistory,
+      });
+
+      res.json(result);
+    } catch (error: any) {
+      if (error instanceof GiftDatabaseUnavailableError) {
+        return res.status(503).json({
+          error: error.message,
+        });
+      }
+      console.error("AI Gift Assistant Error:", error);
+      const status = Number(error?.status) || Number(error?.code);
+      if (status === 429) {
+        return res.status(429).json({
+          error: "AI so'rovlar limiti vaqtincha to'ldi. Birozdan so'ng qayta urinib ko'ring.",
+        });
+      }
+      if (status === 401 || status === 403) {
+        return res.status(503).json({
+          error: "GEMINI_API_KEY ruxsati tekshirilmadi. Settings > Secrets bo'limini tekshiring.",
+        });
+      }
+      res.status(500).json({
+        error: "AI sovg'a maslahatchisi bilan bog'lanishda xatolik yuz berdi.",
       });
     }
   });

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpDown,
@@ -315,6 +315,8 @@ export interface DesktopStorefrontProps {
   onOpenRestaurantPortfolio: (target: BrandNavigationTarget) => void;
   onNavigateBack: () => void;
   onOrderAiCakeAtStore: (restaurantId: number | null, restaurantName: string) => void;
+  onOpenGiftChat: () => void;
+  openCartSignal?: number;
 }
 
 export default function DesktopStorefront(props: DesktopStorefrontProps) {
@@ -524,6 +526,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     onOpenRestaurantPortfolio,
     onNavigateBack,
     onOrderAiCakeAtStore,
+    onOpenGiftChat,
+    openCartSignal = 0,
   } = props;
 
   const minCustomAiDeliveryMinutes =
@@ -531,6 +535,12 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     Number(storeSettings.readyCakeMinMinutes ?? 45);
 
   const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (openCartSignal > 0) {
+      setIsCartDrawerOpen(true);
+    }
+  }, [openCartSignal]);
   const [catalogSort, setCatalogSort] = useState<"default" | "price_asc" | "price_desc" | "rating">("default");
   const [onlySpecialOffers, setOnlySpecialOffers] = useState(false);
   const [partnerTypeFilter, setPartnerTypeFilter] = useState<"all" | "Pishiriqchi" | "Restoran" | "Sexchi">("all");
@@ -1615,19 +1625,27 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     Eng sara tabiiy masalliqlardan tayyorlangan tortlar, shokoladlar va sun&apos;iy intellekt yordamida loyihalanadigan maxsus buyurtmalar — to&apos;g&apos;ridan-to&apos;g&apos;ri hamkor qandolatchilardan.
                   </p>
 
-                  <div className="flex items-center gap-4 pt-1">
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="button"
                       onClick={() => setActiveTab("search")}
-                      className="px-7 py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                      className="px-6 py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
                     >
                       <span>Katalogni ko&apos;rish</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
+                      onClick={onOpenGiftChat}
+                      className="px-5 py-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-[#3B1B0B] border border-amber-300 text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                    >
+                      <Gift className="w-4 h-4 text-[#6F3A17]" />
+                      <span>AI Sovg&apos;a Maslahatchisi</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setActiveTab("ai_cake")}
-                      className="px-6 py-3.5 rounded-xl bg-white hover:bg-[#F4ECE2] text-[#3B1B0B] border border-[#D8C9B8] text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                      className="px-5 py-3.5 rounded-xl bg-white hover:bg-[#F4ECE2] text-[#3B1B0B] border border-[#D8C9B8] text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
                     >
                       <Wand2 className="w-4 h-4 text-[#8A5127]" />
                       <span>AI Tort Studiyasi</span>
@@ -2186,9 +2204,19 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   Shirinliklar Katalogi
                 </h1>
               </div>
-              <p className="text-[14px] font-semibold text-[#6E5647] tabular-nums">
-                {sortedCatalogProducts.length} ta mahsulot ko&apos;rsatilmoqda
-              </p>
+              <div className="flex flex-wrap items-center gap-4">
+                <button
+                  type="button"
+                  onClick={onOpenGiftChat}
+                  className="px-4 py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                >
+                  <Gift className="w-4 h-4 text-amber-200" />
+                  <span>Budjet bo&apos;yicha AI sovg&apos;a tanlash</span>
+                </button>
+                <p className="text-[14px] font-semibold text-[#6E5647] tabular-nums">
+                  {sortedCatalogProducts.length} ta mahsulot ko&apos;rsatilmoqda
+                </p>
+              </div>
             </div>
 
             <div className="grid grid-cols-12 gap-8 items-start">
@@ -4359,6 +4387,16 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
           </aside>
         </div>
       )}
+
+      {/* Floating Desktop AI Gift Concierge Launcher */}
+      <button
+        type="button"
+        onClick={onOpenGiftChat}
+        className="hidden lg:inline-flex items-center gap-2.5 fixed bottom-6 right-6 z-30 px-5 py-3.5 rounded-2xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white shadow-[0_14px_32px_-8px_rgba(35,20,11,0.5)] border border-amber-200/35 text-[13.5px] font-bold transition cursor-pointer"
+      >
+        <Gift className="w-4 h-4 text-amber-200" />
+        <span>AI Sovg&apos;a Chat</span>
+      </button>
     </div>
   );
 }
