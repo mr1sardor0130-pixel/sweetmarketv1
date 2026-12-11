@@ -1,3 +1,4 @@
+import { desc } from "drizzle-orm";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import { drizzle, type NeonHttpDatabase } from "drizzle-orm/neon-http";
 import * as schema from "./schema.ts";
@@ -58,6 +59,17 @@ export function getDb(): NeonDb {
     cachedDb = drizzle(getSqlClient(), { schema });
   }
   return cachedDb;
+}
+
+export async function getCanonicalStoreSettings(
+  dbInstance: NeonDb = getDb()
+): Promise<typeof schema.storeSettings.$inferSelect | null> {
+  const rows = await dbInstance
+    .select()
+    .from(schema.storeSettings)
+    .orderBy(desc(schema.storeSettings.updatedAt), desc(schema.storeSettings.id))
+    .limit(1);
+  return rows[0] || null;
 }
 
 export async function ensureDatabaseReady(): Promise<boolean> {

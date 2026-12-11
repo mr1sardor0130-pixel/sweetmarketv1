@@ -3,7 +3,7 @@ import { Router } from "express";
 import { and, desc, eq, lt, ne } from "drizzle-orm";
 import { generateSecret, generateURI, verifySync } from "otplib";
 import QRCode from "qrcode";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   aiCakes,
   auditLogs,
@@ -41,6 +41,7 @@ import {
   MAX_MONEY_UZS,
   MAX_STORE_FEE_UZS,
   parseStrictInt,
+  setNoStoreHeaders,
 } from "../lib/security.ts";
 import {
   generateSpecialNumericCode,
@@ -1111,7 +1112,8 @@ export function createPartnerRouter(): Router {
       }
       const rest = rRows[0];
 
-      const [allProducts, allCategories, allQuotes, allOrders, allUsers, settingsRows, payoutRows, reviewRows] = await Promise.all([
+      setNoStoreHeaders(res);
+      const [allProducts, allCategories, allQuotes, allOrders, allUsers, st, payoutRows, reviewRows] = await Promise.all([
         db.select().from(products).orderBy(desc(products.id)),
         db.select().from(categories).where(eq(categories.isActive, true)).orderBy(categories.sortOrder, categories.id),
         db
@@ -1121,7 +1123,7 @@ export function createPartnerRouter(): Router {
           .orderBy(desc(aiCakes.createdAt)),
         db.select().from(orders).orderBy(desc(orders.createdAt)).limit(200),
         db.select().from(users),
-        db.select().from(storeSettings).limit(1),
+        getCanonicalStoreSettings(db),
         db
           .select()
           .from(partnerPayouts)
@@ -1245,8 +1247,6 @@ export function createPartnerRouter(): Router {
               ).toFixed(1)
             )
           : Number(rest.rating || 4.9);
-
-      const st = settingsRows[0];
 
       res.json({
         restaurant: sanitizeRestaurant(rest),
@@ -2488,9 +2488,9 @@ export function createPartnerRouter(): Router {
         patch.bannerImageUrl = req.body.bannerImageUrl.trim();
       }
       if (req.body?.customDeliveryHoursMin != null) {
-        const settingsRows = await db.select().from(storeSettings).limit(1);
-        const minStd = Math.max(3, Number(settingsRows[0]?.selfDeliveryMinHours ?? 3));
-        const maxDays = Number(settingsRows[0]?.selfDeliveryMaxDays ?? 10);
+        const canonicalSettings = await getCanonicalStoreSettings(db);
+        const minStd = Math.max(3, Number(canonicalSettings?.selfDeliveryMinHours ?? 3));
+        const maxDays = Number(canonicalSettings?.selfDeliveryMaxDays ?? 10);
         const maxAllowedHours = Math.max(24, maxDays * 24);
         const parsedHours = parseStrictInt(req.body.customDeliveryHoursMin, {
           min: minStd,

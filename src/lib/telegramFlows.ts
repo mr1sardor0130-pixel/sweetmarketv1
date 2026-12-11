@@ -1,5 +1,5 @@
 import { and, desc, eq, ne, sql } from "drizzle-orm";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   aiCakes,
   auditLogs,
@@ -630,11 +630,10 @@ function getTashkentDateStrOffset(daysAhead: number): string {
 
 async function showCheckoutSpeedStep(chatId: string | number, user: any, tgId: string, draft: Record<string, any>) {
   const db = getDb();
-  const [cartRows, settingsRows] = await Promise.all([
+  const [cartRows, s] = await Promise.all([
     db.select().from(cartItems).where(eq(cartItems.userId, user.id)),
-    db.select().from(storeSettings).limit(1),
+    getCanonicalStoreSettings(db),
   ]);
-  const s = settingsRows[0];
   const subtotal = cartRows.reduce((sum, r) => sum + Number(r.unitPrice) * Number(r.quantity), 0);
   const freeThreshold = s?.freeDeliveryThreshold ?? 200000;
   const expressFee = s?.expressDeliveryFee ?? 35000;
@@ -713,11 +712,10 @@ async function showCheckoutScheduleStep(
   draft: Record<string, any>
 ) {
   const db = getDb();
-  const [cartRows, settingsRows] = await Promise.all([
+  const [cartRows, s] = await Promise.all([
     db.select().from(cartItems).where(eq(cartItems.userId, user.id)),
-    db.select().from(storeSettings).limit(1),
+    getCanonicalStoreSettings(db),
   ]);
-  const s = settingsRows[0];
   const readyMinMinutes = Number(s?.readyCakeMinMinutes ?? 45);
   const minHours = Number(s?.selfDeliveryMinHours ?? 3);
   const stdHoursMax = Number(s?.selfDeliveryStandardHoursMax ?? 24);
@@ -812,17 +810,15 @@ async function showCheckoutPaymentStep(chatId: string | number, tgId: string, dr
 
 async function showCheckoutReviewStep(chatId: string | number, user: any, tgId: string, draft: Record<string, any>) {
   const db = getDb();
-  const [cartRows, settingsRows] = await Promise.all([
+  const [cartRows, s] = await Promise.all([
     db.select().from(cartItems).where(eq(cartItems.userId, user.id)),
-    db.select().from(storeSettings).limit(1),
+    getCanonicalStoreSettings(db),
   ]);
   if (!cartRows.length) {
     await clearBotState(tgId);
     await sendTelegramMessage(chatId, "🛒 Savatchangiz bo'sh.");
     return;
   }
-
-  const s = settingsRows[0];
   const subtotal = cartRows.reduce((sum, r) => sum + Number(r.unitPrice) * Number(r.quantity), 0);
   const speed = (draft.deliverySpeed || "medium") as "fast" | "medium" | "slow" | "scheduled" | "pickup";
   const freeThreshold = s?.freeDeliveryThreshold ?? 200000;

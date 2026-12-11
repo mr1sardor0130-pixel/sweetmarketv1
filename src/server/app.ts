@@ -2,7 +2,7 @@ import crypto from "crypto";
 import express from "express";
 import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   aiCakeDrafts,
   AiCakeDraftPayload,
@@ -77,6 +77,7 @@ import {
   createRateLimiter,
   MAX_MONEY_UZS,
   parseStrictInt,
+  setNoStoreHeaders,
 } from "../lib/security.ts";
 import { resolveLegalDocuments } from "../lib/legalDocuments.ts";
 import {
@@ -380,6 +381,7 @@ export function createApiApp() {
 
   // Bootstrap state (real catalog, categories, banners, store settings, session user, favorites, cart, orders, AI cakes)
   app.get("/api/bootstrap", optionalAuth, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
     try {
       await tryAutoSetupWebhook(req);
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
@@ -412,7 +414,7 @@ export function createApiApp() {
       }
 
       const db = getDb();
-      const [catalog, activeCategories, activeBanners, activeRestaurants, settingsRows] = await Promise.all([
+      const [catalog, activeCategories, activeBanners, activeRestaurants, canonicalStoreSettings] = await Promise.all([
         db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
         db
           .select()
@@ -450,7 +452,7 @@ export function createApiApp() {
           .from(restaurants)
           .where(eq(restaurants.isActive, true))
           .orderBy(restaurants.id),
-        db.select().from(storeSettings).limit(1),
+        getCanonicalStoreSettings(db),
       ]);
 
       const restNameMap = new Map(activeRestaurants.map((r) => [r.id, r.name]));
@@ -599,7 +601,7 @@ export function createApiApp() {
         categories: activeCategories,
         banners: activeBanners,
         restaurants: activeRestaurants,
-        storeSettings: sanitizeStoreSettingsForClient(settingsRows[0] || null),
+        storeSettings: sanitizeStoreSettingsForClient(canonicalStoreSettings),
         user: sanitizeUser(currentUser),
         canAccessAdmin: adminFlags.canAccessAdmin,
         isMasterAdmin: adminFlags.isMasterAdmin,
@@ -622,6 +624,7 @@ export function createApiApp() {
 
   // Lightweight targeted live-sync endpoint for background polling (no full reload)
   app.get("/api/live-sync", optionalAuth, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
     try {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       if (!dbReady) {
@@ -638,7 +641,7 @@ export function createApiApp() {
       }
 
       const db = getDb();
-      const [catalog, activeRestaurants, settingsRows] = await Promise.all([
+      const [catalog, activeRestaurants, canonicalStoreSettings] = await Promise.all([
         db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
         db
           .select({
@@ -664,7 +667,7 @@ export function createApiApp() {
           .from(restaurants)
           .where(eq(restaurants.isActive, true))
           .orderBy(restaurants.id),
-        db.select().from(storeSettings).limit(1),
+        getCanonicalStoreSettings(db),
       ]);
 
       const restNameMap = new Map(activeRestaurants.map((r) => [r.id, r.name]));
@@ -719,7 +722,7 @@ export function createApiApp() {
         dbConnected: true,
         products: enrichedProducts,
         restaurants: activeRestaurants,
-        storeSettings: sanitizeStoreSettingsForClient(settingsRows[0] || null),
+        storeSettings: sanitizeStoreSettingsForClient(canonicalStoreSettings),
         cartItems: userCart,
         orders: userOrders,
         aiCakes: userAiCakes,
@@ -733,14 +736,15 @@ export function createApiApp() {
 
   // Public Legal Documents (Maxfiylik siyosati & Ommaviy oferta)
   app.get("/api/legal", async (_req, res) => {
+    setNoStoreHeaders(res);
     try {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       if (!dbReady) {
         return res.json(resolveLegalDocuments(null));
       }
       const db = getDb();
-      const rows = await db.select().from(storeSettings).limit(1);
-      res.json(resolveLegalDocuments(rows[0] || null));
+      const canonicalSettings = await getCanonicalStoreSettings(db);
+      res.json(resolveLegalDocuments(canonicalSettings));
     } catch (error) {
       console.error("Legal documents load error:", error);
       res.json(resolveLegalDocuments(null));

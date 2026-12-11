@@ -440,7 +440,12 @@ export default function AdminPanel({
     if (options.body && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
-    const res = await fetch(url, { ...options, headers, credentials: "include" });
+    const res = await fetch(url, {
+      ...options,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       setAdminToken(null);

@@ -440,10 +440,17 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      setIsAdminMode(isAdminLocation());
-      setIsPartnerApplyRoute(isPartnerApplyLocation());
-      setLegalRoute(getLegalDocFromLocation());
-      setPartnerSlug(getPartnerSlugFromLocation());
+      const nextAdmin = isAdminLocation();
+      const nextPartnerApply = isPartnerApplyLocation();
+      const nextLegal = getLegalDocFromLocation();
+      const nextPartner = getPartnerSlugFromLocation();
+      setIsAdminMode(nextAdmin);
+      setIsPartnerApplyRoute(nextPartnerApply);
+      setLegalRoute(nextLegal);
+      setPartnerSlug(nextPartner);
+      if (!nextAdmin && !nextPartnerApply && !nextLegal && !nextPartner) {
+        void fetchBootstrap(authTokenRef.current);
+      }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -793,7 +800,11 @@ export default function App() {
       if (activeToken) {
         headers.Authorization = `Bearer ${activeToken}`;
       }
-      const res = await fetch("/api/bootstrap", { headers, credentials: "include" });
+      const res = await fetch("/api/bootstrap", {
+        headers,
+        credentials: "include",
+        cache: "no-store",
+      });
       if (!res.ok) return;
       const data = await res.json();
       setDbConnected(Boolean(data.dbConnected));
@@ -1028,7 +1039,11 @@ export default function App() {
       if (authTokenRef.current) {
         headers.Authorization = `Bearer ${authTokenRef.current}`;
       }
-      const res = await fetch("/api/live-sync", { headers, credentials: "include" });
+      const res = await fetch("/api/live-sync", {
+        headers,
+        credentials: "include",
+        cache: "no-store",
+      });
       if (!res.ok) return;
       const data = await res.json();
       setDbConnected(Boolean(data.dbConnected));

@@ -4,7 +4,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { normalizeTargetGender, normalizeTargetRecipients } from "../lib/cakeRules.ts";
 import { generateSecret, generateURI, verifySync } from "otplib";
 import QRCode from "qrcode";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   adminCredentials,
   aiCakes,
@@ -58,6 +58,7 @@ import {
   MAX_MONEY_UZS,
   MAX_STORE_FEE_UZS,
   parseStrictInt,
+  setNoStoreHeaders,
 } from "../lib/security.ts";
 import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
 import {
@@ -623,6 +624,7 @@ export function createAdminRouter() {
       }
       const db = getDb();
 
+      setNoStoreHeaders(res);
       const [
         allOrders,
         allProducts,
@@ -632,7 +634,7 @@ export function createAdminRouter() {
         allPromos,
         allRedemptions,
         recentLogs,
-        settingsRows,
+        canonicalSettings,
         adminCredRows,
         allChatThreads,
         allRestaurants,
@@ -646,7 +648,7 @@ export function createAdminRouter() {
         db.select().from(promoCodes),
         db.select().from(promoRedemptions),
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(30),
-        db.select().from(storeSettings).limit(1),
+        getCanonicalStoreSettings(db),
         db.select().from(adminCredentials).limit(1),
         db.select({ unreadAdminCount: supportThreads.unreadAdminCount }).from(supportThreads),
         db.select({ brandStatus: restaurants.brandStatus }).from(restaurants),
@@ -762,7 +764,7 @@ export function createAdminRouter() {
         recentOrders: allOrders.slice(0, 8),
         recentAiCakes: allAiCakes.slice(0, 6),
         auditLogs: recentLogs,
-        settings: settingsRows[0] ? sanitizeStoreSettingsForClient(settingsRows[0]) : null,
+        settings: canonicalSettings ? sanitizeStoreSettingsForClient(canonicalSettings) : null,
         security: {
           envAdminIdConfigured: getEnvAdminTelegramIds().length > 0,
           envPasscodeActive: Boolean((process.env.ADMIN_PASSCODE || "").trim()),
@@ -2265,11 +2267,11 @@ export function createAdminRouter() {
 
   // Store Settings CRUD
   router.get("/settings", async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       await ensureDatabaseReady();
       const db = getDb();
-      const rows = await db.select().from(storeSettings).limit(1);
-      const row = rows[0] || null;
+      const row = await getCanonicalStoreSettings(db);
       const legal = resolveLegalDocuments(row);
       const host = req.get("x-forwarded-host") || req.get("host");
       const proto = req.get("x-forwarded-proto") || req.protocol;
@@ -2294,10 +2296,11 @@ export function createAdminRouter() {
   });
 
   router.patch("/settings", async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       await ensureDatabaseReady();
       const db = getDb();
-      const rows = await db.select().from(storeSettings).limit(1);
+      const existingRow = await getCanonicalStoreSettings(db);
 
       const patch: Record<string, unknown> = { updatedAt: new Date() };
       if (typeof req.body?.storeName === "string" && req.body.storeName.trim()) {
@@ -2329,7 +2332,7 @@ export function createAdminRouter() {
       ];
 
       for (const [key, min, max, fieldLabel] of numericRules) {
-        if (req.body?.[key] !== undefined) {
+        if (req.body?.[key] !== undefined && req.body?.[key] !== null && req.body?.[key] !== "") {
           const check = parseStrictInt(req.body[key], { min, max, fieldLabel });
           if (!check.ok) {
             return res.status(400).json({ error: check.error });
@@ -2341,8 +2344,12 @@ export function createAdminRouter() {
         }
       }
 
-      if (req.body?.selfDeliveryStandardHoursMax !== undefined) {
-        const minH = Number(patch.selfDeliveryMinHours ?? rows[0]?.selfDeliveryMinHours ?? 3);
+      if (
+        req.body?.selfDeliveryStandardHoursMax !== undefined &&
+        req.body?.selfDeliveryStandardHoursMax !== null &&
+        req.body?.selfDeliveryStandardHoursMax !== ""
+      ) {
+        const minH = Number(patch.selfDeliveryMinHours ?? existingRow?.selfDeliveryMinHours ?? 3);
         const check = parseStrictInt(req.body.selfDeliveryStandardHoursMax, {
           min: minH,
           max: 72,
@@ -2487,12 +2494,14 @@ export function createAdminRouter() {
       }
 
       let updated;
-      if (rows.length > 0) {
-        updated = await db
+      if (existingRow) {
+        const updatedRows = await db
           .update(storeSettings)
           .set(patch)
-          .where(eq(storeSettings.id, rows[0].id))
           .returning();
+        const canonicalUpdated =
+          updatedRows.find((r) => r.id === existingRow.id) || updatedRows[0];
+        updated = canonicalUpdated ? [canonicalUpdated] : [];
       } else {
         updated = await db.insert(storeSettings).values(patch as any).returning();
       }
@@ -3268,13 +3277,13 @@ export function createAdminRouter() {
         }
       }
 
-      const [settingsRows, allOrders, allRestaurants] = await Promise.all([
-        db.select().from(storeSettings).limit(1),
+      const [canonicalCfg, allOrders, allRestaurants] = await Promise.all([
+        getCanonicalStoreSettings(db),
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(restaurants),
       ]);
 
-      const cfg = settingsRows[0] || ({} as any);
+      const cfg = canonicalCfg || ({} as any);
       const commissionMode: "percent" | "fixed" | "both" =
         cfg.platformCommissionMode === "fixed"
           ? "fixed"
@@ -3508,11 +3517,10 @@ export function createAdminRouter() {
   router.get("/api-keys", requireAdmin, async (_req, res) => {
     try {
       const db = getDb();
-      const [rows, settingsRows] = await Promise.all([
+      const [rows, st] = await Promise.all([
         db.select().from(apiKeys).orderBy(desc(apiKeys.createdAt)),
-        db.select().from(storeSettings).limit(1),
+        getCanonicalStoreSettings(db),
       ]);
-      const st = settingsRows[0];
       res.json({
         ok: true,
         apiKeys: rows,
@@ -3687,7 +3695,7 @@ export function createAdminRouter() {
   router.patch("/api-security", requireAdmin, async (req: AuthenticatedRequest, res) => {
     try {
       const db = getDb();
-      const existing = await db.select().from(storeSettings).limit(1);
+      const existing = await getCanonicalStoreSettings(db);
       const patch: Record<string, any> = { updatedAt: new Date() };
       if (typeof req.body?.androidApiEnabled === "boolean") {
         patch.androidApiEnabled = req.body.androidApiEnabled;
@@ -3704,24 +3712,24 @@ export function createAdminRouter() {
           "Ilovada texnik yangilanish ishlari olib borilmoqda. Tez orada qaytamiz.";
       }
 
-      if (existing.length > 0) {
-        const updated = await db
+      if (existing) {
+        const updatedRows = await db
           .update(storeSettings)
           .set(patch)
-          .where(eq(storeSettings.id, existing[0].id))
           .returning();
+        const canonicalUpdated = updatedRows.find((r) => r.id === existing.id) || updatedRows[0];
         await logAudit(
           req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
           "update_android_api_security",
           "store_settings",
-          existing[0].id
+          existing.id
         );
         return res.json({
           ok: true,
           securityConfig: {
-            androidApiEnabled: updated[0].androidApiEnabled,
-            androidMinVersionCode: updated[0].androidMinVersionCode,
-            androidMaintenanceMessage: updated[0].androidMaintenanceMessage,
+            androidApiEnabled: canonicalUpdated.androidApiEnabled,
+            androidMinVersionCode: canonicalUpdated.androidMinVersionCode,
+            androidMaintenanceMessage: canonicalUpdated.androidMaintenanceMessage,
           },
         });
       }
@@ -3739,9 +3747,9 @@ export function createAdminRouter() {
       const origin = resolvePublicHttpsOrigin(host, proto) || "https://sweetmarket.uz";
 
       const db = getDb();
-      const [keys, settingsRows] = await Promise.all([
+      const [keys, canonicalSettings] = await Promise.all([
         db.select().from(apiKeys).where(eq(apiKeys.isActive, true)).limit(1),
-        db.select().from(storeSettings).limit(1),
+        getCanonicalStoreSettings(db),
       ]);
 
       const buffer = await buildAndroidApiDocx({
@@ -3749,7 +3757,7 @@ export function createAdminRouter() {
         sampleApiKey: keys[0]?.key || "sm_live_android_dev_key_2026",
         sampleBundleId: keys[0]?.bundleId || "uz.sweetmarket.app",
         minVersionCode: Math.max(
-          Number(settingsRows[0]?.androidMinVersionCode || 1),
+          Number(canonicalSettings?.androidMinVersionCode || 1),
           Number(keys[0]?.minAppVersionCode || 1)
         ),
       });

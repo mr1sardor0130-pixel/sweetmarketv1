@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import dns from "dns/promises";
 import type express from "express";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
 import { storeSettings } from "../db/schema.ts";
 import { decryptField, maskSecretValue } from "./cryptoField.ts";
 import { getClientIp } from "./security.ts";
@@ -179,8 +179,7 @@ export async function getTolovGoRuntimeConfig(): Promise<TolovGoRuntimeConfig> {
       const ready = await ensureDatabaseReady();
       if (ready) {
         const db = getDb();
-        const rows = await db.select().from(storeSettings).limit(1);
-        dbRow = rows[0] || null;
+        dbRow = await getCanonicalStoreSettings(db);
       }
     } catch {
       dbRow = null;

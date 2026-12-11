@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { and, eq, ne, sql } from "drizzle-orm";
-import { ensureDatabaseReady, getDb } from "../db/index.ts";
+import { ensureDatabaseReady, getCanonicalStoreSettings, getDb } from "../db/index.ts";
 import {
   aiCakes,
   auditLogs,
@@ -380,8 +380,7 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     Array.isArray(params.birthdayExtras) ? params.birthdayExtras : []
   );
 
-  const settingsRows = await db.select().from(storeSettings).limit(1);
-  const settings = settingsRows[0];
+  const settings = await getCanonicalStoreSettings(db);
   const freeThreshold = Math.max(0, Number(settings?.freeDeliveryThreshold ?? 200000));
   const cashbackPct = Math.max(0, Math.min(30, Number(settings?.cashbackPercent ?? 5)));
   const pickupBonusSetting = Math.max(0, Math.min(500_000, Number(settings?.pickupBonusAmount ?? 3400)));

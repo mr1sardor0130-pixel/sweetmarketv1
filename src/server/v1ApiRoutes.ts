@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import express from "express";
 import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
   aiCakes,
   apiKeys,
@@ -50,7 +50,7 @@ import {
   verifyAndFinalizeTolovGoPayment,
 } from "../lib/orderService.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
-import { getClientIp, MAX_MONEY_UZS } from "../lib/security.ts";
+import { getClientIp, MAX_MONEY_UZS, setNoStoreHeaders } from "../lib/security.ts";
 import {
   checkTolovGoPaymentStatus,
   isTolovGoConfiguredAsync,
@@ -130,17 +130,17 @@ export function createV1ApiRouter() {
         const dbReady = await ensureDatabaseReady().catch(() => false);
         if (dbReady) {
           const db = getDb();
-          const [keys, settings] = await Promise.all([
+          const [keys, canonicalSettings] = await Promise.all([
             db.select().from(apiKeys).where(eq(apiKeys.isActive, true)).limit(1),
-            db.select().from(storeSettings).limit(1),
+            getCanonicalStoreSettings(db),
           ]);
           if (keys[0]) {
             sampleApiKey = keys[0].key;
             sampleBundleId = keys[0].bundleId;
             minVersionCode = Math.max(1, Number(keys[0].minAppVersionCode || 1));
           }
-          if (settings[0]?.androidMinVersionCode) {
-            minVersionCode = Math.max(minVersionCode, Number(settings[0].androidMinVersionCode));
+          if (canonicalSettings?.androidMinVersionCode) {
+            minVersionCode = Math.max(minVersionCode, Number(canonicalSettings.androidMinVersionCode));
           }
         }
       }
@@ -201,12 +201,10 @@ export function createV1ApiRouter() {
           });
         }
         const db = getDb();
-        const [keyRows, settingsRows] = await Promise.all([
+        const [keyRows, globalSettings] = await Promise.all([
           db.select().from(apiKeys).where(eq(apiKeys.key, apiKeyHeader)).limit(1),
-          db.select().from(storeSettings).limit(1),
+          getCanonicalStoreSettings(db),
         ]);
-
-        const globalSettings = settingsRows[0];
         if (globalSettings && globalSettings.androidApiEnabled === false) {
           return res.status(503).json({
             ok: false,
@@ -377,9 +375,10 @@ export function createV1ApiRouter() {
   // ==================== 1. BOOTSTRAP & CATALOG ====================
 
   router.get("/bootstrap", requireApiKey("catalog"), optionalAuth, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
     try {
       const db = getDb();
-      const [catalog, activeCategories, activeBanners, activeRestaurants, settingsRows] =
+      const [catalog, activeCategories, activeBanners, activeRestaurants, canonicalStoreSettings] =
         await Promise.all([
           db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
           db
@@ -416,7 +415,7 @@ export function createV1ApiRouter() {
             .from(restaurants)
             .where(eq(restaurants.isActive, true))
             .orderBy(restaurants.id),
-          db.select().from(storeSettings).limit(1),
+          getCanonicalStoreSettings(db),
         ]);
 
       const restByIdMap = new Map(activeRestaurants.map((r) => [r.id, r]));
@@ -471,7 +470,7 @@ export function createV1ApiRouter() {
         banners: activeBanners,
         restaurants: activeRestaurants,
         products: enrichedProducts,
-        storeSettings: sanitizeStoreSettingsForClient(settingsRows[0] || null),
+        storeSettings: sanitizeStoreSettingsForClient(canonicalStoreSettings),
         user: currentUser,
         favoriteProductIds: favoriteIds,
         cartItems: userCart,
@@ -712,10 +711,11 @@ export function createV1ApiRouter() {
   });
 
   router.get("/legal", requireApiKey("legal"), async (_req, res) => {
+    setNoStoreHeaders(res);
     try {
       const db = getDb();
-      const rows = await db.select().from(storeSettings).limit(1);
-      const legal = resolveLegalDocuments(rows[0] || null);
+      const canonicalSettings = await getCanonicalStoreSettings(db);
+      const legal = resolveLegalDocuments(canonicalSettings);
       res.json({ ok: true, legal });
     } catch (err) {
       console.error("V1 legal error:", err);
