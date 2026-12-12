@@ -29,6 +29,11 @@ import { normalizeOnlinePaymentMethod } from "./cakeRules.ts";
 import { createAuthoritativeOrderForUser, validatePromoPreview } from "./orderService.ts";
 import { MAX_MONEY_UZS } from "./security.ts";
 import {
+  canTelegramUserAccessRestaurant,
+  createPartnerMagicHashLink,
+  sendPartnerAccessCardToTelegram,
+} from "./partnerBotAuth.ts";
+import {
   answerCallbackQuerySafe,
   buildWebAppKeyboard,
   callTelegramBotApi,
@@ -1235,8 +1240,17 @@ export async function showPartnerCabinet(params: {
   tgId: string;
   user: any;
   publicOrigin: string | null;
+  selectedRestaurantId?: number;
 }) {
-  const { chatId, messageId, hasPhotoInOriginal, tgId, user, publicOrigin } = params;
+  const {
+    chatId,
+    messageId,
+    hasPhotoInOriginal,
+    tgId,
+    user,
+    publicOrigin,
+    selectedRestaurantId,
+  } = params;
   const { isAdmin, owned, all } = await getPartnerRestaurantsForTgUser(tgId, user.id);
 
   if (!isAdmin && !owned.length) {
@@ -1248,6 +1262,18 @@ export async function showPartnerCabinet(params: {
   }
 
   const db = getDb();
+  const activeOwned = owned.filter((r) => r.isActive);
+  const activeAll = all.filter((r) => r.isActive);
+  const accessibleRestaurants =
+    activeOwned.length > 0 ? activeOwned : isAdmin ? activeAll : [];
+
+  const primaryRest =
+    (selectedRestaurantId
+      ? accessibleRestaurants.find((r) => r.id === selectedRestaurantId)
+      : null) ||
+    accessibleRestaurants[0] ||
+    null;
+
   const ownedIds = new Set((isAdmin ? all : owned).map((r) => r.id));
   const [allCakes, allOrders] = await Promise.all([
     db.select().from(aiCakes).orderBy(desc(aiCakes.createdAt)),
@@ -1265,25 +1291,49 @@ export async function showPartnerCabinet(params: {
       (isAdmin || (o.restaurantId && ownedIds.has(o.restaurantId)))
   );
 
-  const restTitle = isAdmin
+  const restTitle = primaryRest
+    ? escapeTelegramHtml(primaryRest.name)
+    : isAdmin
     ? "Barcha Hamkor Restoranlar (Admin)"
     : owned.map((r) => escapeTelegramHtml(r.name)).join(", ");
 
-  const firstPortalUrl =
-    publicOrigin && owned.length > 0
-      ? `${publicOrigin.replace(/\/+$/, "")}/partner/${owned[0].slug}`
-      : null;
+  let webAppUrl: string | null = null;
+  let chromeUrl: string | null = null;
+  if (primaryRest && publicOrigin) {
+    const linkData = await createPartnerMagicHashLink({
+      db,
+      restaurant: primaryRest,
+      tgId,
+      publicOrigin,
+    });
+    webAppUrl = linkData.webAppUrl;
+    chromeUrl = linkData.chromeUrl;
+  }
 
   const caption = [
     `🏪 <b>Restoran Hamkor Kabineti</b>`,
-    `📍 <b>Bo'lim:</b> ${restTitle}`,
+    `📍 <b>Kabinet:</b> ${restTitle}${
+      primaryRest ? ` (<code>/partner/${escapeTelegramHtml(primaryRest.slug)}</code>)` : ""
+    }`,
     ``,
     `🎂 <b>Kutilayotgan AI tort arizalari:</b> ${pendingQuotes.length} ta`,
     `📦 <b>Faol buyurtmalar:</b> ${activeOrders.length} ta`,
-    firstPortalUrl ? `\n🌐 <b>Veb-kabinet:</b> ${firstPortalUrl}` : "",
+    primaryRest
+      ? `\n🔑 <b>Parolsiz kirish:</b> WebApp yoki Chrome orqali login/parolsiz darhol kiring.`
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
+
+  const switcherRows =
+    accessibleRestaurants.length > 1
+      ? accessibleRestaurants.slice(0, 4).map((r) => [
+          {
+            text: `${r.id === primaryRest?.id ? "✅ " : "🏪 "}${r.name}`,
+            callback_data: `ptr:cabinet:${r.id}`,
+          },
+        ])
+      : [];
 
   await editTelegramMessageCard({
     chatId,
@@ -1297,9 +1347,23 @@ export async function showPartnerCabinet(params: {
       inline_keyboard: [
         [{ text: `🎂 AI Tort Arizalari (${pendingQuotes.length})`, callback_data: "ptr:quotes:0" }],
         [{ text: `📦 Faol Buyurtmalar (${activeOrders.length})`, callback_data: "ptr:orders:0" }],
-        ...(firstPortalUrl
-          ? [[{ text: "🌐 Hamkor Veb-Kabinetini Ochish", web_app: { url: firstPortalUrl } }]]
+        ...(primaryRest && webAppUrl
+          ? [[{ text: "📱 Kabinetni ochish (WebApp)", web_app: { url: webAppUrl } }]]
           : []),
+        ...(primaryRest && chromeUrl
+          ? [[{ text: "🌐 Chrome / Brauzerda kirish (Parolsiz)", url: chromeUrl }]]
+          : []),
+        ...(primaryRest
+          ? [
+              [
+                {
+                  text: "🔑 Yangi bir martalik kalit yaratish",
+                  callback_data: `ptr:auth_link:${primaryRest.id}`,
+                },
+              ],
+            ]
+          : []),
+        ...switcherRows,
         [{ text: "🏠 Bosh menyu", callback_data: "hub:home" }],
       ],
     },
@@ -2579,6 +2643,48 @@ export async function handleBotCallbackQuery(params: {
   }
 
   // Partner cabinet callbacks
+  if (data.startsWith("ptr:cabinet:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const restId = Number(data.split(":")[2] || 0);
+    await showPartnerCabinet({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      tgId: tgUser.id,
+      user,
+      publicOrigin,
+      selectedRestaurantId: Number.isInteger(restId) && restId > 0 ? restId : undefined,
+    });
+    return { handled: true, action: "ptr_cabinet_switch" };
+  }
+
+  if (data.startsWith("ptr:auth_link:")) {
+    const restId = Number(data.split(":")[2] || 0);
+    if (!Number.isInteger(restId) || restId <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Noto'g'ri restoran", true);
+      return { handled: true, action: "ptr_auth_link_invalid" };
+    }
+    const db = getDb();
+    const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restId)).limit(1);
+    const rest = rRows[0];
+    if (!canTelegramUserAccessRestaurant(rest, tgUser.id, user)) {
+      await answerCallbackQuerySafe(
+        cq.id,
+        "⛔ Bu Telegram hisobi ushbu restoran kabinetiga ulanmagan.",
+        true
+      );
+      return { handled: true, action: "ptr_auth_link_denied" };
+    }
+    await answerCallbackQuerySafe(cq.id, "🔑 Yangi parolsiz kirish havolasi yaratildi!");
+    await sendPartnerAccessCardToTelegram({
+      chatId,
+      restaurant: rest,
+      tgId: tgUser.id,
+      publicOrigin,
+    });
+    return { handled: true, action: "ptr_auth_link_sent" };
+  }
+
   if (data.startsWith("ptr:quotes:")) {
     await answerCallbackQuerySafe(cq.id);
     const idx = Number(data.split(":")[2] || 0);

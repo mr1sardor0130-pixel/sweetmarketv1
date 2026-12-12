@@ -68,6 +68,7 @@ import {
   sanitizeTolovGoWebhookDomain,
 } from "../lib/tolovgo.ts";
 import { sanitizeRestaurant } from "./partnerRoutes.ts";
+import { sendPartnerAccessCardToTelegram } from "../lib/partnerBotAuth.ts";
 import {
   callTelegramBotApi,
   getTelegramBotToken,
@@ -1576,12 +1577,145 @@ export function createAdminRouter() {
     return cleaned;
   }
 
+  async function resolveRestaurantTelegramOwner(
+    db: ReturnType<typeof getDb>,
+    body: any
+  ): Promise<
+    | {
+        ok: true;
+        apply: boolean;
+        ownerUserId: number | null;
+        ownerTelegramId: string | null;
+        partnerTelegramUsername: string | null;
+      }
+    | { ok: false; error: string }
+  > {
+    if (body?.unlinkTelegram === true) {
+      return {
+        ok: true,
+        apply: true,
+        ownerUserId: null,
+        ownerTelegramId: null,
+        partnerTelegramUsername: null,
+      };
+    }
+
+    const hasAnyField =
+      body?.ownerUserId !== undefined ||
+      body?.ownerTelegramId !== undefined ||
+      body?.partnerTelegramUsername !== undefined;
+    if (!hasAnyField) {
+      return {
+        ok: true,
+        apply: false,
+        ownerUserId: null,
+        ownerTelegramId: null,
+        partnerTelegramUsername: null,
+      };
+    }
+
+    const rawUserId = body?.ownerUserId ? Number(body.ownerUserId) : null;
+    const cleanTgId =
+      typeof body?.ownerTelegramId === "string"
+        ? body.ownerTelegramId.trim().replace(/[^0-9-]/g, "").slice(0, 32)
+        : "";
+    const cleanUsername =
+      typeof body?.partnerTelegramUsername === "string"
+        ? body.partnerTelegramUsername
+            .trim()
+            .replace(/^@/, "")
+            .replace(/[^a-zA-Z0-9_]/g, "")
+            .slice(0, 64)
+        : "";
+
+    if (rawUserId && Number.isInteger(rawUserId) && rawUserId > 0) {
+      const uRows = await db.select().from(users).where(eq(users.id, rawUserId)).limit(1);
+      if (!uRows.length) {
+        return { ok: false, error: "Tanlangan foydalanuvchi topilmadi." };
+      }
+      const u = uRows[0];
+      if (!u.telegramId) {
+        return {
+          ok: false,
+          error: "Tanlangan foydalanuvchi hali Telegram hisobini bog'lamagan.",
+        };
+      }
+      return {
+        ok: true,
+        apply: true,
+        ownerUserId: u.id,
+        ownerTelegramId: u.telegramId,
+        partnerTelegramUsername: u.telegramUsername || cleanUsername || null,
+      };
+    }
+
+    if (cleanTgId) {
+      if (!/^-?\d{5,20}$/.test(cleanTgId)) {
+        return { ok: false, error: "Telegram ID raqamlardan iborat bo'lishi kerak." };
+      }
+      const uRows = await db.select().from(users).where(eq(users.telegramId, cleanTgId)).limit(1);
+      const u = uRows[0];
+      return {
+        ok: true,
+        apply: true,
+        ownerUserId: u ? u.id : null,
+        ownerTelegramId: cleanTgId,
+        partnerTelegramUsername: u?.telegramUsername || cleanUsername || null,
+      };
+    }
+
+    if (cleanUsername) {
+      const allUsers = await db.select().from(users);
+      const matched = allUsers.find(
+        (u) =>
+          !u.isBlocked &&
+          u.telegramId &&
+          (u.telegramUsername || "").trim().toLowerCase() === cleanUsername.toLowerCase()
+      );
+      if (!matched || !matched.telegramId) {
+        return {
+          ok: false,
+          error: `@${cleanUsername} foydalanuvchisi topilmadi. Avval foydalanuvchi Telegram botga /start yuborsin yoki raqamli Telegram ID kiriting.`,
+        };
+      }
+      return {
+        ok: true,
+        apply: true,
+        ownerUserId: matched.id,
+        ownerTelegramId: matched.telegramId,
+        partnerTelegramUsername: matched.telegramUsername || cleanUsername,
+      };
+    }
+
+    return {
+      ok: true,
+      apply: true,
+      ownerUserId: null,
+      ownerTelegramId: null,
+      partnerTelegramUsername: null,
+    };
+  }
+
   router.get("/restaurants", async (_req, res) => {
     try {
       await ensureDatabaseReady();
       const db = getDb();
-      const rows = await db.select().from(restaurants).orderBy(desc(restaurants.brandSubmittedAt), restaurants.id);
-      res.json({ restaurants: rows.map(sanitizeRestaurant) });
+      const [rows, userRows] = await Promise.all([
+        db.select().from(restaurants).orderBy(desc(restaurants.brandSubmittedAt), restaurants.id),
+        db.select().from(users).orderBy(desc(users.createdAt)),
+      ]);
+      const telegramUsers = userRows
+        .filter((u) => !u.isBlocked && Boolean(u.telegramId))
+        .map((u) => ({
+          id: u.id,
+          firstName: u.firstName,
+          lastName: u.lastName,
+          telegramId: u.telegramId,
+          telegramUsername: u.telegramUsername,
+          phone: u.phone,
+          role: u.role,
+        }));
+      res.json({ restaurants: rows.map(sanitizeRestaurant), telegramUsers });
     } catch (error) {
       console.error("Admin restaurants error:", error);
       res.status(500).json({ error: "Restoranlarni yuklab bo'lmadi." });
@@ -1624,6 +1758,11 @@ export function createAdminRouter() {
 
       await ensureDatabaseReady();
       const db = getDb();
+
+      const tgResolved = await resolveRestaurantTelegramOwner(db, req.body);
+      if (!tgResolved.ok) {
+        return res.status(400).json({ error: tgResolved.error });
+      }
 
       const existingAll = await db.select().from(restaurants);
       if (existingAll.some((r) => r.slug.toLowerCase() === slug)) {
@@ -1678,8 +1817,13 @@ export function createAdminRouter() {
           bankAccount,
           fiscalTerminalId,
           vatRate,
-          ownerTelegramId,
-          ownerUserId: ownerUserId && Number.isInteger(ownerUserId) ? ownerUserId : null,
+          ownerTelegramId: tgResolved.apply ? tgResolved.ownerTelegramId : ownerTelegramId,
+          partnerTelegramUsername: tgResolved.apply ? tgResolved.partnerTelegramUsername : null,
+          ownerUserId: tgResolved.apply
+            ? tgResolved.ownerUserId
+            : ownerUserId && Number.isInteger(ownerUserId)
+            ? ownerUserId
+            : null,
           loginUsername,
           loginPasswordHash: rawPassword ? hashPassword(rawPassword) : null,
           isVerified: Boolean(req.body?.isVerified),
@@ -1690,14 +1834,30 @@ export function createAdminRouter() {
         })
         .returning();
 
+      let telegramNotified = false;
+      const linkedTgId = created[0]?.ownerTelegramId;
+      if (linkedTgId && req.body?.notifyTelegramOnLink !== false && isTelegramConfigured()) {
+        const host = req.get("x-forwarded-host") || req.get("host");
+        const proto = req.get("x-forwarded-proto") || req.protocol;
+        const origin = resolvePublicHttpsOrigin(host, proto);
+        const sentRes = await sendPartnerAccessCardToTelegram({
+          chatId: linkedTgId,
+          restaurant: created[0],
+          tgId: linkedTgId,
+          publicOrigin: origin,
+          linkedByAdmin: true,
+        }).catch(() => ({ sent: false }));
+        telegramNotified = sentRes.sent;
+      }
+
       await logAudit(
         "Admin",
         "restaurant_created",
         "restaurants",
         created[0].id,
-        `${name} (/${slug}${loginUsername ? `, login: ${loginUsername}` : ""})`
+        `${name} (/${slug}${loginUsername ? `, login: ${loginUsername}` : ""}${linkedTgId ? `, tg: ${linkedTgId}` : ""})`
       );
-      res.json({ restaurant: sanitizeRestaurant(created[0]) });
+      res.json({ restaurant: sanitizeRestaurant(created[0]), telegramNotified });
     } catch (error) {
       console.error("Create restaurant error:", error);
       res.status(500).json({ error: "Restoran qo'shib bo'lmadi." });
@@ -1735,11 +1895,14 @@ export function createAdminRouter() {
       if (typeof req.body?.phone === "string") {
         patch.phone = req.body.phone.trim().slice(0, 40) || null;
       }
-      if (typeof req.body?.ownerTelegramId === "string") {
-        patch.ownerTelegramId = req.body.ownerTelegramId.trim().replace(/[^0-9-]/g, "").slice(0, 32) || null;
+      const tgResolved = await resolveRestaurantTelegramOwner(db, req.body);
+      if (!tgResolved.ok) {
+        return res.status(400).json({ error: tgResolved.error });
       }
-      if (req.body?.ownerUserId !== undefined) {
-        patch.ownerUserId = req.body.ownerUserId ? Number(req.body.ownerUserId) : null;
+      if (tgResolved.apply) {
+        patch.ownerTelegramId = tgResolved.ownerTelegramId;
+        patch.partnerTelegramUsername = tgResolved.partnerTelegramUsername;
+        patch.ownerUserId = tgResolved.ownerUserId;
       }
       if (typeof req.body?.loginUsername === "string") {
         const cleanedLogin = req.body.loginUsername.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 50);
@@ -1815,11 +1978,152 @@ export function createAdminRouter() {
         .where(eq(restaurants.id, id))
         .returning();
 
+      let telegramNotified = false;
+      const newTgId = updated[0]?.ownerTelegramId;
+      if (
+        tgResolved.apply &&
+        newTgId &&
+        newTgId !== current.ownerTelegramId &&
+        req.body?.notifyTelegramOnLink !== false &&
+        isTelegramConfigured()
+      ) {
+        const host = req.get("x-forwarded-host") || req.get("host");
+        const proto = req.get("x-forwarded-proto") || req.protocol;
+        const origin = resolvePublicHttpsOrigin(host, proto);
+        const sentRes = await sendPartnerAccessCardToTelegram({
+          chatId: newTgId,
+          restaurant: updated[0],
+          tgId: newTgId,
+          publicOrigin: origin,
+          linkedByAdmin: true,
+        }).catch(() => ({ sent: false }));
+        telegramNotified = sentRes.sent;
+      }
+
       await logAudit("Admin", "restaurant_updated", "restaurants", id, updated[0].name);
-      res.json({ restaurant: sanitizeRestaurant(updated[0]) });
+      res.json({ restaurant: sanitizeRestaurant(updated[0]), telegramNotified });
     } catch (error) {
       console.error("Update restaurant error:", error);
       res.status(500).json({ error: "Restoranni yangilab bo'lmadi." });
+    }
+  });
+
+  // Dedicated Admin quick-link / unlink Telegram user for a restaurant + bot auth key card dispatch
+  router.post("/restaurants/:id/link-telegram", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz restoran ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db.select().from(restaurants).where(eq(restaurants.id, id)).limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+
+      const resolved = await resolveRestaurantTelegramOwner(db, req.body);
+      if (!resolved.ok) {
+        return res.status(400).json({ error: resolved.error });
+      }
+      if (!resolved.apply) {
+        return res.status(400).json({ error: "Telegram foydalanuvchi yoki ID tanlang." });
+      }
+
+      const updated = await db
+        .update(restaurants)
+        .set({
+          ownerUserId: resolved.ownerUserId,
+          ownerTelegramId: resolved.ownerTelegramId,
+          partnerTelegramUsername: resolved.partnerTelegramUsername,
+          updatedAt: new Date(),
+        })
+        .where(eq(restaurants.id, id))
+        .returning();
+
+      let telegramNotified = false;
+      if (resolved.ownerTelegramId && req.body?.notifyTelegram !== false && isTelegramConfigured()) {
+        const host = req.get("x-forwarded-host") || req.get("host");
+        const proto = req.get("x-forwarded-proto") || req.protocol;
+        const origin = resolvePublicHttpsOrigin(host, proto);
+        const sentRes = await sendPartnerAccessCardToTelegram({
+          chatId: resolved.ownerTelegramId,
+          restaurant: updated[0],
+          tgId: resolved.ownerTelegramId,
+          publicOrigin: origin,
+          linkedByAdmin: true,
+        }).catch(() => ({ sent: false }));
+        telegramNotified = sentRes.sent;
+      }
+
+      await logAudit(
+        "Admin",
+        resolved.ownerTelegramId ? "restaurant_telegram_linked" : "restaurant_telegram_unlinked",
+        "restaurants",
+        id,
+        resolved.ownerTelegramId
+          ? `${updated[0].name} -> TG ${resolved.ownerTelegramId}${
+              resolved.partnerTelegramUsername ? ` (@${resolved.partnerTelegramUsername})` : ""
+            }`
+          : `${updated[0].name} -> Telegram uzildi`
+      );
+
+      res.json({ restaurant: sanitizeRestaurant(updated[0]), telegramNotified });
+    } catch (error) {
+      console.error("Admin link restaurant Telegram error:", error);
+      res.status(500).json({ error: "Telegram bog'lashda xatolik yuz berdi." });
+    }
+  });
+
+  router.post("/restaurants/:id/send-bot-link", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz restoran ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db.select().from(restaurants).where(eq(restaurants.id, id)).limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rows[0];
+      if (!rest.ownerTelegramId) {
+        return res.status(400).json({ error: "Bu restoranga Telegram foydalanuvchi bog'lanmagan." });
+      }
+      if (!isTelegramConfigured()) {
+        return res.status(503).json({ error: "Telegram bot ulanmagan." });
+      }
+
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const origin = resolvePublicHttpsOrigin(host, proto);
+
+      const sentRes = await sendPartnerAccessCardToTelegram({
+        chatId: rest.ownerTelegramId,
+        restaurant: rest,
+        tgId: rest.ownerTelegramId,
+        publicOrigin: origin,
+        linkedByAdmin: false,
+      });
+
+      if (!sentRes.sent) {
+        return res.status(502).json({
+          error: "Telegram xabari yuborilmadi. Ehtimol foydalanuvchi botga hali /start bosmagan.",
+        });
+      }
+
+      await logAudit(
+        "Admin",
+        "restaurant_bot_link_sent",
+        "restaurants",
+        id,
+        `${rest.name} -> TG ${rest.ownerTelegramId}`
+      );
+      res.json({ sent: true });
+    } catch (error) {
+      console.error("Admin send bot link error:", error);
+      res.status(500).json({ error: "Bot havolasini yuborib bo'lmadi." });
     }
   });
 
@@ -2325,11 +2629,16 @@ export function createAdminRouter() {
         ["serviceFeeMax", 0, 1_000_000, "Maksimal xizmat haqi"],
         ["cashbackPercent", 0, 30, "Keshbek (%)"],
         ["pickupBonusAmount", 0, 500_000, "Olib ketish bonusi"],
+        ["welcomeBonusAmount", 0, 1_000_000, "Xush kelibsiz bonusi"],
         ["scheduledDeliveryFee", 0, 1_000_000, "Belgilangan vaqt yetkazish narxi"],
         ["readyCakeMinMinutes", 15, 180, "Tayyor tort minimal vaqti (daq)"],
         ["selfDeliveryMinHours", 1, 72, "Minimal soat"],
         ["selfDeliveryMaxDays", 1, 30, "Maksimal kun"],
       ];
+
+      if (typeof req.body?.welcomeBonusEnabled === "boolean") {
+        patch.welcomeBonusEnabled = req.body.welcomeBonusEnabled;
+      }
 
       for (const [key, min, max, fieldLabel] of numericRules) {
         if (req.body?.[key] !== undefined && req.body?.[key] !== null && req.body?.[key] !== "") {
@@ -2506,12 +2815,28 @@ export function createAdminRouter() {
         updated = await db.insert(storeSettings).values(patch as any).returning();
       }
 
+      const welcomeChanged =
+        (typeof patch.welcomeBonusEnabled === "boolean" &&
+          patch.welcomeBonusEnabled !== Boolean(existingRow?.welcomeBonusEnabled)) ||
+        (typeof patch.welcomeBonusAmount === "number" &&
+          patch.welcomeBonusAmount !== Number(existingRow?.welcomeBonusAmount || 0));
+
       await logAudit(
         "Admin",
-        tolovgoChanged ? "tolovgo_settings_updated" : "settings_updated",
+        tolovgoChanged
+          ? "tolovgo_settings_updated"
+          : welcomeChanged
+          ? "welcome_bonus_settings_updated"
+          : "settings_updated",
         "store_settings",
         updated[0].id,
-        tolovgoChanged ? `TolovGo webhook domain: ${updated[0].tolovgoWebhookDomain}` : undefined
+        tolovgoChanged
+          ? `TolovGo webhook domain: ${updated[0].tolovgoWebhookDomain}`
+          : welcomeChanged
+          ? `Xush kelibsiz bonusi: ${updated[0].welcomeBonusEnabled ? "Yoqilgan" : "O'chirilgan"} (${Number(
+              updated[0].welcomeBonusAmount || 0
+            ).toLocaleString()} so'm)`
+          : undefined
       );
       const legal = resolveLegalDocuments(updated[0] || null);
       const host = req.get("x-forwarded-host") || req.get("host");
@@ -2530,6 +2855,39 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Admin settings update error:", error);
       res.status(500).json({ error: "Sozlamalarni saqlab bo'lmadi." });
+    }
+  });
+
+  // Safe Admin action: reset untouched legacy 45,000 default bonus on zero-order customer accounts
+  router.post("/settings/reset-legacy-welcome-bonus", async (_req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const updated = await db
+        .update(users)
+        .set({ bonusCoins: 0, updatedAt: new Date() })
+        .where(
+          and(
+            eq(users.bonusCoins, 45000),
+            eq(users.welcomeBonusClaimed, false),
+            eq(users.role, "customer"),
+            sql`NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = ${users.id})`,
+            sql`NOT EXISTS (SELECT 1 FROM promo_redemptions pr WHERE pr.user_id = ${users.id})`
+          )
+        )
+        .returning({ id: users.id });
+
+      await logAudit(
+        "Admin",
+        "legacy_welcome_bonus_cleared",
+        "users",
+        null,
+        `${updated.length} ta buyurtmasiz hisobdan eski 45,000 bonus tozalandi`
+      );
+      res.json({ clearedCount: updated.length });
+    } catch (error) {
+      console.error("Reset legacy 45k bonus error:", error);
+      res.status(500).json({ error: "Eski bonuslarni tozalab bo'lmadi." });
     }
   });
 

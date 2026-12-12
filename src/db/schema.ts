@@ -19,7 +19,8 @@ export const users = pgTable("users", {
   address: text("address").notNull().default("Toshkent sh., Amir Temur ko'chasi 15-uy"),
   photoUrl: text("photo_url"),
   authCode: text("auth_code"),
-  bonusCoins: integer("bonus_coins").notNull().default(45000),
+  bonusCoins: integer("bonus_coins").notNull().default(0),
+  welcomeBonusClaimed: boolean("welcome_bonus_claimed").notNull().default(false),
   role: text("role").notNull().default("customer"), // customer | admin | manager | courier
   isMasterAdmin: boolean("is_master_admin").notNull().default(false),
   totpSecret: text("totp_secret"),
@@ -391,6 +392,8 @@ export const storeSettings = pgTable("store_settings", {
   serviceFeeMax: integer("service_fee_max").notNull().default(35000),
   cashbackPercent: integer("cashback_percent").notNull().default(5),
   pickupBonusAmount: integer("pickup_bonus_amount").notNull().default(3400),
+  welcomeBonusEnabled: boolean("welcome_bonus_enabled").notNull().default(false),
+  welcomeBonusAmount: integer("welcome_bonus_amount").notNull().default(0),
   scheduledDeliveryFee: integer("scheduled_delivery_fee").notNull().default(12000),
   readyCakeMinMinutes: integer("ready_cake_min_minutes").notNull().default(45),
   selfDeliveryMinHours: integer("self_delivery_min_hours").notNull().default(3),

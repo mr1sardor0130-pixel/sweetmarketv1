@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { and, eq } from "drizzle-orm";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
-import { partnerTelegramSessions, restaurants, telegramAuthSessions, users } from "../db/schema.ts";
+import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { auditLogs, partnerTelegramSessions, restaurants, telegramAuthSessions, users } from "../db/schema.ts";
 import { isEnvAdminTelegramId } from "./auth.ts";
 import {
   clearBotState,
@@ -11,6 +11,7 @@ import {
   sendMainHub,
   setBotState,
   showCheckoutAddressStep,
+  showPartnerCabinet,
 } from "./telegramFlows.ts";
 import {
   buildWebAppKeyboard,
@@ -203,6 +204,12 @@ export async function upsertTelegramUser(tgUser: VerifiedTelegramUser, phone?: s
     return updated[0];
   }
 
+  const settings = await getCanonicalStoreSettings(db);
+  const welcomeEnabled = Boolean(settings?.welcomeBonusEnabled);
+  const welcomeAmount = welcomeEnabled
+    ? Math.max(0, Math.min(1_000_000, Math.round(Number(settings?.welcomeBonusAmount || 0))))
+    : 0;
+
   const inserted = await db
     .insert(users)
     .values({
@@ -212,10 +219,25 @@ export async function upsertTelegramUser(tgUser: VerifiedTelegramUser, phone?: s
       lastName: tgUser.lastName ?? null,
       photoUrl: tgUser.photoUrl ?? null,
       phone: phone ?? null,
+      bonusCoins: welcomeAmount,
+      welcomeBonusClaimed: welcomeAmount > 0,
       role: isEnvMaster ? "admin" : "customer",
       isMasterAdmin: isEnvMaster,
     })
     .returning();
+
+  if (welcomeAmount > 0 && inserted[0]) {
+    await db
+      .insert(auditLogs)
+      .values({
+        actor: "System",
+        action: "welcome_bonus_awarded",
+        entityType: "users",
+        entityId: String(inserted[0].id),
+        details: `Yangi Telegram foydalanuvchi: +${welcomeAmount.toLocaleString()} so'm`,
+      })
+      .catch(() => {});
+  }
   return inserted[0];
 }
 
@@ -552,6 +574,11 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
         { reply_markup: webAppMarkup }
       );
       return { handled: true, action: "auth_expired" };
+    }
+
+    if (arg === "partner") {
+      await showPartnerCabinet({ chatId, tgId: tgUser.id, user, publicOrigin });
+      return { handled: true, action: "start_partner" };
     }
 
     await sendMainHub({ chatId, user, publicOrigin });

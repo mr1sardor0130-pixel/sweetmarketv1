@@ -143,6 +143,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isWebAppLoggingIn, setIsWebAppLoggingIn] = useState(false);
+  const [webAppDirectoryMatches, setWebAppDirectoryMatches] = useState<any[]>([]);
 
   // OTP Step 2 state
   const [otpChallenge, setOtpChallenge] = useState<{
@@ -428,12 +430,53 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       setOtpChallenge(null);
       setTgLoginSession(null);
       setRecoveryVerified(null);
+      setLoginError(null);
+
+      const tgWebApp = typeof window !== "undefined" ? (window as any).Telegram?.WebApp : null;
+      try {
+        tgWebApp?.ready?.();
+        tgWebApp?.expand?.();
+      } catch {
+        // Ignore Telegram WebApp bridge hints outside Telegram
+      }
+      const tgInitData = typeof tgWebApp?.initData === "string" ? tgWebApp.initData.trim() : "";
+
+      let authHashFromUrl = "";
+      if (typeof window !== "undefined") {
+        const searchParams = new URLSearchParams(window.location.search);
+        authHashFromUrl = (searchParams.get("auth_hash") || "").trim();
+        if (!authHashFromUrl && window.location.hash.includes("auth_hash=")) {
+          const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+          authHashFromUrl = (hashParams.get("auth_hash") || "").trim();
+        }
+        if (authHashFromUrl) {
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+      }
+
       try {
         if (activeSlug === "partner") {
           const dirRes = await fetch("/api/partner/portal/directory", { credentials: "include" });
           const dirData = await dirRes.json().catch(() => ({}));
           if (!cancelled) {
             setDirectoryRestaurants(Array.isArray(dirData.restaurants) ? dirData.restaurants : []);
+          }
+          if (tgInitData) {
+            const waDirRes = await fetch("/api/partner/portal/auth/telegram-webapp-directory", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Requested-With": "XMLHttpRequest",
+              },
+              credentials: "include",
+              body: JSON.stringify({ initData: tgInitData }),
+            });
+            const waDirData = await waDirRes.json().catch(() => ({}));
+            if (!cancelled && Array.isArray(waDirData.restaurants)) {
+              setWebAppDirectoryMatches(waDirData.restaurants);
+            }
+          } else if (!cancelled) {
+            setWebAppDirectoryMatches([]);
           }
           return;
         }
@@ -446,8 +489,42 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
           if (!cancelled) setNotFoundError(pubData.error || "Restoran sahifasi topilmadi.");
           return;
         }
-        if (!cancelled) setPublicInfo(pubData.restaurant);
+        if (!cancelled) {
+          setPublicInfo(pubData.restaurant);
+          if (pubData.restaurant?.hasTelegramLinked && !pubData.restaurant?.hasLoginConfigured) {
+            setAuthTab("telegram");
+          }
+        }
 
+        // 1. Exchange single-use Bot Auth Key Hash (?auth_hash=...) in Chrome / browser
+        if (authHashFromUrl) {
+          const hashRes = await fetch("/api/partner/portal/auth/telegram-hash", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            credentials: "include",
+            body: JSON.stringify({ slug: activeSlug, authHash: authHashFromUrl }),
+          });
+          const hashData = await hashRes.json().catch(() => ({}));
+          if (!cancelled) {
+            if (hashRes.ok && hashData.token) {
+              await completeLoginWithToken(
+                hashData.token,
+                "Telegram Bot Auth Key orqali kabinetga kirdingiz!"
+              );
+              return;
+            }
+            setAuthTab("telegram");
+            setLoginError(
+              hashData.error ||
+                "Bir martalik kirish kaliti eskirgan yoki ishlatilgan. Botdan yangi havola oling."
+            );
+          }
+        }
+
+        // 2. Existing HTTP-only partner cookie session check
         const meRes = await fetch("/api/partner/portal/me", {
           headers: { "X-Requested-With": "XMLHttpRequest" },
           credentials: "include",
@@ -458,6 +535,34 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             if (!cancelled) {
               applyWorkspaceData(meData);
               setAuthenticated(true);
+            }
+            return;
+          }
+        }
+
+        // 3. Automatic passwordless Telegram WebApp authentication when opened inside Telegram
+        if (tgInitData) {
+          const waRes = await fetch("/api/partner/portal/auth/telegram-webapp", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
+            },
+            credentials: "include",
+            body: JSON.stringify({ slug: activeSlug, initData: tgInitData }),
+          });
+          const waData = await waRes.json().catch(() => ({}));
+          if (!cancelled) {
+            if (waRes.ok && waData.token) {
+              await completeLoginWithToken(
+                waData.token,
+                "Telegram WebApp orqali avtomatik kirdingiz!"
+              );
+              return;
+            }
+            if (waData.error) {
+              setAuthTab("telegram");
+              setLoginError(waData.error);
             }
           }
         }
@@ -700,6 +805,42 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       setLoginError("Serverga ulanib bo'lmadi.");
     } finally {
       setIsCreatingTgLogin(false);
+    }
+  };
+
+  const startPartnerWebAppLogin = async () => {
+    const initData =
+      typeof window !== "undefined"
+        ? String((window as any).Telegram?.WebApp?.initData || "").trim()
+        : "";
+    if (!initData) {
+      setLoginError(
+        "Ushbu tugma faqat Telegram ilovasi (WebApp) ichida ochilganda ishlaydi. Chrome brauzerdan kirish uchun botda /partner tugmasini bosing."
+      );
+      return;
+    }
+    setLoginError(null);
+    setIsWebAppLoggingIn(true);
+    try {
+      const res = await fetch("/api/partner/portal/auth/telegram-webapp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({ slug: activeSlug, initData }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) {
+        setLoginError(data.error || "Telegram WebApp orqali kirib bo'lmadi.");
+        return;
+      }
+      await completeLoginWithToken(data.token, "Telegram WebApp orqali kirdingiz!");
+    } catch {
+      setLoginError("Serverga ulanib bo'lmadi.");
+    } finally {
+      setIsWebAppLoggingIn(false);
     }
   };
 
@@ -1089,6 +1230,40 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </button>
           </div>
 
+          {webAppDirectoryMatches.length > 0 && (
+            <div className="p-4 rounded-xl bg-sky-50/70 border border-sky-200 space-y-2.5">
+              <div className="text-xs font-bold text-sky-950 flex items-center gap-1.5">
+                <Send className="w-3.5 h-3.5 text-sky-600" />
+                <span>Sizning Telegram hisobingizga bog&apos;langan kabinetlar (1 bosishda kirish):</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {webAppDirectoryMatches.map((r) => (
+                  <button
+                    key={`wa-${r.id}`}
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.history.pushState({}, "", `/partner/${r.slug}`);
+                      }
+                      setActiveSlug(r.slug);
+                    }}
+                    className="p-3 rounded-lg bg-white border border-sky-200 hover:border-sky-400 text-left flex items-center gap-3 cursor-pointer"
+                  >
+                    <div className="w-9 h-9 rounded-lg bg-sky-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                      {String(r.name || "R").slice(0, 2).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs text-slate-900 truncate">{r.name}</div>
+                      <div className="text-[10.5px] font-mono text-sky-700">
+                        Parolsiz WebApp kirish →
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {directoryRestaurants.map((r) => (
               <button
@@ -1401,9 +1576,9 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                   <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1.5">
                     <p className="font-semibold">Telegram hali ulanmagan</p>
                     <p className="text-[11px]">
-                      Avval Login/Parol bilan kabinetga kirib, <b>Profil va Xavfsizlik</b> bo&apos;limidan
-                      Telegram hisobingizni bog&apos;lab qo&apos;ying — shundan keyin istalgan vaqt 1 bosishda
-                      kirishingiz mumkin.
+                      Administrator admin paneldan ushbu restoran kabinetiga Telegram hisobingizni
+                      bog&apos;lab qo&apos;yishi yoki Login/Parol bilan kirib <b>Profil va Xavfsizlik</b>{" "}
+                      bo&apos;limidan Telegramni ulashingiz mumkin.
                     </p>
                   </div>
                 ) : tgLoginSession ? (
@@ -1437,17 +1612,57 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={isCreatingTgLogin}
-                    onClick={startPartnerTelegramLogin}
-                    className="w-full py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>
-                      {isCreatingTgLogin ? "Kod yaratilmoqda..." : "Telegram orqali kirish"}
-                    </span>
-                  </button>
+                  <div className="space-y-2.5">
+                    {typeof window !== "undefined" && Boolean((window as any).Telegram?.WebApp?.initData) && (
+                      <button
+                        type="button"
+                        disabled={isWebAppLoggingIn}
+                        onClick={startPartnerWebAppLogin}
+                        className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <Smartphone className="w-4 h-4" />
+                        <span>
+                          {isWebAppLoggingIn
+                            ? "WebApp tekshirilmoqda..."
+                            : "Telegram WebApp orqali 1 bosishda kirish"}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isCreatingTgLogin}
+                      onClick={startPartnerTelegramLogin}
+                      className="w-full py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>
+                        {isCreatingTgLogin ? "Kod yaratilmoqda..." : "Telegram Bot orqali kirish"}
+                      </span>
+                    </button>
+
+                    <div className="p-3 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] text-[11px] text-[#5D473A] space-y-1.5">
+                      <div className="font-bold text-[#23140B]">
+                        Botdan Chrome yoki WebApp orqali parolsiz kirish:
+                      </div>
+                      <p>
+                        Telegram botga <code className="font-mono font-bold">/partner</code> buyrug&apos;ini
+                        yuboring — bot sizga login/parolsiz <b>WebApp</b> hamda <b>Chrome (Auth Key Hash)</b>{" "}
+                        tugmasini chiqaradi.
+                      </p>
+                      {publicInfo?.telegramBotUsername && (
+                        <a
+                          href={`https://t.me/${publicInfo.telegramBotUsername}?start=partner`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-sky-700 hover:underline"
+                        >
+                          <span>@{publicInfo.telegramBotUsername} botini ochish</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {loginError && (

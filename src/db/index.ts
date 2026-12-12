@@ -98,7 +98,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         address TEXT NOT NULL DEFAULT 'Toshkent sh., Amir Temur ko''chasi 15-uy',
         photo_url TEXT,
         auth_code TEXT,
-        bonus_coins INTEGER NOT NULL DEFAULT 45000,
+        bonus_coins INTEGER NOT NULL DEFAULT 0,
+        welcome_bonus_claimed BOOLEAN NOT NULL DEFAULT FALSE,
         role TEXT NOT NULL DEFAULT 'customer',
         birth_date TEXT,
         favorite_flavor TEXT,
@@ -123,6 +124,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE users ALTER COLUMN bonus_coins SET DEFAULT 0`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_bonus_claimed BOOLEAN NOT NULL DEFAULT FALSE`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS admin_credentials (
@@ -559,6 +562,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS service_fee_percent INTEGER NOT NULL DEFAULT 5`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS service_fee_max INTEGER NOT NULL DEFAULT 35000`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS pickup_bonus_amount INTEGER NOT NULL DEFAULT 3400`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS welcome_bonus_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS welcome_bonus_amount INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS scheduled_delivery_fee INTEGER NOT NULL DEFAULT 12000`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS ready_cake_min_minutes INTEGER NOT NULL DEFAULT 45`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS self_delivery_min_hours INTEGER NOT NULL DEFAULT 3`;

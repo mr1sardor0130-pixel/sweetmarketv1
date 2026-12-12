@@ -225,6 +225,16 @@ export default function AdminPanel({
     base: "platform_commission",
   });
 
+  const [telegramUsers, setTelegramUsers] = useState<any[]>([]);
+  const [tgLinkModalRest, setTgLinkModalRest] = useState<any | null>(null);
+  const [tgModalUserId, setTgModalUserId] = useState<string>("");
+  const [tgModalManualId, setTgModalManualId] = useState<string>("");
+  const [tgModalUsername, setTgModalUsername] = useState<string>("");
+  const [tgModalSearch, setTgModalSearch] = useState<string>("");
+  const [tgModalNotify, setTgModalNotify] = useState<boolean>(true);
+  const [isSavingTgLink, setIsSavingTgLink] = useState<boolean>(false);
+  const [isResettingLegacyBonus, setIsResettingLegacyBonus] = useState<boolean>(false);
+
   const [lastCreatedCredentials, setLastCreatedCredentials] = useState<{
     name: string;
     url: string;
@@ -240,7 +250,9 @@ export default function AdminPanel({
     phone: "",
     specialtiesText: "",
     ownerTelegramId: "",
+    partnerTelegramUsername: "",
     ownerUserId: "",
+    notifyTelegramOnLink: true,
     loginUsername: "",
     loginPassword: "",
     legalName: "",
@@ -487,6 +499,7 @@ export default function AdminPanel({
           apiFetch("/api/admin/partner-applications").catch(() => ({ applications: [] })),
         ]);
         setRestaurants(rData.restaurants || []);
+        setTelegramUsers(rData.telegramUsers || []);
         setPartnerApplications(aData.applications || []);
       } else if (targetSection === "payouts") {
         const pData = await apiFetch("/api/admin/payouts");
@@ -2423,7 +2436,9 @@ export default function AdminPanel({
                           .map((s) => s.trim())
                           .filter(Boolean),
                         ownerTelegramId: restForm.ownerTelegramId.trim() || null,
+                        partnerTelegramUsername: restForm.partnerTelegramUsername.trim() || null,
                         ownerUserId: restForm.ownerUserId ? Number(restForm.ownerUserId) : null,
+                        notifyTelegramOnLink: restForm.notifyTelegramOnLink,
                         loginUsername: restForm.loginUsername.trim() || undefined,
                         loginPassword: restForm.loginPassword.trim() || undefined,
                         legalName: restForm.legalName.trim() || undefined,
@@ -2446,14 +2461,22 @@ export default function AdminPanel({
                           body: JSON.stringify(payload),
                         });
                         savedRest = res.restaurant;
-                        showToast("Restoran va login ma'lumotlari yangilandi!");
+                        showToast(
+                          res.telegramNotified
+                            ? "Restoran yangilandi va egasiga Telegram kirish havolasi yuborildi!"
+                            : "Restoran va kirish ma'lumotlari yangilandi!"
+                        );
                       } else {
                         const res = await apiFetch("/api/admin/restaurants", {
                           method: "POST",
                           body: JSON.stringify(payload),
                         });
                         savedRest = res.restaurant;
-                        showToast("Yangi hamkor restoran va kabinet yaratildi!");
+                        showToast(
+                          res.telegramNotified
+                            ? "Yangi hamkor yaratildi va Telegram botda kirish havolasi yuborildi!"
+                            : "Yangi hamkor restoran va kabinet yaratildi!"
+                        );
                       }
 
                       if (savedRest && (restForm.loginUsername.trim() || savedRest.loginUsername)) {
@@ -2475,7 +2498,9 @@ export default function AdminPanel({
                         phone: "",
                         specialtiesText: "",
                         ownerTelegramId: "",
+                        partnerTelegramUsername: "",
                         ownerUserId: "",
+                        notifyTelegramOnLink: true,
                         loginUsername: "",
                         loginPassword: "",
                         legalName: "",
@@ -2667,25 +2692,117 @@ export default function AdminPanel({
                       />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Egasi Telegram ID</label>
-                      <input
-                        value={restForm.ownerTelegramId}
-                        onChange={(e) => setRestForm((p) => ({ ...p, ownerTelegramId: e.target.value }))}
-                        placeholder="Masalan: 123456789"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
-                      />
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Kunlik quvvat</label>
+                    <input
+                      type="number"
+                      value={restForm.prepCapacity}
+                      onChange={(e) => setRestForm((p) => ({ ...p, prepCapacity: e.target.value }))}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+
+                  {/* Manual Telegram Owner Linking (Passwordless Bot Auth Key / WebApp) */}
+                  <div className="p-3 bg-sky-50/60 border border-sky-200 rounded-lg space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sky-950 inline-flex items-center gap-1.5">
+                        <Send className="w-3.5 h-3.5 text-sky-700" />
+                        <span>Telegram Foydalanuvchiga Bog&apos;lash</span>
+                      </span>
+                      {(restForm.ownerTelegramId || restForm.ownerUserId) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRestForm((p) => ({
+                              ...p,
+                              ownerUserId: "",
+                              ownerTelegramId: "",
+                              partnerTelegramUsername: "",
+                            }))
+                          }
+                          className="text-[10.5px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Bog&apos;lanishni tozalash
+                        </button>
+                      )}
                     </div>
+
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Kunlik quvvat</label>
-                      <input
-                        type="number"
-                        value={restForm.prepCapacity}
-                        onChange={(e) => setRestForm((p) => ({ ...p, prepCapacity: e.target.value }))}
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
-                      />
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Ro&apos;yxatdan o&apos;tgan Telegram foydalanuvchini tanlash
+                      </label>
+                      <select
+                        value={restForm.ownerUserId}
+                        onChange={(e) => {
+                          const uid = e.target.value;
+                          const matched = telegramUsers.find((u) => String(u.id) === uid);
+                          setRestForm((p) => ({
+                            ...p,
+                            ownerUserId: uid,
+                            ownerTelegramId: matched?.telegramId || "",
+                            partnerTelegramUsername: matched?.telegramUsername || "",
+                          }));
+                        }}
+                        className="w-full px-2.5 py-2 bg-white border border-sky-200 rounded-md text-slate-900"
+                      >
+                        <option value="">— Ro&apos;yxatdan tanlang yoki ID / @username kiriting —</option>
+                        {telegramUsers.map((u) => (
+                          <option key={u.id} value={String(u.id)}>
+                            {u.firstName} {u.lastName || ""} (
+                            {u.telegramUsername ? `@${u.telegramUsername}` : "username yo'q"} · ID:{" "}
+                            {u.telegramId})
+                          </option>
+                        ))}
+                      </select>
                     </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Telegram ID (qo&apos;lda)
+                        </label>
+                        <input
+                          value={restForm.ownerTelegramId}
+                          onChange={(e) =>
+                            setRestForm((p) => ({
+                              ...p,
+                              ownerUserId: "",
+                              ownerTelegramId: e.target.value.replace(/[^0-9-]/g, ""),
+                            }))
+                          }
+                          placeholder="123456789"
+                          className="w-full px-2.5 py-1.5 bg-white border border-sky-200 rounded-md font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          @username (ixtiyoriy)
+                        </label>
+                        <input
+                          value={restForm.partnerTelegramUsername}
+                          onChange={(e) =>
+                            setRestForm((p) => ({
+                              ...p,
+                              ownerUserId: "",
+                              partnerTelegramUsername: e.target.value.replace(/^@/, ""),
+                            }))
+                          }
+                          placeholder="restoran_egasi"
+                          className="w-full px-2.5 py-1.5 bg-white border border-sky-200 rounded-md font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 cursor-pointer text-[11px] font-medium text-sky-900">
+                      <input
+                        type="checkbox"
+                        checked={restForm.notifyTelegramOnLink}
+                        onChange={(e) =>
+                          setRestForm((p) => ({ ...p, notifyTelegramOnLink: e.target.checked }))
+                        }
+                      />
+                      <span>Bog&apos;langanda Telegram botda parolsiz kirish havolasini yuborish</span>
+                    </label>
                   </div>
                   {/* Yuridik & Soliq Rekvizitlari (AES-256-GCM Shifrlangan) */}
                   <div className="p-3 bg-emerald-50/40 border border-emerald-200 rounded-lg space-y-2.5">
@@ -2792,7 +2909,9 @@ export default function AdminPanel({
                             phone: "",
                             specialtiesText: "",
                             ownerTelegramId: "",
+                            partnerTelegramUsername: "",
                             ownerUserId: "",
+                            notifyTelegramOnLink: true,
                             loginUsername: "",
                             loginPassword: "",
                             legalName: "",
@@ -3232,7 +3351,7 @@ export default function AdminPanel({
                                 <span>
                                   Login:{" "}
                                   <strong className="font-mono text-slate-900">
-                                    {rest.loginUsername || "Yaratilmagan"}
+                                    {rest.loginUsername || "Loginsiz (Bot orqali)"}
                                   </strong>
                                 </span>
                                 {rest.lastLoginAt && (
@@ -3246,6 +3365,65 @@ export default function AdminPanel({
                                     })}
                                   </span>
                                 )}
+                              </div>
+
+                              <div className="pt-1.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] inline-flex items-center gap-1.5 min-w-0">
+                                  <Send
+                                    className={`w-3 h-3 shrink-0 ${
+                                      rest.ownerTelegramId ? "text-sky-600" : "text-slate-400"
+                                    }`}
+                                  />
+                                  {rest.ownerTelegramId ? (
+                                    <span className="text-sky-900 font-semibold truncate">
+                                      {rest.partnerTelegramUsername
+                                        ? `@${rest.partnerTelegramUsername} · `
+                                        : ""}
+                                      ID: <span className="font-mono">{rest.ownerTelegramId}</span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-amber-700 font-medium">
+                                      Telegram egasiga bog&apos;lanmagan
+                                    </span>
+                                  )}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTgLinkModalRest(rest);
+                                      setTgModalUserId(rest.ownerUserId ? String(rest.ownerUserId) : "");
+                                      setTgModalManualId(rest.ownerTelegramId || "");
+                                      setTgModalUsername(rest.partnerTelegramUsername || "");
+                                      setTgModalSearch("");
+                                      setTgModalNotify(true);
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-[10.5px] font-semibold cursor-pointer"
+                                  >
+                                    {rest.ownerTelegramId ? "TG O'zgartirish" : "+ TG Bog'lash"}
+                                  </button>
+                                  {rest.ownerTelegramId && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          await apiFetch(
+                                            `/api/admin/restaurants/${rest.id}/send-bot-link`,
+                                            { method: "POST" }
+                                          );
+                                          showToast(
+                                            "Parolsiz kirish (WebApp & Chrome Auth Key) Telegram botga yuborildi!"
+                                          );
+                                        } catch (err: any) {
+                                          showToast(err.message);
+                                        }
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-semibold cursor-pointer"
+                                    >
+                                      Kirish havolasi yuborish
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
 
@@ -3420,7 +3598,9 @@ export default function AdminPanel({
                                       ? rest.specialties.join(", ")
                                       : "",
                                     ownerTelegramId: rest.ownerTelegramId || "",
+                                    partnerTelegramUsername: rest.partnerTelegramUsername || "",
                                     ownerUserId: rest.ownerUserId ? String(rest.ownerUserId) : "",
+                                    notifyTelegramOnLink: true,
                                     loginUsername: rest.loginUsername || "",
                                     loginPassword: "",
                                     legalName: rest.legalName || "",
@@ -5488,6 +5668,83 @@ export default function AdminPanel({
                             }
                             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg tabular-nums"
                           />
+                        </div>
+                      </div>
+
+                      {/* Admin-Controlled Secure Welcome Bonus */}
+                      <div className="p-3 bg-amber-50/50 border border-amber-200 rounded-xl space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-slate-900">
+                              Yangi Foydalanuvchilar uchun Xush Kelibsiz Bonusi
+                            </div>
+                            <p className="text-[11px] text-slate-600">
+                              45,000 standart bonus olib tashlandi. Bonus faqat siz yoqsangiz, tasdiqlangan
+                              yangi Telegram hisoblariga 1 marta xavfsiz beriladi.
+                            </p>
+                          </div>
+                          <label className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white border border-amber-200 font-semibold text-slate-800 cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(settings.welcomeBonusEnabled)}
+                              onChange={(e) =>
+                                setSettings({
+                                  ...settings,
+                                  welcomeBonusEnabled: e.target.checked,
+                                })
+                              }
+                            />
+                            <span>{settings.welcomeBonusEnabled ? "Yoqilgan" : "O'chirilgan"}</span>
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Xush kelibsiz bonusi miqdori (so&apos;m, 0 – 1,000,000)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={1000000}
+                              value={settings.welcomeBonusAmount ?? 0}
+                              onChange={(e) =>
+                                setSettings({
+                                  ...settings,
+                                  welcomeBonusAmount: Math.max(
+                                    0,
+                                    Math.min(1000000, Math.round(Number(e.target.value || 0)))
+                                  ),
+                                })
+                              }
+                              className="w-full px-3 py-2 bg-white border border-amber-200 rounded-lg tabular-nums font-bold text-slate-900"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isResettingLegacyBonus}
+                            onClick={async () => {
+                              setIsResettingLegacyBonus(true);
+                              try {
+                                const res = await apiFetch(
+                                  "/api/admin/settings/reset-legacy-welcome-bonus",
+                                  { method: "POST" }
+                                );
+                                showToast(
+                                  `${Number(res.clearedCount || 0)} ta buyurtmasiz hisobdan eski 45,000 bonus 0 ga tushirildi!`
+                                );
+                              } catch (err: any) {
+                                showToast(err.message);
+                              } finally {
+                                setIsResettingLegacyBonus(false);
+                              }
+                            }}
+                            className="px-3 py-2 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                          >
+                            {isResettingLegacyBonus
+                              ? "Tozalanmoqda..."
+                              : "Eski 45,000 bonuslarni 0 ga tushirish"}
+                          </button>
                         </div>
                       </div>
 
@@ -8298,6 +8555,205 @@ export default function AdminPanel({
               >
                 {isSavingApiKey ? "Saqlanmoqda..." : editingApiKey ? "Saqlash" : "Kalit Yaratish"}
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {tgLinkModalRest && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setIsSavingTgLink(true);
+              try {
+                const res = await apiFetch(
+                  `/api/admin/restaurants/${tgLinkModalRest.id}/link-telegram`,
+                  {
+                    method: "POST",
+                    body: JSON.stringify({
+                      ownerUserId: tgModalUserId ? Number(tgModalUserId) : undefined,
+                      ownerTelegramId: tgModalManualId.trim() || undefined,
+                      partnerTelegramUsername: tgModalUsername.trim() || undefined,
+                      notifyTelegram: tgModalNotify,
+                    }),
+                  }
+                );
+                setTgLinkModalRest(null);
+                showToast(
+                  res.telegramNotified
+                    ? "Telegram foydalanuvchi bog'landi va botga parolsiz kirish havolasi yuborildi!"
+                    : "Restoran Telegram foydalanuvchiga muvaffaqiyatli bog'landi!"
+                );
+                loadAllAdminData("restaurants");
+              } catch (err: any) {
+                showToast(err.message);
+              } finally {
+                setIsSavingTgLink(false);
+              }
+            }}
+            className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-5 space-y-4 text-xs"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Restoran Kabinetini Telegram Foydalanuvchiga Bog&apos;lash
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {tgLinkModalRest.name} (/partner/{tgLinkModalRest.slug})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTgLinkModalRest(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block font-semibold text-slate-700">
+                1. Ro&apos;yxatdagi Telegram foydalanuvchilardan qidirish
+              </label>
+              <input
+                type="text"
+                value={tgModalSearch}
+                onChange={(e) => setTgModalSearch(e.target.value)}
+                placeholder="Ism, @username yoki Telegram ID bo'yicha qidiring..."
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+              />
+              <select
+                size={Math.min(
+                  6,
+                  Math.max(
+                    2,
+                    telegramUsers.filter((u) => {
+                      const q = tgModalSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return `${u.firstName} ${u.lastName || ""} ${u.telegramUsername || ""} ${u.telegramId || ""}`
+                        .toLowerCase()
+                        .includes(q);
+                    }).length
+                  )
+                )}
+                value={tgModalUserId}
+                onChange={(e) => {
+                  const uid = e.target.value;
+                  const matched = telegramUsers.find((u) => String(u.id) === uid);
+                  setTgModalUserId(uid);
+                  setTgModalManualId(matched?.telegramId || "");
+                  setTgModalUsername(matched?.telegramUsername || "");
+                }}
+                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-slate-900"
+              >
+                {telegramUsers
+                  .filter((u) => {
+                    const q = tgModalSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return `${u.firstName} ${u.lastName || ""} ${u.telegramUsername || ""} ${u.telegramId || ""}`
+                      .toLowerCase()
+                      .includes(q);
+                  })
+                  .map((u) => (
+                    <option key={u.id} value={String(u.id)}>
+                      {u.firstName} {u.lastName || ""} —{" "}
+                      {u.telegramUsername ? `@${u.telegramUsername}` : "usernamesiz"} (ID:{" "}
+                      {u.telegramId})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  2. Yoki raqamli Telegram ID
+                </label>
+                <input
+                  value={tgModalManualId}
+                  onChange={(e) => {
+                    setTgModalUserId("");
+                    setTgModalManualId(e.target.value.replace(/[^0-9-]/g, ""));
+                  }}
+                  placeholder="Masalan: 8925536385"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Yoki @username
+                </label>
+                <input
+                  value={tgModalUsername}
+                  onChange={(e) => {
+                    setTgModalUserId("");
+                    setTgModalUsername(e.target.value.replace(/^@/, ""));
+                  }}
+                  placeholder="hamkor_username"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer text-slate-700 font-medium">
+              <input
+                type="checkbox"
+                checked={tgModalNotify}
+                onChange={(e) => setTgModalNotify(e.target.checked)}
+              />
+              <span>
+                Bog&apos;langandan so&apos;ng egasiga botda WebApp + Chrome Auth Key kirish tugmasini yuborish
+              </span>
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+              {tgLinkModalRest.ownerTelegramId ? (
+                <button
+                  type="button"
+                  disabled={isSavingTgLink}
+                  onClick={async () => {
+                    setIsSavingTgLink(true);
+                    try {
+                      await apiFetch(
+                        `/api/admin/restaurants/${tgLinkModalRest.id}/link-telegram`,
+                        {
+                          method: "POST",
+                          body: JSON.stringify({ unlinkTelegram: true }),
+                        }
+                      );
+                      setTgLinkModalRest(null);
+                      showToast("Restoran Telegram bog'lanishidan uzildi.");
+                      loadAllAdminData("restaurants");
+                    } catch (err: any) {
+                      showToast(err.message);
+                    } finally {
+                      setIsSavingTgLink(false);
+                    }
+                  }}
+                  className="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
+                >
+                  Telegramni uzish
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTgLinkModalRest(null)}
+                  className="px-4 py-2 rounded-lg bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Bekor
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingTgLink}
+                  className="px-4 py-2 rounded-lg bg-[#5B2E10] hover:bg-[#4D2409] text-white font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingTgLink ? "Saqlanmoqda..." : "Saqlash va Bog'lash"}
+                </button>
+              </div>
             </div>
           </form>
         </div>

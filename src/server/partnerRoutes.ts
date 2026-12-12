@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { Router } from "express";
-import { and, desc, eq, lt, ne } from "drizzle-orm";
+import { and, desc, eq, gt, lt, ne } from "drizzle-orm";
 import { generateSecret, generateURI, verifySync } from "otplib";
 import QRCode from "qrcode";
 import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
@@ -45,11 +45,15 @@ import {
 } from "../lib/security.ts";
 import {
   generateSpecialNumericCode,
+  getTelegramBotToken,
   getTelegramBotUsername,
   isTelegramConfigured,
   resolvePublicHttpsOrigin,
   sendTelegramMessage,
+  upsertTelegramUser,
+  verifyTelegramWebAppInitData,
 } from "../lib/telegram.ts";
+import { canTelegramUserAccessRestaurant, hashPartnerMagicToken } from "../lib/partnerBotAuth.ts";
 import { escapeTelegramHtml } from "../lib/telegramHelpers.ts";
 import { decryptField, encryptField, isEncryptedField } from "../lib/cryptoField.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
@@ -301,7 +305,7 @@ export function createPartnerRouter(): Router {
           acceptsCustomAiCakes: Boolean(r.acceptsCustomAiCakes),
           workingHours: r.workingHours,
           hasLoginConfigured: Boolean(r.loginUsername && r.loginPasswordHash),
-          hasTelegramLinked: Boolean(r.ownerTelegramId),
+          hasTelegramLinked: Boolean(r.ownerTelegramId || r.ownerUserId),
         })),
       });
     } catch (error) {
@@ -351,7 +355,7 @@ export function createPartnerRouter(): Router {
           rating: r.rating,
           isActive: r.isActive,
           hasLoginConfigured: Boolean(r.loginUsername && r.loginPasswordHash),
-          hasTelegramLinked: Boolean(r.ownerTelegramId),
+          hasTelegramLinked: Boolean(r.ownerTelegramId || r.ownerUserId),
           partnerOtpEnabled: Boolean(r.partnerOtpEnabled),
           partnerOtpMethod: r.partnerOtpMethod || "telegram",
           telegramBotUsername: getTelegramBotUsername() || null,
@@ -718,13 +722,12 @@ export function createPartnerRouter(): Router {
         });
       }
       if (sess.status === "verified" && sess.telegramId) {
-        const rRows = await db
-          .select()
-          .from(restaurants)
-          .where(eq(restaurants.id, sess.restaurantId))
-          .limit(1);
+        const [rRows, uRows] = await Promise.all([
+          db.select().from(restaurants).where(eq(restaurants.id, sess.restaurantId)).limit(1),
+          db.select().from(users).where(eq(users.telegramId, sess.telegramId)).limit(1),
+        ]);
         const rest = rRows[0];
-        if (!rest || !rest.isActive || rest.ownerTelegramId !== sess.telegramId) {
+        if (!canTelegramUserAccessRestaurant(rest, sess.telegramId, uRows[0])) {
           return res.status(403).json({ status: "mismatch", error: "Ruxsat berilmadi." });
         }
 
@@ -748,6 +751,185 @@ export function createPartnerRouter(): Router {
     } catch (error) {
       console.error("Partner Telegram auth status error:", error);
       res.status(500).json({ error: "Holatni tekshirib bo'lmadi." });
+    }
+  });
+
+  // Passwordless Chrome / External Browser Login via Bot Single-Use Cryptographic Auth Key Hash
+  router.post("/auth/telegram-hash", partnerLoginLimiter, async (req, res) => {
+    try {
+      setNoStoreHeaders(res);
+      const authHash = String(req.body?.authHash || "").trim();
+      const slug = typeof req.body?.slug === "string" ? req.body.slug.trim().toLowerCase() : "";
+
+      if (!/^[a-f0-9]{32,128}$/i.test(authHash) || !isDatabaseConfigured()) {
+        return res.status(400).json({ error: "Kirish kaliti formati noto'g'ri." });
+      }
+
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      await db
+        .delete(partnerTelegramSessions)
+        .where(lt(partnerTelegramSessions.expiresAt, new Date()))
+        .catch(() => {});
+
+      const tokenHash = hashPartnerMagicToken(authHash);
+      const consumed = await db
+        .update(partnerTelegramSessions)
+        .set({ status: "consumed" })
+        .where(
+          and(
+            eq(partnerTelegramSessions.sessionToken, tokenHash),
+            eq(partnerTelegramSessions.purpose, "magic_hash"),
+            eq(partnerTelegramSessions.status, "pending"),
+            gt(partnerTelegramSessions.expiresAt, new Date())
+          )
+        )
+        .returning();
+
+      if (!consumed.length) {
+        return res.status(401).json({
+          error:
+            "Bir martalik kirish kaliti eskirgan, noto'g'ri yoki allaqachon ishlatilgan. Telegram botdan /partner orqali yangi havola oling.",
+        });
+      }
+
+      const sess = consumed[0];
+      const [rRows, uRows] = await Promise.all([
+        db.select().from(restaurants).where(eq(restaurants.id, sess.restaurantId)).limit(1),
+        sess.telegramId
+          ? db.select().from(users).where(eq(users.telegramId, sess.telegramId)).limit(1)
+          : Promise.resolve([]),
+      ]);
+      const rest = rRows[0];
+      if (!rest || !rest.isActive) {
+        return res.status(403).json({ error: "Restoran topilmadi yoki faol emas." });
+      }
+      if (slug && rest.slug.toLowerCase() !== slug) {
+        return res.status(403).json({ error: "Kirish kaliti boshqa restoran kabinetiga tegishli." });
+      }
+      if (!canTelegramUserAccessRestaurant(rest, sess.telegramId, uRows[0])) {
+        return res.status(403).json({
+          error: "Ushbu Telegram hisobida bu restoran kabinetiga kirish huquqi yo'q.",
+        });
+      }
+
+      const issued = await issuePartnerSession({
+        req,
+        res,
+        db,
+        rest,
+        methodLabel: "Bot Auth Key Hash (Chrome)",
+      });
+      res.json(issued);
+    } catch (error) {
+      console.error("Partner Telegram magic hash login error:", error);
+      res.status(500).json({ error: "Auth kaliti bilan kirishda xatolik yuz berdi." });
+    }
+  });
+
+  // Passwordless Telegram WebApp Login via HMAC-SHA256 verified initData
+  router.post("/auth/telegram-webapp", partnerLoginLimiter, async (req, res) => {
+    try {
+      setNoStoreHeaders(res);
+      const slug = String(req.body?.slug || "").trim().toLowerCase();
+      const initData = typeof req.body?.initData === "string" ? req.body.initData : "";
+      const botToken = getTelegramBotToken();
+
+      if (!botToken) {
+        return res.status(503).json({ error: "TELEGRAM_BOT_TOKEN sozlanmagan." });
+      }
+      if (!slug || !initData || !isDatabaseConfigured()) {
+        return res.status(400).json({ error: "Restoran havolasi va Telegram ma'lumoti kerak." });
+      }
+
+      const tgUser = verifyTelegramWebAppInitData(initData, botToken);
+      if (!tgUser) {
+        return res.status(401).json({ error: "Telegram WebApp imzosi tasdiqlanmadi." });
+      }
+
+      await ensureDatabaseReady();
+      const db = getDb();
+      const [rRows, dbUser] = await Promise.all([
+        db.select().from(restaurants).where(eq(restaurants.slug, slug)).limit(1),
+        upsertTelegramUser(tgUser),
+      ]);
+
+      const rest = rRows[0];
+      if (!rest || !rest.isActive) {
+        return res.status(404).json({ error: "Restoran topilmadi yoki faol emas." });
+      }
+      if (dbUser.isBlocked) {
+        return res.status(403).json({ error: "Hisobingiz bloklangan." });
+      }
+      if (!canTelegramUserAccessRestaurant(rest, tgUser.id, dbUser)) {
+        return res.status(403).json({
+          error: "Bu Telegram hisobi ushbu restoran kabinetiga bog'lanmagan.",
+        });
+      }
+
+      if (
+        rest.ownerTelegramId?.trim() === tgUser.id &&
+        (tgUser.username ?? null) !== rest.partnerTelegramUsername
+      ) {
+        await db
+          .update(restaurants)
+          .set({
+            partnerTelegramUsername: tgUser.username ?? null,
+            updatedAt: new Date(),
+          })
+          .where(eq(restaurants.id, rest.id))
+          .catch(() => {});
+      }
+
+      const issued = await issuePartnerSession({
+        req,
+        res,
+        db,
+        rest,
+        methodLabel: "Telegram WebApp",
+      });
+      res.json(issued);
+    } catch (error) {
+      console.error("Partner Telegram WebApp login error:", error);
+      res.status(500).json({ error: "Telegram WebApp orqali kirishda xatolik yuz berdi." });
+    }
+  });
+
+  // List restaurants owned by Telegram WebApp user (for /partner selector inside Telegram)
+  router.post("/auth/telegram-webapp-directory", partnerLoginLimiter, async (req, res) => {
+    try {
+      setNoStoreHeaders(res);
+      const initData = typeof req.body?.initData === "string" ? req.body.initData : "";
+      const botToken = getTelegramBotToken();
+      if (!botToken || !initData || !isDatabaseConfigured()) {
+        return res.json({ restaurants: [] });
+      }
+      const tgUser = verifyTelegramWebAppInitData(initData, botToken);
+      if (!tgUser) {
+        return res.status(401).json({ error: "Telegram WebApp imzosi tasdiqlanmadi." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const [allRests, dbUser] = await Promise.all([
+        db.select().from(restaurants).orderBy(restaurants.id),
+        upsertTelegramUser(tgUser),
+      ]);
+      const accessible = allRests
+        .filter((r) => canTelegramUserAccessRestaurant(r, tgUser.id, dbUser))
+        .map((r) => ({
+          id: r.id,
+          slug: r.slug,
+          name: r.name,
+          partnerCategory: r.partnerCategory,
+          address: r.address,
+          logoUrl: r.logoUrl,
+          isVerified: r.isVerified,
+        }));
+      res.json({ restaurants: accessible });
+    } catch (error) {
+      console.error("Partner Telegram WebApp directory error:", error);
+      res.status(500).json({ error: "Restoranlarni yuklab bo'lmadi." });
     }
   });
 
