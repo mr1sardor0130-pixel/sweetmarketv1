@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { GIFT_RECIPIENT_OPTIONS, PRODUCT_GENDER_OPTIONS } from "../lib/cakeRules";
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   BadgeCheck,
   Banknote,
@@ -44,6 +45,7 @@ import {
   Send,
   Settings,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   Smartphone,
@@ -52,12 +54,17 @@ import {
   Tag,
   Trash2,
   Truck,
+  Unlock,
   UserCheck,
   Users,
   Wallet,
   X,
 } from "lucide-react";
 import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
+import {
+  SecurityIncidentClientPayload,
+  triggerSecurityLockdown,
+} from "../lib/securityLockdownClient";
 import { toSafeHref } from "../lib/safeUrl";
 import {
   downloadProfessionalCsv,
@@ -81,6 +88,7 @@ type AdminSection =
   | "marketing"
   | "media"
   | "api_system"
+  | "security_alerts"
   | "settings";
 
 interface AdminPanelProps {
@@ -113,6 +121,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   marketing: "Promokodlar, Bonuslar va Bannerlar",
   media: "Vercel Blob Media",
   api_system: "Android & API Tizimi (Kalitlar, Himoya & DOCX)",
+  security_alerts: "Xavfsizlik Patentlari va Hujumlar",
   settings: "Tariflar, Xavfsizlik & Diagnostika",
 };
 
@@ -234,6 +243,19 @@ export default function AdminPanel({
   const [tgModalNotify, setTgModalNotify] = useState<boolean>(true);
   const [isSavingTgLink, setIsSavingTgLink] = useState<boolean>(false);
   const [isResettingLegacyBonus, setIsResettingLegacyBonus] = useState<boolean>(false);
+
+  // Security Patents & Intrusion Incidents CRM state
+  const [securityIncidentsList, setSecurityIncidentsList] = useState<SecurityIncidentClientPayload[]>([]);
+  const [securityStats, setSecurityStats] = useState<{
+    unreadCount: number;
+    activeBlockedCount: number;
+    total24hCount: number;
+  }>({ unreadCount: 0, activeBlockedCount: 0, total24hCount: 0 });
+  const [securityFilter, setSecurityFilter] = useState<"all" | "blocked" | "unread" | "unblocked">("all");
+  const [securitySearch, setSecuritySearch] = useState("");
+  const [selectedSecurityIncident, setSelectedSecurityIncident] =
+    useState<SecurityIncidentClientPayload | null>(null);
+  const prevUnreadSecurityRef = useRef<number>(0);
 
   const [lastCreatedCredentials, setLastCreatedCredentials] = useState<{
     name: string;
@@ -554,6 +576,15 @@ export default function AdminPanel({
         if (!apiTestKey && keys[0]?.key) {
           setApiTestKey(keys[0].key);
         }
+      } else if (targetSection === "security_alerts") {
+        const sAlerts = await apiFetch("/api/admin/security-alerts");
+        setSecurityIncidentsList(sAlerts.incidents || []);
+        setSecurityStats({
+          unreadCount: Number(sAlerts.unreadCount || 0),
+          activeBlockedCount: Number(sAlerts.activeBlockedCount || 0),
+          total24hCount: Number(sAlerts.total24hCount || 0),
+        });
+        prevUnreadSecurityRef.current = Number(sAlerts.unreadCount || 0);
       } else if (targetSection === "settings") {
         const [dData, sData, diagData] = await Promise.all([
           apiFetch("/api/admin/dashboard"),
@@ -634,6 +665,44 @@ export default function AdminPanel({
     }
   }, [isAuthenticated, section]);
 
+  // Background poll for incoming Security Patents / Intrusion alerts across all Admin tabs
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+
+    const fetchAlerts = async () => {
+      try {
+        const data = await apiFetch("/api/admin/security-alerts");
+        if (cancelled) return;
+        const nextUnread = Number(data.unreadCount || 0);
+        if (nextUnread > prevUnreadSecurityRef.current && prevUnreadSecurityRef.current >= 0) {
+          const newest = (data.incidents || []).find((i: SecurityIncidentClientPayload) => !i.isReadByAdmin);
+          if (newest) {
+            showToast(
+              `🚨 Yangi Xavfsizlik Patenti (${newest.incidentCode}): ${newest.ipAddress} (${newest.city}) bloklandi!`
+            );
+          }
+        }
+        prevUnreadSecurityRef.current = nextUnread;
+        setSecurityIncidentsList(data.incidents || []);
+        setSecurityStats({
+          unreadCount: nextUnread,
+          activeBlockedCount: Number(data.activeBlockedCount || 0),
+          total24hCount: Number(data.total24hCount || 0),
+        });
+      } catch {
+        // Silent background poll ignore
+      }
+    };
+
+    fetchAlerts();
+    const timer = setInterval(fetchAlerts, 10000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isAuthenticated]);
+
   useEffect(() => {
     if (!isAuthenticated || section !== "chats") return;
     const timer = setInterval(async () => {
@@ -689,6 +758,10 @@ export default function AdminPanel({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
         if (data.totpRequired) {
           setTotpChallengeRequired(true);
         }
@@ -1220,6 +1293,14 @@ export default function AdminPanel({
               { id: "marketing", label: "Marketing & Promolar", icon: Tag, badge: 0 },
               { id: "media", label: "Blob Media Kutubxona", icon: FolderOpen, badge: 0 },
               { id: "api_system", label: "Android & API Tizimi", icon: Smartphone, badge: 0 },
+              {
+                id: "security_alerts",
+                label: "Xavfsizlik & Patentlar",
+                icon: ShieldAlert,
+                badge:
+                  securityStats.unreadCount ||
+                  Number(dashboard?.kpis?.unreadSecurityAlertsCount || 0),
+              },
               { id: "settings", label: "Tariflar va Sozlamalar", icon: Settings, badge: 0 },
             ].map((item) => {
               const Icon = item.icon;
@@ -1359,6 +1440,42 @@ export default function AdminPanel({
 
         {/* Scrollable Viewport */}
         <main className="flex-1 overflow-y-auto p-5 sm:p-8 space-y-6">
+          {/* Live Security Patent Notification Banner whenever unread alerts exist */}
+          {securityStats.unreadCount > 0 && section !== "security_alerts" && (
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div className="text-xs space-y-0.5">
+                  <div className="font-bold text-rose-950">
+                    Yangi Xavfsizlik Patenti: {securityStats.unreadCount} ta ruxsatsiz kirish urinishi bloklandi!
+                  </div>
+                  {(() => {
+                    const latest = securityIncidentsList.find((i) => !i.isReadByAdmin);
+                    if (!latest) return null;
+                    return (
+                      <p className="text-rose-800">
+                        <span className="font-mono font-semibold">{latest.incidentCode}</span> · IP:{" "}
+                        <span className="font-mono font-semibold">{latest.ipAddress}</span> ·{" "}
+                        {latest.country}, {latest.city} · {latest.targetEndpoint}
+                      </p>
+                    );
+                  })()}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSection("security_alerts")}
+                  className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Patentni ko&apos;rish
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 1. OVERVIEW SECTION */}
           {section === "overview" && (
             <>
@@ -7363,6 +7480,311 @@ export default function AdminPanel({
             </div>
           )}
 
+          {/* 12B. SECURITY PATENTS & INTRUSION INCIDENTS SECTION */}
+          {section === "security_alerts" && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  {
+                    label: "Jami Xavfsizlik Patentlari",
+                    val: String(securityIncidentsList.length),
+                    sub: "Barcha qayd etilgan urinishlar",
+                  },
+                  {
+                    label: "Hozir Bloklangan IPlar",
+                    val: String(securityStats.activeBlockedCount),
+                    sub: "Faol himoya ostida",
+                  },
+                  {
+                    label: "O'qilmagan Yangi Xabarlar",
+                    val: String(securityStats.unreadCount),
+                    sub: "Administrator tasdig'ini kutmoqda",
+                  },
+                  {
+                    label: "Oxirgi 24 Soatda",
+                    val: String(securityStats.total24hCount),
+                    sub: "5 urinishdan bloklangan hujumlar",
+                  },
+                ].map((stat) => (
+                  <div key={stat.label} className="bg-white border border-slate-200 rounded-xl p-4">
+                    <p className="text-xs font-medium text-slate-500">{stat.label}</p>
+                    <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{stat.val}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">{stat.sub}</p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 flex-1">
+                    <div className="relative flex-1 min-w-[220px] max-w-sm">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={securitySearch}
+                        onChange={(e) => setSecuritySearch(e.target.value)}
+                        placeholder="IP, shahar, patent kodi yoki endpoint..."
+                        className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                      {[
+                        { id: "all", label: "Barchasi" },
+                        { id: "blocked", label: "Faol Blok" },
+                        { id: "unread", label: "O'qilmagan" },
+                        { id: "unblocked", label: "Yechilgan" },
+                      ].map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setSecurityFilter(tab.id as any)}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                            securityFilter === tab.id
+                              ? "bg-white text-slate-900 shadow-xs"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {securityStats.unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await apiFetch("/api/admin/security-alerts/read-all", {
+                              method: "POST",
+                            });
+                            showToast("Barcha patentlar o'qildi deb belgilandi");
+                            loadAllAdminData("security_alerts");
+                          } catch (err: any) {
+                            showToast(err.message);
+                          }
+                        }}
+                        className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        Barchasini o&apos;qildi
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadProfessionalCsv({
+                          filename: `sweetmarket-xavfsizlik-patentlari-${new Date()
+                            .toISOString()
+                            .slice(0, 10)}.csv`,
+                          title: "SWEETMARKET — XAVFSIZLIK PATENTLARI VA BLOKLANGAN IP REESTRI",
+                          organization: "SweetMarket Security Operations",
+                          filterSummary: `Jami yozuvlar: ${securityIncidentsList.length}`,
+                          columns: [
+                            { header: "Patent Kodi", type: "code", value: (i: any) => i.incidentCode },
+                            { header: "IP Manzil", type: "code", value: (i: any) => i.ipAddress },
+                            { header: "Davlat", type: "text", value: (i: any) => i.country },
+                            { header: "Hudud", type: "text", value: (i: any) => i.region },
+                            { header: "Shahar", type: "text", value: (i: any) => i.city },
+                            { header: "Provayder", type: "text", value: (i: any) => i.isp },
+                            { header: "Nishon Endpoint", type: "code", value: (i: any) => i.targetEndpoint },
+                            { header: "Urinishlar", type: "number", value: (i: any) => i.attemptsCount },
+                            { header: "Holat", type: "text", value: (i: any) => i.status },
+                            { header: "Yaratilgan vaqt", type: "date", value: (i: any) => i.createdAt },
+                          ],
+                          rows: securityIncidentsList,
+                        });
+                        showToast("Xavfsizlik patentlari CSV ga eksport qilindi!");
+                      }}
+                      className="px-3 py-2 text-xs font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>CSV Yuklash</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <tr>
+                        <th className="px-4 py-3">Patent &amp; Vaqt</th>
+                        <th className="px-4 py-3">IP &amp; Provayder</th>
+                        <th className="px-4 py-3">Hudud / Joylashuv</th>
+                        <th className="px-4 py-3">Nishon &amp; Urinish</th>
+                        <th className="px-4 py-3">Holat</th>
+                        <th className="px-4 py-3 text-right">Amallar</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(() => {
+                        const nowMs = Date.now();
+                        const filtered = securityIncidentsList.filter((item) => {
+                          const isStillBlocked =
+                            item.status === "blocked" && new Date(item.blockedUntil).getTime() > nowMs;
+                          if (securityFilter === "blocked" && !isStillBlocked) return false;
+                          if (securityFilter === "unread" && item.isReadByAdmin) return false;
+                          if (securityFilter === "unblocked" && item.status !== "unblocked") return false;
+                          if (securitySearch.trim()) {
+                            const q = securitySearch.trim().toLowerCase();
+                            return (
+                              item.incidentCode.toLowerCase().includes(q) ||
+                              item.ipAddress.toLowerCase().includes(q) ||
+                              item.city.toLowerCase().includes(q) ||
+                              item.country.toLowerCase().includes(q) ||
+                              item.targetEndpoint.toLowerCase().includes(q)
+                            );
+                          }
+                          return true;
+                        });
+
+                        if (filtered.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={6} className="px-4 py-12 text-center text-slate-400">
+                                Hozircha ushbu filtr bo&apos;yicha xavfsizlik patentlari yo&apos;q. Tizim himoyada.
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        return filtered.map((inc) => {
+                          const isStillBlocked =
+                            inc.status === "blocked" && new Date(inc.blockedUntil).getTime() > nowMs;
+                          return (
+                            <tr
+                              key={inc.id}
+                              className={`hover:bg-slate-50 ${!inc.isReadByAdmin ? "bg-rose-50/40" : ""}`}
+                            >
+                              <td className="px-4 py-3">
+                                <div className="font-mono font-bold text-slate-900">
+                                  {inc.incidentCode}
+                                  {!inc.isReadByAdmin && (
+                                    <span className="ml-2 text-[10px] font-sans font-bold text-rose-600">
+                                      YANGI
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                                  {new Date(inc.createdAt).toLocaleString("uz-UZ", {
+                                    timeZone: "Asia/Tashkent",
+                                  })}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-mono font-semibold text-slate-900 tabular-nums">
+                                  {inc.ipAddress}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
+                                  {inc.isp}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-medium text-slate-800">
+                                  {inc.country} · {inc.city}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate max-w-[190px]">
+                                  {inc.region}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-mono text-[11px] text-slate-800">
+                                  {inc.targetEndpoint}
+                                </div>
+                                <div className="text-[11px] text-rose-600 font-semibold tabular-nums">
+                                  {inc.attemptsCount} / 5 urinish
+                                  {inc.attemptedIdentifier ? ` · ${inc.attemptedIdentifier}` : ""}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                {isStillBlocked ? (
+                                  <span className="text-rose-700 font-semibold">
+                                    Bloklangan (
+                                    {Math.max(
+                                      1,
+                                      Math.ceil((new Date(inc.blockedUntil).getTime() - nowMs) / 60000)
+                                    )}{" "}
+                                    daq)
+                                  </span>
+                                ) : inc.status === "unblocked" ? (
+                                  <span className="text-emerald-700 font-semibold">Blok yechilgan</span>
+                                ) : (
+                                  <span className="text-slate-500 font-medium">Muddati tugagan</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      setSelectedSecurityIncident(inc);
+                                      if (!inc.isReadByAdmin) {
+                                        await apiFetch(`/api/admin/security-alerts/${inc.id}/read`, {
+                                          method: "POST",
+                                        }).catch(() => {});
+                                        loadAllAdminData("security_alerts");
+                                      }
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Dossier
+                                  </button>
+                                  {isStillBlocked ? (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          await apiFetch(
+                                            `/api/admin/security-alerts/${inc.id}/unblock`,
+                                            { method: "POST" }
+                                          );
+                                          showToast(`${inc.ipAddress} bloki yechildi!`);
+                                          loadAllAdminData("security_alerts");
+                                        } catch (err: any) {
+                                          showToast(err.message);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Unlock className="w-3 h-3" />
+                                      <span>Yechish</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          await apiFetch(
+                                            `/api/admin/security-alerts/${inc.id}/reblock`,
+                                            {
+                                              method: "POST",
+                                              body: JSON.stringify({ durationMinutes: 60 }),
+                                            }
+                                          );
+                                          showToast(`${inc.ipAddress} 60 daqiqaga bloklandi!`);
+                                          loadAllAdminData("security_alerts");
+                                        } catch (err: any) {
+                                          showToast(err.message);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer whitespace-nowrap"
+                                    >
+                                      Bloklash
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        });
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 13. SETTINGS & DIAGNOSTICS SECTION */}
         </main>
       </div>
@@ -8756,6 +9178,140 @@ export default function AdminPanel({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* SECURITY PATENT DOSSIER INSPECTOR MODAL */}
+      {selectedSecurityIncident && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 font-mono">
+                    {selectedSecurityIncident.incidentCode}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Xavfsizlik Patenti ·{" "}
+                    {new Date(selectedSecurityIncident.createdAt).toLocaleString("uz-UZ", {
+                      timeZone: "Asia/Tashkent",
+                    })}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedSecurityIncident(null)}
+                className="p-1.5 rounded-lg bg-slate-100 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-xl p-4">
+              <div>
+                <p className="text-slate-400">IP Manzili</p>
+                <p className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                  {selectedSecurityIncident.ipAddress}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-400">Hudud / Shahar</p>
+                <p className="font-semibold text-slate-900 mt-0.5">
+                  {selectedSecurityIncident.country}, {selectedSecurityIncident.region},{" "}
+                  {selectedSecurityIncident.city}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-400">Aloqa Provayderi (ISP)</p>
+                <p className="font-medium text-slate-800 mt-0.5">{selectedSecurityIncident.isp}</p>
+              </div>
+              <div>
+                <p className="text-slate-400">Nishon Bo&apos;limi</p>
+                <p className="font-mono font-semibold text-rose-700 mt-0.5 break-all">
+                  {selectedSecurityIncident.targetEndpoint}
+                </p>
+              </div>
+              <div className="sm:col-span-2">
+                <p className="text-slate-400">Qurilma va Brauzer (User-Agent)</p>
+                <p className="text-slate-700 mt-0.5 break-words">
+                  {selectedSecurityIncident.userAgent}
+                </p>
+              </div>
+              <div className="sm:col-span-2">
+                <p className="text-slate-400">Qidiruv / Monitoring Holati</p>
+                <p className="font-bold text-rose-700 mt-0.5">
+                  {selectedSecurityIncident.evidenceJson?.watchlistStatus ||
+                    "FAOL KUZATUV VA QIDIRUV RO'YXATIGA KIRITILDI"}
+                </p>
+              </div>
+            </div>
+
+            {Array.isArray(selectedSecurityIncident.evidenceJson?.actionsTaken) && (
+              <div className="space-y-1.5 text-xs">
+                <p className="font-bold text-slate-800">Tizim bajargan avtomatik choralar:</p>
+                <ul className="space-y-1 text-slate-600 list-disc pl-5">
+                  {selectedSecurityIncident.evidenceJson.actionsTaken.map((a, idx) => (
+                    <li key={idx}>{a}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 text-xs">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/admin/security-alerts/${selectedSecurityIncident.id}`, {
+                      method: "DELETE",
+                    });
+                    setSelectedSecurityIncident(null);
+                    showToast("Patent o'chirildi");
+                    loadAllAdminData("security_alerts");
+                  } catch (err: any) {
+                    showToast(err.message);
+                  }
+                }}
+                className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-semibold cursor-pointer"
+              >
+                Yozuvni o&apos;chirish
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await apiFetch(
+                        `/api/admin/security-alerts/${selectedSecurityIncident.id}/unblock`,
+                        { method: "POST" }
+                      );
+                      setSelectedSecurityIncident(null);
+                      showToast("IP bloki yechildi!");
+                      loadAllAdminData("security_alerts");
+                    } catch (err: any) {
+                      showToast(err.message);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>IP Blokini Yechish</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSecurityIncident(null)}
+                  className="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold cursor-pointer"
+                >
+                  Yopish
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

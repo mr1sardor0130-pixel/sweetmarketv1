@@ -45,6 +45,7 @@ import {
   X,
 } from "lucide-react";
 import { toSafeHref, toSafeTelHref } from "../lib/safeUrl";
+import { triggerSecurityLockdown } from "../lib/securityLockdownClient";
 import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
 import { GIFT_RECIPIENT_OPTIONS, PRODUCT_GENDER_OPTIONS } from "../lib/cakeRules";
 import {
@@ -516,6 +517,10 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               );
               return;
             }
+            if (hashData.securityLockdown && hashData.incident) {
+              triggerSecurityLockdown(hashData.incident);
+              return;
+            }
             setAuthTab("telegram");
             setLoginError(
               hashData.error ||
@@ -731,6 +736,10 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
         setLoginError(data.error || "Login yoki parol noto'g'ri.");
         return;
       }
@@ -771,6 +780,10 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
         setLoginError(data.error || "OTP kodi noto'g'ri.");
         return;
       }

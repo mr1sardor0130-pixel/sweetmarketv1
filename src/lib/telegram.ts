@@ -415,6 +415,33 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
       return { handled: true, action: "no_db" };
     }
 
+    const cbData = String(cq.data || "");
+    if (cbData.startsWith("sec_unblock:")) {
+      const { isEnvAdminTelegramId } = await import("./auth.ts");
+      if (!isEnvAdminTelegramId(tgUser.id)) {
+        await sendTelegramMessage(
+          cq.message?.chat?.id || tgUser.id,
+          "⛔ Faqat Bosh Administrator IP blokini yecha oladi."
+        );
+        return { handled: true, action: "sec_unblock_denied" };
+      }
+      const incidentId = Number(cbData.replace("sec_unblock:", ""));
+      if (Number.isSafeInteger(incidentId) && incidentId > 0) {
+        const { unblockSecurityIncidentByIdOrIp } = await import("./intrusionDefense.ts");
+        const unlocked = await unblockSecurityIncidentByIdOrIp({
+          id: incidentId,
+          actor: `Telegram Admin (${tgUser.id})`,
+        });
+        await sendTelegramMessage(
+          cq.message?.chat?.id || tgUser.id,
+          unlocked
+            ? `🔓 <b>Blok yechildi:</b> <code>${escapeTelegramHtml(unlocked.ipAddress)}</code> (${escapeTelegramHtml(unlocked.incidentCode)}) endi tizimga kira oladi.`
+            : "ℹ️ Ushbu hodisa allaqachon yechilgan yoki topilmadi."
+        );
+      }
+      return { handled: true, action: "sec_unblock" };
+    }
+
     const user = await upsertTelegramUser(tgUser);
     if (user.isBlocked) {
       return { handled: true, action: "blocked_user" };

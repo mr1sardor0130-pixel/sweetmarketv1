@@ -808,6 +808,33 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       `;
     }
 
+    await sql`
+      CREATE TABLE IF NOT EXISTS security_incidents (
+        id SERIAL PRIMARY KEY,
+        incident_code TEXT NOT NULL UNIQUE,
+        ip_address TEXT NOT NULL,
+        country TEXT NOT NULL DEFAULT 'O''zbekiston',
+        region TEXT NOT NULL DEFAULT 'Aniqlanmoqda',
+        city TEXT NOT NULL DEFAULT 'Noma''lum',
+        isp TEXT NOT NULL DEFAULT 'Tarmoq provayderi',
+        timezone TEXT NOT NULL DEFAULT 'Asia/Tashkent',
+        user_agent TEXT,
+        target_surface TEXT NOT NULL DEFAULT 'admin_login',
+        target_endpoint TEXT NOT NULL,
+        attempted_identifier TEXT,
+        attempts_count INTEGER NOT NULL DEFAULT 5,
+        severity TEXT NOT NULL DEFAULT 'critical',
+        status TEXT NOT NULL DEFAULT 'blocked',
+        is_read_by_admin BOOLEAN NOT NULL DEFAULT FALSE,
+        evidence_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        blocked_until TIMESTAMP NOT NULL,
+        unblocked_by TEXT,
+        unblocked_at TIMESTAMP,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
     // Seed categories if empty
     const catCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM categories`;
     if (Number((catCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {

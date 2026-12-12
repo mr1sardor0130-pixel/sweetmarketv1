@@ -44,6 +44,11 @@ import {
   setNoStoreHeaders,
 } from "../lib/security.ts";
 import {
+  clearAuthAttemptCounter,
+  enforceAuthIpLockdown,
+  recordFailedAuthAttempt,
+} from "../lib/intrusionDefense.ts";
+import {
   generateSpecialNumericCode,
   getTelegramBotToken,
   getTelegramBotUsername,
@@ -368,7 +373,7 @@ export function createPartnerRouter(): Router {
   });
 
   // Partner Restaurant Login (independent of Admin passcode; supports OTP 2FA)
-  router.post("/login", partnerLoginLimiter, async (req, res) => {
+  router.post("/login", partnerLoginLimiter, enforceAuthIpLockdown("partner_login"), async (req, res) => {
     try {
       const slug = String(req.body?.slug || "").trim().toLowerCase();
       const login = String(req.body?.login || "").trim().toLowerCase();
@@ -390,7 +395,23 @@ export function createPartnerRouter(): Router {
         .limit(1);
 
       if (!rows.length) {
-        return res.status(404).json({ error: "Restoran topilmadi." });
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "partner_login",
+          targetEndpoint: "/api/partner/portal/login",
+          attemptedIdentifier: `${slug}:${login}`,
+          reason: "Mavjud bo'lmagan restoran havolasiga kirish urinishi",
+        });
+        if (strike.locked) {
+          return res.status(429).json({
+            error: "Xavfsizlik himoyasi: 5 marta xato kirish urinishi sababli IP bloklandi!",
+            securityLockdown: true,
+            incident: strike.incident,
+          });
+        }
+        return res.status(404).json({
+          error: `Restoran topilmadi. (${strike.remainingAttempts} ta urinish qoldi)`,
+          remainingAttempts: strike.remainingAttempts,
+        });
       }
       const rest = rows[0];
       if (!rest.isActive) {
@@ -431,12 +452,29 @@ export function createPartnerRouter(): Router {
           })
           .where(eq(restaurants.id, rest.id));
 
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "partner_login",
+          targetEndpoint: "/api/partner/portal/login",
+          attemptedIdentifier: `${slug}:${login}`,
+          reason: `Hamkor kabineti (${rest.name}) login/paroli noto'g'ri kiritildi`,
+        });
+        if (strike.locked) {
+          return res.status(429).json({
+            error: "Xavfsizlik himoyasi: 5 marta xato kirish urinishi sababli IP bloklandi!",
+            securityLockdown: true,
+            incident: strike.incident,
+          });
+        }
+
         return res.status(401).json({
           error: shouldLock
             ? "5 marta noto'g'ri urinish sababli login 15 daqiqaga vaqtincha bloklandi."
-            : "Login yoki parol noto'g'ri.",
+            : `Login yoki parol noto'g'ri. (${strike.remainingAttempts} ta urinish qoldi)`,
+          remainingAttempts: strike.remainingAttempts,
         });
       }
+
+      clearAuthAttemptCounter(req, "partner_login");
 
       // Check if OTP 2FA protection is active
       if (rest.partnerOtpEnabled) {
@@ -518,7 +556,7 @@ export function createPartnerRouter(): Router {
   });
 
   // Step 2: Verify 6-digit OTP (Telegram Bot OTP or Authenticator TOTP)
-  router.post("/login/verify-otp", partnerOtpLimiter, async (req, res) => {
+  router.post("/login/verify-otp", partnerOtpLimiter, enforceAuthIpLockdown("partner_otp"), async (req, res) => {
     try {
       const challengeToken = String(req.body?.challengeToken || "").trim();
       const otpCode = String(req.body?.otpCode || "").replace(/\s+/g, "").trim();
@@ -556,8 +594,16 @@ export function createPartnerRouter(): Router {
             updatedAt: new Date(),
           })
           .where(eq(restaurants.id, rest.id));
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "partner_otp",
+          targetEndpoint: "/api/partner/portal/login/verify-otp",
+          attemptedIdentifier: rest.slug,
+          reason: "2FA OTP kodi 5 marta xato kiritildi",
+        });
         return res.status(429).json({
           error: "OTP kodi 5 marta xato kiritildi. Qaytadan login qiling.",
+          securityLockdown: strike.locked,
+          incident: strike.incident,
         });
       }
 
@@ -567,9 +613,26 @@ export function createPartnerRouter(): Router {
           .update(restaurants)
           .set({ partnerOtpAttempts: attempts + 1, updatedAt: new Date() })
           .where(eq(restaurants.id, rest.id));
-        return res.status(401).json({ error: "6 xonali OTP kodi noto'g'ri yoki muddati o'tgan." });
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "partner_otp",
+          targetEndpoint: "/api/partner/portal/login/verify-otp",
+          attemptedIdentifier: rest.slug,
+          reason: "Hamkor 2FA OTP kodi noto'g'ri kiritildi",
+        });
+        if (strike.locked) {
+          return res.status(429).json({
+            error: "Xavfsizlik himoyasi: 5 marta noto'g'ri OTP sababli IP bloklandi!",
+            securityLockdown: true,
+            incident: strike.incident,
+          });
+        }
+        return res.status(401).json({
+          error: `6 xonali OTP kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
+          remainingAttempts: strike.remainingAttempts,
+        });
       }
 
+      clearAuthAttemptCounter(req, "partner_otp");
       const issued = await issuePartnerSession({
         req,
         res,
@@ -755,13 +818,26 @@ export function createPartnerRouter(): Router {
   });
 
   // Passwordless Chrome / External Browser Login via Bot Single-Use Cryptographic Auth Key Hash
-  router.post("/auth/telegram-hash", partnerLoginLimiter, async (req, res) => {
+  router.post("/auth/telegram-hash", partnerLoginLimiter, enforceAuthIpLockdown("partner_hash"), async (req, res) => {
     try {
       setNoStoreHeaders(res);
       const authHash = String(req.body?.authHash || "").trim();
       const slug = typeof req.body?.slug === "string" ? req.body.slug.trim().toLowerCase() : "";
 
       if (!/^[a-f0-9]{32,128}$/i.test(authHash) || !isDatabaseConfigured()) {
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "partner_hash",
+          targetEndpoint: "/api/partner/portal/auth/telegram-hash",
+          attemptedIdentifier: slug || "hash",
+          reason: "Noto'g'ri formatdagi Auth Hash bilan urinish",
+        });
+        if (strike.locked) {
+          return res.status(429).json({
+            error: "Xavfsizlik himoyasi: 5 marta noto'g'ri urinish sababli IP bloklandi!",
+            securityLockdown: true,
+            incident: strike.incident,
+          });
+        }
         return res.status(400).json({ error: "Kirish kaliti formati noto'g'ri." });
       }
 
@@ -788,6 +864,19 @@ export function createPartnerRouter(): Router {
         .returning();
 
       if (!consumed.length) {
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "partner_hash",
+          targetEndpoint: "/api/partner/portal/auth/telegram-hash",
+          attemptedIdentifier: slug || "hash",
+          reason: "Yaroqsiz yoki eskirgan Auth Hash kaliti yuborildi",
+        });
+        if (strike.locked) {
+          return res.status(429).json({
+            error: "Xavfsizlik himoyasi: 5 marta xato Auth Hash sababli IP bloklandi!",
+            securityLockdown: true,
+            incident: strike.incident,
+          });
+        }
         return res.status(401).json({
           error:
             "Bir martalik kirish kaliti eskirgan, noto'g'ri yoki allaqachon ishlatilgan. Telegram botdan /partner orqali yangi havola oling.",
@@ -814,6 +903,7 @@ export function createPartnerRouter(): Router {
         });
       }
 
+      clearAuthAttemptCounter(req, "partner_hash");
       const issued = await issuePartnerSession({
         req,
         res,

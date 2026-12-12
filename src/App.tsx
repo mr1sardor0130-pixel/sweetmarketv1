@@ -66,6 +66,12 @@ import PartnerApplyPage from "./components/PartnerApplyPage";
 import PartnerPortal from "./components/PartnerPortal";
 import ProductDetailView, { BrandNavigationTarget } from "./components/ProductDetailView";
 import RestaurantPortfolioView from "./components/RestaurantPortfolioView";
+import SecurityLockdownScreen from "./components/SecurityLockdownScreen";
+import {
+  SECURITY_LOCKDOWN_EVENT,
+  SecurityIncidentClientPayload,
+  triggerSecurityLockdown,
+} from "./lib/securityLockdownClient";
 import { downloadOfficialReceiptPdf } from "./lib/receiptPdf";
 import { toSafeHref } from "./lib/safeUrl";
 import {
@@ -229,6 +235,7 @@ export default function App() {
   >([]);
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
   const [dbConnected, setDbConnected] = useState<boolean>(true);
+  const [lockdownIncident, setLockdownIncident] = useState<SecurityIncidentClientPayload | null>(null);
 
   const [productsList, setProductsList] = useState<Product[]>([]);
   const [categoriesList, setCategoriesList] = useState<CategoryItem[]>([]);
@@ -1322,6 +1329,11 @@ export default function App() {
               await verifyReturnedPayment(paidParam, resolvedToken);
             }
             return;
+          } else {
+            const errBody = await authRes.json().catch(() => null);
+            if (errBody?.securityLockdown && errBody?.incident) {
+              triggerSecurityLockdown(errBody.incident);
+            }
           }
         } catch {
           // Fall through to standard bootstrap
@@ -1335,6 +1347,35 @@ export default function App() {
 
     init();
   }, []);
+
+  useEffect(() => {
+    const onLockdown = (ev: Event) => {
+      const detail = (ev as CustomEvent<SecurityIncidentClientPayload>).detail;
+      if (detail) setLockdownIncident(detail);
+    };
+    window.addEventListener(SECURITY_LOCKDOWN_EVENT, onLockdown);
+
+    let cancelled = false;
+    const surfaceParam = isAdminMode ? "?surface=admin" : "";
+    fetch(`/api/security/lockdown-status${surfaceParam}`, {
+      credentials: "include",
+      cache: "no-store",
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.locked && data?.incident) {
+          setLockdownIncident(data.incident);
+        } else if (!cancelled && data && data.locked === false) {
+          setLockdownIncident(null);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(SECURITY_LOCKDOWN_EVENT, onLockdown);
+    };
+  }, [isAdminMode]);
 
   useEffect(() => {
     if (!pendingTolovGoCheckout?.orderNumber) return;
@@ -3090,6 +3131,15 @@ export default function App() {
       setActiveTab("home");
     }
   }, [isDesktop, activeTab]);
+
+  if (lockdownIncident) {
+    return (
+      <SecurityLockdownScreen
+        incident={lockdownIncident}
+        onUnlocked={() => setLockdownIncident(null)}
+      />
+    );
+  }
 
   if (isAdminMode) {
     return <AdminPanel onExitAdmin={exitAdminPanel} initialStorefrontToken={authToken} />;

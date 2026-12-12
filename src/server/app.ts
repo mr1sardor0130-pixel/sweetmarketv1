@@ -86,6 +86,13 @@ import {
   parseStrictInt,
   setNoStoreHeaders,
 } from "../lib/security.ts";
+import {
+  checkActiveIpLockdown,
+  clearAuthAttemptCounter,
+  enforceAuthIpLockdown,
+  recordFailedAuthAttempt,
+} from "../lib/intrusionDefense.ts";
+import { getAllValidAuthPayloads } from "../lib/auth.ts";
 import { resolveLegalDocuments } from "../lib/legalDocuments.ts";
 import {
   checkTolovGoPaymentStatus,
@@ -276,6 +283,37 @@ export function createApiApp() {
 
   // Mount Native Android & Partner Secure API v1 router
   app.use("/api/v1", createV1ApiRouter());
+
+  // Public Security Lockdown Status check for current caller IP
+  app.get("/api/security/lockdown-status", async (req, res) => {
+    try {
+      setNoStoreHeaders(res);
+      const incident = await checkActiveIpLockdown(req);
+      if (!incident) {
+        return res.json({ locked: false, incident: null });
+      }
+      const surface = String(req.query.surface || "");
+      const validPayloads = getAllValidAuthPayloads(req);
+      const hasVerifiedAdminSession = validPayloads.some(
+        (v) =>
+          v.payload.role === "admin" ||
+          v.payload.role === "manager" ||
+          isEnvAdminTelegramId(v.payload.telegramId)
+      );
+      if (surface === "admin" && hasVerifiedAdminSession) {
+        return res.json({
+          locked: false,
+          adminBypass: true,
+          incident: null,
+          activeIncident: incident,
+        });
+      }
+      return res.json({ locked: true, incident });
+    } catch (error) {
+      console.error("Lockdown status check failed:", error);
+      res.json({ locked: false, incident: null });
+    }
+  });
 
   // Google Search Console verification + SEO Robots & Dynamic Sitemap
   app.get("/google5053840b9156b3d0.html", (_req, res) => {
@@ -834,7 +872,7 @@ export function createApiApp() {
   });
 
   // Telegram Mini App (WebApp) instant HMAC-SHA256 authentication
-  app.post("/api/auth/telegram-webapp", authGuestLimiter, async (req, res) => {
+  app.post("/api/auth/telegram-webapp", authGuestLimiter, enforceAuthIpLockdown("store_auth"), async (req, res) => {
     try {
       const initData = typeof req.body?.initData === "string" ? req.body.initData : "";
       const botToken = getTelegramBotToken();
@@ -845,6 +883,18 @@ export function createApiApp() {
 
       const tgUser = verifyTelegramWebAppInitData(initData, botToken);
       if (!tgUser) {
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "store_auth",
+          targetEndpoint: "/api/auth/telegram-webapp",
+          reason: "Soxta yoki noto'g'ri Telegram WebApp imzosi yuborildi",
+        });
+        if (strike.locked) {
+          return res.status(429).json({
+            error: "Xavfsizlik himoyasi: 5 marta xato urinish sababli IP bloklandi!",
+            securityLockdown: true,
+            incident: strike.incident,
+          });
+        }
         return res.status(401).json({ error: "Telegram WebApp ma'lumoti tasdiqlanmadi." });
       }
 
@@ -858,6 +908,7 @@ export function createApiApp() {
         clearSessionCookie(res, USER_COOKIE_NAME, req);
         return res.status(403).json({ error: "Hisobingiz bloklangan." });
       }
+      clearAuthAttemptCounter(req, "store_auth");
       const flags = getAdminAccessFlags(user);
       const token = createSessionToken({
         userId: user.id,
@@ -886,7 +937,7 @@ export function createApiApp() {
   });
 
   // Create special 6-digit numeric login code for Telegram Bot Auth
-  app.post("/api/auth/telegram-code/create", tgCodeCreateLimiter, async (req, res) => {
+  app.post("/api/auth/telegram-code/create", tgCodeCreateLimiter, enforceAuthIpLockdown("store_auth"), async (req, res) => {
     try {
       await tryAutoSetupWebhook(req);
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;

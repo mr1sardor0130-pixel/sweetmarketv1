@@ -60,6 +60,17 @@ import {
   parseStrictInt,
   setNoStoreHeaders,
 } from "../lib/security.ts";
+import {
+  clearAuthAttemptCounter,
+  deleteSecurityIncident,
+  enforceAuthIpLockdown,
+  listSecurityIncidents,
+  markAllSecurityIncidentsRead,
+  markSecurityIncidentRead,
+  reblockSecurityIncident,
+  recordFailedAuthAttempt,
+  unblockSecurityIncidentByIdOrIp,
+} from "../lib/intrusionDefense.ts";
 import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
 import {
   buildAdminTolovGoSummary,
@@ -281,7 +292,7 @@ export function createAdminRouter() {
   });
 
   // One-time atomic first-run admin password setup (locked once claimed or if ADMIN_PASSCODE is set)
-  router.post("/auth/setup", adminLoginLimiter, optionalAuth, async (req: AuthenticatedRequest, res) => {
+  router.post("/auth/setup", adminLoginLimiter, enforceAuthIpLockdown("admin_login"), optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
       if (envPasscode) {
@@ -305,9 +316,23 @@ export function createAdminRouter() {
       if (envAdminIds.length > 0) {
         const verifiedCaller = caller.verified || isEnvAdminTelegramId(bodyAdminId);
         if (!verifiedCaller) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/auth/setup",
+            attemptedIdentifier: bodyAdminId || "setup",
+            reason: "Noto'g'ri Admin Telegram ID bilan sozlash urinishi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta noto'g'ri urinish sababli IP bloklandi.",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
           return res.status(403).json({
-            error: "Admin Telegram ID .env dagi ADMIN_TELEGRAM_ID ga mos kelishi shart.",
+            error: `Admin Telegram ID .env dagi ADMIN_TELEGRAM_ID ga mos kelishi shart. (${strike.remainingAttempts} ta urinish qoldi)`,
             needsAdminId: true,
+            remainingAttempts: strike.remainingAttempts,
           });
         }
       }
@@ -357,7 +382,7 @@ export function createAdminRouter() {
   });
 
   // Admin Login (verifies ADMIN_TELEGRAM_ID if set, ADMIN_PASSCODE / DB password, and TOTP 2FA if enabled)
-  router.post("/auth/login", adminLoginLimiter, optionalAuth, async (req: AuthenticatedRequest, res) => {
+  router.post("/auth/login", adminLoginLimiter, enforceAuthIpLockdown("admin_login"), optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const secretInput =
         typeof req.body?.passcode === "string"
@@ -391,10 +416,23 @@ export function createAdminRouter() {
       if (envAdminIds.length > 0) {
         const inputIsEnvMaster = isEnvAdminTelegramId(inputAdminId);
         if (!caller.verified && !inputIsEnvMaster) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/auth/login",
+            attemptedIdentifier: inputAdminId || "admin",
+            reason: "Noto'g'ri Admin Telegram ID kiritildi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta xato kirish urinishi sababli tizim bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
           return res.status(401).json({
-            error:
-              "Admin Telegram ID tasdiqlanmadi. .env dagi ADMIN_TELEGRAM_ID ni kiriting yoki Telegram orqali kiring.",
+            error: `Admin Telegram ID tasdiqlanmadi. (${strike.remainingAttempts} ta urinish qoldi)`,
             needsAdminId: true,
+            remainingAttempts: strike.remainingAttempts,
           });
         }
         if (inputIsEnvMaster) {
@@ -423,7 +461,23 @@ export function createAdminRouter() {
 
       if (envPasscode) {
         if (!timingSafeStringMatch(secretInput, envPasscode)) {
-          return res.status(401).json({ error: "Admin passcode noto'g'ri." });
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/auth/login",
+            attemptedIdentifier: inputAdminId || effectiveTelegramId || "master_admin",
+            reason: "Admin passcode noto'g'ri kiritildi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta noto'g'ri passcode kiritilgani uchun IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
+          return res.status(401).json({
+            error: `Admin passcode noto'g'ri. (${strike.remainingAttempts} ta urinish qoldi)`,
+            remainingAttempts: strike.remainingAttempts,
+          });
         }
       } else {
         if (!dbReady || !db) {
@@ -436,7 +490,23 @@ export function createAdminRouter() {
           });
         }
         if (!verifyPassword(secretInput, creds[0].passwordHash)) {
-          return res.status(401).json({ error: "Parol noto'g'ri." });
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/auth/login",
+            attemptedIdentifier: inputAdminId || effectiveTelegramId || "master_admin",
+            reason: "Admin paroli noto'g'ri kiritildi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta noto'g'ri parol sababli IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
+          return res.status(401).json({
+            error: `Parol noto'g'ri. (${strike.remainingAttempts} ta urinish qoldi)`,
+            remainingAttempts: strike.remainingAttempts,
+          });
         }
       }
 
@@ -454,12 +524,28 @@ export function createAdminRouter() {
           epochTolerance: 30,
         });
         if (!totpResult.valid) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/auth/login",
+            attemptedIdentifier: inputAdminId || effectiveTelegramId || "admin_2fa",
+            reason: "Authenticator 2FA kodi xato kiritildi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta noto'g'ri 2FA kod sababli IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
           return res.status(401).json({
-            error: "Authenticator 2FA kodi noto'g'ri yoki muddati o'tgan.",
+            error: `Authenticator 2FA kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
             totpRequired: true,
+            remainingAttempts: strike.remainingAttempts,
           });
         }
       }
+
+      clearAuthAttemptCounter(req, "admin_login");
 
       const token = createSessionToken(
         {
@@ -726,9 +812,17 @@ export function createAdminRouter() {
         categoryStatsMap.set(p.category, prev);
       });
 
-      const webhookInfo = isTelegramConfigured()
-        ? await getTelegramWebhookInfo().catch(() => null)
-        : null;
+      const [webhookInfo, securitySummary] = await Promise.all([
+        isTelegramConfigured()
+          ? getTelegramWebhookInfo().catch(() => null)
+          : Promise.resolve(null),
+        listSecurityIncidents(20).catch(() => ({
+          incidents: [],
+          unreadCount: 0,
+          activeBlockedCount: 0,
+          total24hCount: 0,
+        })),
+      ]);
 
       const imageProvider = detectImageProvider();
 
@@ -754,6 +848,8 @@ export function createAdminRouter() {
           unreadChatCount,
           pendingBrandCount,
           pendingApplicationsCount,
+          unreadSecurityAlertsCount: securitySummary.unreadCount,
+          activeBlockedIpsCount: securitySummary.activeBlockedCount,
         },
         revenueSeries: Array.from(dayBuckets.entries()).map(([date, val]) => ({
           date,
@@ -772,6 +868,10 @@ export function createAdminRouter() {
           totpEnabled: Boolean(adminCredRows[0]?.isTotpEnabled && adminCredRows[0]?.totpSecret),
           httpOnlyCookieAuth: true,
           serverPriceEnforcement: true,
+          unreadSecurityAlertsCount: securitySummary.unreadCount,
+          activeBlockedIpsCount: securitySummary.activeBlockedCount,
+          latestUnreadSecurityAlert:
+            securitySummary.incidents.find((i) => !i.isReadByAdmin) || null,
         },
         services: {
           database: true,
@@ -4132,6 +4232,90 @@ export function createAdminRouter() {
     } catch (err) {
       console.error("Admin API DOCX download error:", err);
       res.status(500).json({ ok: false, error: "DOCX hujjatni yuklab bo'lmadi." });
+    }
+  });
+
+  // Security Patents & Intrusion Incidents CRM endpoints
+  router.get("/security-alerts", async (_req, res) => {
+    try {
+      const data = await listSecurityIncidents(80);
+      res.json(data);
+    } catch (error) {
+      console.error("List security alerts error:", error);
+      res.status(500).json({ error: "Xavfsizlik patentlarini yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/security-alerts/read-all", async (_req, res) => {
+    try {
+      await markAllSecurityIncidentsRead();
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("Mark all security alerts read error:", error);
+      res.status(500).json({ error: "Holatni yangilab bo'lmadi." });
+    }
+  });
+
+  router.post("/security-alerts/:id/read", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Patent ID noto'g'ri." });
+      }
+      const ok = await markSecurityIncidentRead(id);
+      if (!ok) return res.status(404).json({ error: "Patent topilmadi." });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("Mark security alert read error:", error);
+      res.status(500).json({ error: "Patent holatini saqlab bo'lmadi." });
+    }
+  });
+
+  router.post("/security-alerts/:id/unblock", async (req: AuthenticatedRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Patent ID noto'g'ri." });
+      }
+      const actor = req.auth?.isMasterAdmin ? "Master Admin" : "Admin";
+      const incident = await unblockSecurityIncidentByIdOrIp({ id, actor });
+      if (!incident) return res.status(404).json({ error: "Bloklangan yozuv topilmadi." });
+      res.json({ ok: true, incident });
+    } catch (error) {
+      console.error("Unblock security alert error:", error);
+      res.status(500).json({ error: "IP blokini yechib bo'lmadi." });
+    }
+  });
+
+  router.post("/security-alerts/:id/reblock", async (req: AuthenticatedRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Patent ID noto'g'ri." });
+      }
+      const durationMinutes = Number(req.body?.durationMinutes || 60);
+      const actor = req.auth?.isMasterAdmin ? "Master Admin" : "Admin";
+      const incident = await reblockSecurityIncident(id, durationMinutes, actor);
+      if (!incident) return res.status(404).json({ error: "Patent topilmadi." });
+      res.json({ ok: true, incident });
+    } catch (error) {
+      console.error("Reblock security alert error:", error);
+      res.status(500).json({ error: "IP ni qayta bloklab bo'lmadi." });
+    }
+  });
+
+  router.delete("/security-alerts/:id", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Patent ID noto'g'ri." });
+      }
+      const deleted = await deleteSecurityIncident(id);
+      if (!deleted) return res.status(404).json({ error: "Patent topilmadi." });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("Delete security alert error:", error);
+      res.status(500).json({ error: "Patentni o'chirib bo'lmadi." });
     }
   });
 

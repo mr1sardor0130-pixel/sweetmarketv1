@@ -642,4 +642,27 @@ export const apiKeys = pgTable("api_keys", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
-
+export const securityIncidents = pgTable("security_incidents", {
+  id: serial("id").primaryKey(),
+  incidentCode: text("incident_code").notNull().unique(),
+  ipAddress: text("ip_address").notNull(),
+  country: text("country").notNull().default("O'zbekiston"),
+  region: text("region").notNull().default("Aniqlanmoqda"),
+  city: text("city").notNull().default("Noma'lum"),
+  isp: text("isp").notNull().default("Tarmoq provayderi"),
+  timezone: text("timezone").notNull().default("Asia/Tashkent"),
+  userAgent: text("user_agent"),
+  targetSurface: text("target_surface").notNull().default("admin_login"),
+  targetEndpoint: text("target_endpoint").notNull(),
+  attemptedIdentifier: text("attempted_identifier"),
+  attemptsCount: integer("attempts_count").notNull().default(5),
+  severity: text("severity").notNull().default("critical"),
+  status: text("status").notNull().default("blocked"), // blocked | unblocked | acknowledged
+  isReadByAdmin: boolean("is_read_by_admin").notNull().default(false),
+  evidenceJson: jsonb("evidence_json").$type<Record<string, any>>().notNull().default({}),
+  blockedUntil: timestamp("blocked_until").notNull(),
+  unblockedBy: text("unblocked_by"),
+  unblockedAt: timestamp("unblocked_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
