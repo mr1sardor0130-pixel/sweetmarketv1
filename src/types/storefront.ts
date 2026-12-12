@@ -33,7 +33,7 @@ export interface BannerItem {
   subtitle?: string | null;
   discountLabel?: string | null;
   ctaText?: string | null;
-  promoCode?: string | null;
+  hasPromo?: boolean;
   imageUrl?: string | null;
 }
 
@@ -135,11 +135,8 @@ export interface MediaFileRecord {
 }
 
 export interface ActiveCheckoutPromo {
-  code: string;
-  title: string;
-  discountType: "percent" | "fixed";
-  value: number;
-  minOrderAmount: number;
+  token: string;
+  label: string;
 }
 
 export interface CartEntry {

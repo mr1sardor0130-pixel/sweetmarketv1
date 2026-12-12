@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { Router } from "express";
-import { and, desc, eq, gt, lt, ne } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import { generateSecret, generateURI, verifySync } from "otplib";
 import QRCode from "qrcode";
 import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
@@ -1295,8 +1295,8 @@ export function createPartnerRouter(): Router {
       const rest = rRows[0];
 
       setNoStoreHeaders(res);
-      const [allProducts, allCategories, allQuotes, allOrders, allUsers, st, payoutRows, reviewRows] = await Promise.all([
-        db.select().from(products).orderBy(desc(products.id)),
+      const [restProducts, allCategories, allQuotes, allOrders, st, payoutRows, reviewRows] = await Promise.all([
+        db.select().from(products).where(eq(products.restaurantId, rest.id)).orderBy(desc(products.id)),
         db.select().from(categories).where(eq(categories.isActive, true)).orderBy(categories.sortOrder, categories.id),
         db
           .select()
@@ -1304,7 +1304,6 @@ export function createPartnerRouter(): Router {
           .where(and(eq(aiCakes.matchedRestaurantId, rest.id), ne(aiCakes.quoteStatus, "generated")))
           .orderBy(desc(aiCakes.createdAt)),
         db.select().from(orders).orderBy(desc(orders.createdAt)).limit(200),
-        db.select().from(users),
         getCanonicalStoreSettings(db),
         db
           .select()
@@ -1314,37 +1313,51 @@ export function createPartnerRouter(): Router {
         db.select().from(reviews).orderBy(desc(reviews.createdAt)).limit(200),
       ]);
 
-      const restProducts = allProducts.filter(
-        (p) => p.restaurantId === rest.id || (!p.restaurantId && p.seller === rest.name)
-      );
       const restProductIds = new Set(restProducts.map((p) => p.id));
-      const restProductNames = new Set(restProducts.map((p) => p.name));
       const restProductMap = new Map(restProducts.map((p) => [p.id, p]));
       const restAiCakeIds = new Set(allQuotes.map((q) => q.id));
 
-      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const ownedOrdersRaw = allOrders.filter((o) => {
+        if (o.restaurantId != null) {
+          return o.restaurantId === rest.id;
+        }
+        const items = Array.isArray(o.itemsJson) ? o.itemsJson : [];
+        return items.some(
+          (it) =>
+            (it.aiCakeId && restAiCakeIds.has(Number(it.aiCakeId))) ||
+            (it.productId && restProductIds.has(Number(it.productId)))
+        );
+      });
 
-      const restOrders = allOrders
-        .filter((o) => {
-          if (o.restaurantId === rest.id) return true;
-          const items = Array.isArray(o.itemsJson) ? o.itemsJson : [];
-          if (items.some((it) => it.aiCakeId && restAiCakeIds.has(Number(it.aiCakeId)))) return true;
-          if (o.restaurantId != null && o.restaurantId !== rest.id) return false;
-          return items.some(
-            (it) =>
-              (it.productId && restProductIds.has(Number(it.productId))) ||
-              restProductNames.has(it.name)
-          );
-        })
-        .map((o) => {
-          const cust = userMap.get(o.userId);
-          const { adminNote: _adminNote, ...safeOrder } = o;
-          return {
-            ...safeOrder,
-            customerName: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
-            customerPhone: o.phone || cust?.phone || null,
-          };
-        });
+      const relevantUserIds = Array.from(
+        new Set([
+          ...ownedOrdersRaw.map((o) => o.userId),
+          ...allQuotes.map((q) => q.userId).filter((id): id is number => typeof id === "number" && id > 0),
+        ])
+      );
+      const scopedUsers =
+        relevantUserIds.length > 0
+          ? await db
+              .select({
+                id: users.id,
+                firstName: users.firstName,
+                lastName: users.lastName,
+                phone: users.phone,
+              })
+              .from(users)
+              .where(inArray(users.id, relevantUserIds))
+          : [];
+      const userMap = new Map(scopedUsers.map((u) => [u.id, u]));
+
+      const restOrders = ownedOrdersRaw.map((o) => {
+        const cust = userMap.get(o.userId);
+        const { adminNote: _adminNote, ...safeOrder } = o;
+        return {
+          ...safeOrder,
+          customerName: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
+          customerPhone: o.phone || cust?.phone || null,
+        };
+      });
 
       const restOrderIdSet = new Set(restOrders.map((o) => o.id));
       const partnerReviews = reviewRows
@@ -1373,7 +1386,6 @@ export function createPartnerRouter(): Router {
         return {
           ...q,
           creatorName: cust?.firstName || "Mijoz",
-          creatorPhone: cust?.phone || null,
         };
       });
 
@@ -1969,10 +1981,11 @@ export function createPartnerRouter(): Router {
       await ensureDatabaseReady();
       const db = getDb();
 
-      const [rRows, oRows, restProducts] = await Promise.all([
+      const [rRows, oRows, restProducts, restCakes] = await Promise.all([
         db.select().from(restaurants).where(eq(restaurants.id, restaurantId)).limit(1),
         db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
-        db.select().from(products).where(eq(products.restaurantId, restaurantId)),
+        db.select({ id: products.id }).from(products).where(eq(products.restaurantId, restaurantId)),
+        db.select({ id: aiCakes.id }).from(aiCakes).where(eq(aiCakes.matchedRestaurantId, restaurantId)),
       ]);
       if (!rRows.length || !oRows.length) {
         return res.status(404).json({ error: "Buyurtma topilmadi." });
@@ -1980,11 +1993,13 @@ export function createPartnerRouter(): Router {
       const rest = rRows[0];
       const ord = oRows[0];
       const productIdSet = new Set(restProducts.map((p) => p.id));
-      const productNameSet = new Set(restProducts.map((p) => p.name));
+      const aiCakeIdSet = new Set(restCakes.map((c) => c.id));
       const itemsMatch =
         ord.restaurantId == null &&
         (Array.isArray(ord.itemsJson) ? ord.itemsJson : []).some(
-          (it) => (it.productId && productIdSet.has(it.productId)) || productNameSet.has(it.name)
+          (it) =>
+            (it.productId && productIdSet.has(Number(it.productId))) ||
+            (it.aiCakeId && aiCakeIdSet.has(Number(it.aiCakeId)))
         );
 
       if (ord.restaurantId !== rest.id && !itemsMatch) {
@@ -2306,7 +2321,7 @@ export function createPartnerRouter(): Router {
       const rest = rRows[0];
       const existing = pRows[0];
 
-      if (existing.restaurantId !== rest.id && !(!existing.restaurantId && existing.seller === rest.name)) {
+      if (existing.restaurantId !== rest.id) {
         return res.status(403).json({ error: "Bu mahsulot sizning restoraningizga tegishli emas." });
       }
 
@@ -2370,8 +2385,11 @@ export function createPartnerRouter(): Router {
       const updated = await db
         .update(products)
         .set(patch)
-        .where(eq(products.id, id))
+        .where(and(eq(products.id, id), eq(products.restaurantId, rest.id)))
         .returning();
+      if (!updated.length) {
+        return res.status(404).json({ error: "Mahsulot topilmadi." });
+      }
 
       if (patch.price != null && Number(patch.price) !== Number(existing.price)) {
         await db.insert(auditLogs).values({
@@ -2413,12 +2431,12 @@ export function createPartnerRouter(): Router {
       const rest = rRows[0];
       const existing = pRows[0];
 
-      if (existing.restaurantId !== rest.id && !(!existing.restaurantId && existing.seller === rest.name)) {
+      if (existing.restaurantId !== rest.id) {
         return res.status(403).json({ error: "Bu mahsulotni o'chirishga ruxsat yo'q." });
       }
 
       await db.delete(cartItems).where(eq(cartItems.productId, id));
-      await db.delete(products).where(eq(products.id, id));
+      await db.delete(products).where(and(eq(products.id, id), eq(products.restaurantId, rest.id)));
       await db.insert(auditLogs).values({
         actor: `Hamkor: ${rest.name}`,
         action: "partner_product_deleted",
@@ -2551,10 +2569,11 @@ export function createPartnerRouter(): Router {
       await ensureDatabaseReady();
       const db = getDb();
 
-      const [rRows, oRows, restProducts] = await Promise.all([
+      const [rRows, oRows, restProducts, restCakes] = await Promise.all([
         db.select().from(restaurants).where(eq(restaurants.id, restaurantId)).limit(1),
         db.select().from(orders).where(eq(orders.id, orderId)).limit(1),
-        db.select().from(products).where(eq(products.restaurantId, restaurantId)),
+        db.select({ id: products.id }).from(products).where(eq(products.restaurantId, restaurantId)),
+        db.select({ id: aiCakes.id }).from(aiCakes).where(eq(aiCakes.matchedRestaurantId, restaurantId)),
       ]);
       if (!rRows.length || !oRows.length) {
         return res.status(404).json({ error: "Buyurtma topilmadi." });
@@ -2562,15 +2581,28 @@ export function createPartnerRouter(): Router {
       const rest = rRows[0];
       const ord = oRows[0];
       const productIdSet = new Set(restProducts.map((p) => p.id));
-      const productNameSet = new Set(restProducts.map((p) => p.name));
+      const aiCakeIdSet = new Set(restCakes.map((c) => c.id));
       const itemsMatch =
         ord.restaurantId == null &&
         (Array.isArray(ord.itemsJson) ? ord.itemsJson : []).some(
-          (it) => (it.productId && productIdSet.has(it.productId)) || productNameSet.has(it.name)
+          (it) =>
+            (it.productId && productIdSet.has(Number(it.productId))) ||
+            (it.aiCakeId && aiCakeIdSet.has(Number(it.aiCakeId)))
         );
 
       if (ord.restaurantId !== rest.id && !itemsMatch) {
         return res.status(403).json({ error: "Bu buyurtmani boshqarishga ruxsat yo'q." });
+      }
+
+      if (ord.status === "completed" || ord.status === "cancelled") {
+        return res.status(409).json({
+          error: "Yakunlangan yoki bekor qilingan buyurtma holatini o'zgartirib bo'lmaydi.",
+        });
+      }
+      if (nextStatus === "cancelled" && ord.paymentStatus === "paid") {
+        return res.status(409).json({
+          error: "Onlayn to'langan buyurtmani hamkor tomonidan bekor qilib bo'lmaydi. Administratorga murojaat qiling.",
+        });
       }
 
       const updatedRows = await db
@@ -2583,10 +2615,23 @@ export function createPartnerRouter(): Router {
               : ord.courierName,
           updatedAt: new Date(),
         })
-        .where(eq(orders.id, orderId))
+        .where(and(eq(orders.id, orderId), ne(orders.status, "completed"), ne(orders.status, "cancelled")))
         .returning();
 
+      if (!updatedRows.length) {
+        return res.status(409).json({ error: "Buyurtma holati allaqachon o'zgargan." });
+      }
+
       const updated = updatedRows[0];
+      if (nextStatus !== ord.status) {
+        await db.insert(auditLogs).values({
+          actor: `Hamkor: ${rest.name}`,
+          action: "partner_order_status_updated",
+          entityType: "orders",
+          entityId: String(orderId),
+          details: `${updated.orderNumber}: ${ord.status} -> ${nextStatus}`,
+        });
+      }
       if (nextStatus !== ord.status && isTelegramConfigured()) {
         const custRows = await db.select().from(users).where(eq(users.id, ord.userId)).limit(1);
         const cust = custRows[0];

@@ -45,6 +45,9 @@ import {
   createTolovGoPayment,
   isTolovGoConfiguredAsync,
 } from "./tolovgo.ts";
+import { validatePromoPreview, verifyPromoToken } from "./promoService.ts";
+
+export { validatePromoPreview };
 
 export interface CheckoutItemInput {
   productId?: number | null;
@@ -62,6 +65,7 @@ export interface CreateOrderParams {
   scheduledTimeSlot?: string | null;
   useBonus?: boolean;
   promoCode?: string | null;
+  promoToken?: string | null;
   deliveryAddress?: string | null;
   phone?: string | null;
   paymentMethod?: string | null;
@@ -133,71 +137,6 @@ export async function awardOrderCompletionRewards(orderId: number): Promise<{
     credited: true,
     amount: totalReward,
     bonusCoins: updatedUsers[0]?.bonusCoins ?? null,
-  };
-}
-
-export async function validatePromoPreview(params: {
-  code: string;
-  userId: number;
-  subtotalAmount: number;
-}) {
-  const cleanCode = params.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
-  if (!cleanCode || cleanCode.length < 3) {
-    return { valid: false as const, error: "Yaroqli promokod kiriting." };
-  }
-  const safeSubtotal = Math.max(0, Math.round(Number(params.subtotalAmount || 0)));
-
-  await ensureDatabaseReady();
-  const db = getDb();
-  const promoRows = await db
-    .select()
-    .from(promoCodes)
-    .where(and(eq(promoCodes.code, cleanCode), eq(promoCodes.isActive, true)))
-    .limit(1);
-
-  if (!promoRows.length) {
-    return { valid: false as const, error: "Bunday faol promokod topilmadi." };
-  }
-  const p = promoRows[0];
-  if (p.expiresAt && new Date(p.expiresAt) <= new Date()) {
-    return { valid: false as const, error: "Promokod muddati tugagan." };
-  }
-  if (p.usedCount >= p.maxUses) {
-    return { valid: false as const, error: "Promokod limiti tugagan." };
-  }
-  if (safeSubtotal < p.minOrderAmount) {
-    return {
-      valid: false as const,
-      error: `Minimal buyurtma summasi: ${p.minOrderAmount.toLocaleString()} so'm.`,
-    };
-  }
-  const alreadyRedeemed = await db
-    .select()
-    .from(promoRedemptions)
-    .where(and(eq(promoRedemptions.promoId, p.id), eq(promoRedemptions.userId, params.userId)))
-    .limit(1);
-
-  if (alreadyRedeemed.length > 0) {
-    return { valid: false as const, error: "Siz bu promokoddan allaqachon foydalangansiz." };
-  }
-
-  if (p.discountType === "bonus_coins") {
-    return {
-      valid: false as const,
-      error: "Bu promokod bonus tanga beradi (buyurtma chegirmasi uchun emas).",
-    };
-  }
-
-  const rawValue = Math.max(0, Number(p.value || 0));
-  const discount =
-    p.discountType === "percent"
-      ? Math.round((safeSubtotal * Math.min(95, rawValue)) / 100)
-      : Math.min(safeSubtotal, rawValue);
-
-  return {
-    valid: true as const,
-    promo: p,
-    discount: Math.max(0, Math.min(safeSubtotal, discount)),
   };
 }
 
@@ -523,11 +462,21 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     ? Math.min(Math.max(0, Number(user.bonusCoins || 0)), Math.floor(subtotalAmount * 0.5))
     : 0;
 
-  // Pre-validate promo code before atomic resource claims
-  const promoInput =
+  // Pre-validate promo code or encrypted user-bound promoToken before atomic resource claims
+  let promoInput =
     typeof params.promoCode === "string"
       ? params.promoCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "")
       : "";
+  if (!promoInput && typeof params.promoToken === "string" && params.promoToken.trim()) {
+    const resolvedFromToken = verifyPromoToken(params.promoToken.trim(), userId);
+    if (!resolvedFromToken) {
+      throw Object.assign(
+        new Error("Chegirma kaliti muddati tugagan yoki hisobingizga tegishli emas."),
+        { statusCode: 400 }
+      );
+    }
+    promoInput = resolvedFromToken;
+  }
   let validatedPromo: typeof promoCodes.$inferSelect | null = null;
   let promoDiscount = 0;
   let promoCodeApplied: string | null = null;
@@ -2130,4 +2079,183 @@ export async function createOrRefreshTolovGoLinkForOrder(params: {
     tolovgoConfigured: true,
   };
 }
+
+/**
+ * Atomic, owner-verified order cancellation for unpaid pending orders.
+ * Enforces user ownership and non-paid status inside the SQL UPDATE WHERE clause,
+ * refunds bonus coins, restores product stock & quoted AI cake state, and logs to audit_logs.
+ */
+export async function cancelUnpaidOrderForUser(params: {
+  orderId: number;
+  userId: number;
+  actorLabel?: string;
+}): Promise<
+  | {
+      ok: true;
+      statusCode: 200;
+      order: typeof orders.$inferSelect;
+      bonusCoins: number | null;
+    }
+  | {
+      ok: false;
+      statusCode: number;
+      error: string;
+    }
+> {
+  if (!Number.isInteger(params.orderId) || params.orderId <= 0) {
+    return { ok: false, statusCode: 400, error: "Yaroqsiz buyurtma ID." };
+  }
+
+  await ensureDatabaseReady();
+  const db = getDb();
+
+  const oRows = await db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.id, params.orderId), eq(orders.userId, params.userId)))
+    .limit(1);
+
+  if (!oRows.length) {
+    return { ok: false, statusCode: 404, error: "Buyurtma topilmadi." };
+  }
+  const ord = oRows[0];
+  if (ord.paymentStatus === "paid") {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: "Onlayn to'langan buyurtmani bekor qilish va qaytarish uchun operatorga murojaat qiling.",
+    };
+  }
+  if (ord.status !== "pending") {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: "Buyurtma allaqachon tayyorlanishga o'tgan yoki yakunlangan. Bekor qilish uchun admin bilan bog'laning.",
+    };
+  }
+
+  const updatedRows = await db
+    .update(orders)
+    .set({ status: "cancelled", updatedAt: new Date() })
+    .where(
+      and(
+        eq(orders.id, params.orderId),
+        eq(orders.userId, params.userId),
+        eq(orders.status, "pending"),
+        ne(orders.paymentStatus, "paid")
+      )
+    )
+    .returning();
+
+  if (!updatedRows.length) {
+    return { ok: false, statusCode: 409, error: "Buyurtma holati o'zgarib ulgurgan." };
+  }
+  const updated = updatedRows[0];
+
+  let newBonusCoins: number | null = null;
+  const refundBonus = Math.max(0, Number(ord.bonusUsed || 0));
+  if (refundBonus > 0) {
+    const uUpdated = await db
+      .update(users)
+      .set({
+        bonusCoins: sql`${users.bonusCoins} + ${refundBonus}`,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, params.userId))
+      .returning({ bonusCoins: users.bonusCoins });
+    newBonusCoins = uUpdated[0]?.bonusCoins ?? null;
+  } else {
+    const uRows = await db
+      .select({ bonusCoins: users.bonusCoins })
+      .from(users)
+      .where(eq(users.id, params.userId))
+      .limit(1);
+    newBonusCoins = uRows[0]?.bonusCoins ?? null;
+  }
+
+  const items = Array.isArray(ord.itemsJson) ? ord.itemsJson : [];
+  for (const it of items) {
+    if (it.productId && Number(it.quantity || 0) > 0) {
+      const qty = Math.max(1, Math.min(50, Math.round(Number(it.quantity || 1))));
+      await db
+        .update(products)
+        .set({
+          stock: sql`${products.stock} + ${qty}`,
+          salesCount: sql`GREATEST(0, ${products.salesCount} - ${qty})`,
+        })
+        .where(eq(products.id, it.productId))
+        .catch(() => {});
+    }
+    if (it.aiCakeId) {
+      await db
+        .update(aiCakes)
+        .set({ quoteStatus: "quoted", status: "quoted" })
+        .where(
+          and(
+            eq(aiCakes.id, it.aiCakeId),
+            eq(aiCakes.userId, params.userId),
+            eq(aiCakes.quoteStatus, "ordered")
+          )
+        )
+        .catch(() => {});
+    }
+  }
+
+  if (ord.promoCode) {
+    const pRows = await db
+      .select({ id: promoCodes.id })
+      .from(promoCodes)
+      .where(eq(promoCodes.code, ord.promoCode))
+      .limit(1);
+    if (pRows[0]) {
+      const deletedRedemption = await db
+        .delete(promoRedemptions)
+        .where(
+          and(eq(promoRedemptions.promoId, pRows[0].id), eq(promoRedemptions.userId, params.userId))
+        )
+        .returning({ id: promoRedemptions.id });
+      if (deletedRedemption.length > 0) {
+        await db
+          .update(promoCodes)
+          .set({ usedCount: sql`GREATEST(0, ${promoCodes.usedCount} - 1)` })
+          .where(eq(promoCodes.id, pRows[0].id))
+          .catch(() => {});
+      }
+    }
+  }
+
+  await db.insert(auditLogs).values({
+    actor: params.actorLabel || `Mijoz #${params.userId}`,
+    action: "customer_order_cancelled",
+    entityType: "orders",
+    entityId: String(params.orderId),
+    details: `${ord.orderNumber} bekor qilindi${refundBonus > 0 ? ` (+${refundBonus.toLocaleString()} so'm bonus qaytarildi)` : ""}`,
+  });
+
+  if (isTelegramConfigured()) {
+    const adminIds = getEnvAdminTelegramIds();
+    const msg = `❌ <b>Mijoz buyurtmani bekor qildi</b>\n\n🧾 Buyurtma: <b>${escapeTelegramHtml(ord.orderNumber)}</b>\n💰 Summa: <b>${Number(ord.totalAmount || 0).toLocaleString()} so'm</b>`;
+    for (const aid of adminIds) {
+      await sendTelegramMessage(aid, msg).catch(() => {});
+    }
+    if (ord.restaurantId) {
+      const rRows = await db
+        .select({ ownerTelegramId: restaurants.ownerTelegramId })
+        .from(restaurants)
+        .where(eq(restaurants.id, ord.restaurantId))
+        .limit(1);
+      if (rRows[0]?.ownerTelegramId) {
+        await sendTelegramMessage(rRows[0].ownerTelegramId, msg).catch(() => {});
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    statusCode: 200,
+    order: updated,
+    bonusCoins: newBonusCoins,
+  };
+}
+
 

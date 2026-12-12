@@ -355,6 +355,15 @@ export default function App() {
   const [promoCodeInput, setPromoCodeInput] = useState<string>("");
   const [isRedeemingPromo, setIsRedeemingPromo] = useState<boolean>(false);
   const [activeCheckoutPromo, setActiveCheckoutPromo] = useState<ActiveCheckoutPromo | null>(null);
+  const [serverCheckoutPreview, setServerCheckoutPreview] = useState<{
+    deliveryFee: number;
+    serviceFee: number;
+    promoDiscount: number;
+    promoLabel: string | null;
+    promoError: string | null;
+    bonusUsed: number;
+    totalAmount: number;
+  } | null>(null);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState<boolean>(false);
 
   const [editNameInput, setEditNameInput] = useState<string>("");
@@ -673,7 +682,7 @@ export default function App() {
   );
   const cartSubtotal =
     cartItemsSubtotal + (cartItemsList.length > 0 ? birthdayExtrasSummary.totalAmount : 0);
-  const deliveryFee =
+  const fallbackDeliveryFee =
     cartSubtotal === 0 || deliverySpeed === "pickup"
       ? 0
       : deliverySpeed === "fast"
@@ -689,22 +698,28 @@ export default function App() {
       : cartSubtotal >= storeSettings.freeDeliveryThreshold
       ? 0
       : storeSettings.standardDeliveryFee;
-  const serviceFee =
+  const fallbackServiceFee =
     cartSubtotal === 0
       ? 0
       : Math.min(
           storeSettings.serviceFeeMax,
           Math.round((cartSubtotal * storeSettings.serviceFeePercent) / 100)
         );
-  const appliedBonus = useBonusInCart ? Math.min(bonusCoins, Math.floor(cartSubtotal * 0.5)) : 0;
+  const fallbackAppliedBonus = useBonusInCart ? Math.min(bonusCoins, Math.floor(cartSubtotal * 0.5)) : 0;
+
+  const deliveryFee =
+    cartItemsList.length > 0 && serverCheckoutPreview ? serverCheckoutPreview.deliveryFee : fallbackDeliveryFee;
+  const serviceFee =
+    cartItemsList.length > 0 && serverCheckoutPreview ? serverCheckoutPreview.serviceFee : fallbackServiceFee;
+  const appliedBonus =
+    cartItemsList.length > 0 && serverCheckoutPreview ? serverCheckoutPreview.bonusUsed : fallbackAppliedBonus;
+  // All promo rules & calculations run strictly on the server via /api/checkout/preview
   const promoDiscountAmount =
-    activeCheckoutPromo && cartSubtotal >= activeCheckoutPromo.minOrderAmount
-      ? activeCheckoutPromo.discountType === "percent"
-        ? Math.round((cartSubtotal * activeCheckoutPromo.value) / 100)
-        : Math.min(cartSubtotal, activeCheckoutPromo.value)
-      : 0;
-  const discountedSubtotal = Math.max(0, cartSubtotal - appliedBonus - promoDiscountAmount);
-  const cartTotal = discountedSubtotal + deliveryFee + serviceFee;
+    cartItemsList.length > 0 && serverCheckoutPreview ? serverCheckoutPreview.promoDiscount : 0;
+  const cartTotal =
+    cartItemsList.length > 0 && serverCheckoutPreview
+      ? serverCheckoutPreview.totalAmount
+      : Math.max(0, cartSubtotal - fallbackAppliedBonus) + fallbackDeliveryFee + fallbackServiceFee;
 
   const showToastMsg = (msg: string) => {
     setToast(msg);
@@ -2073,6 +2088,90 @@ export default function App() {
     }
   };
 
+  // Sync authoritative checkout preview (delivery, service, bonus, server promo) whenever cart/promo changes
+  useEffect(() => {
+    if (cartItemsList.length === 0) {
+      setServerCheckoutPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const token = authTokenRef.current || (await ensureSessionToken());
+        if (!token || cancelled) return;
+        const res = await fetch("/api/checkout/preview", {
+          method: "POST",
+          headers: buildAuthHeaders(token),
+          credentials: "include",
+          body: JSON.stringify({
+            items: cartItemsList.map((i) => ({
+              productId: i.productId ?? null,
+              aiCakeId: i.aiCakeId ?? null,
+              name: i.name,
+              quantity: i.quantity,
+            })),
+            deliverySpeed,
+            useBonus: useBonusInCart,
+            promoToken: activeCheckoutPromo?.token ?? null,
+            birthdayExtras,
+          }),
+        });
+        if (!res.ok || cancelled) return;
+        const preview = await res.json();
+        if (!cancelled) {
+          setServerCheckoutPreview(preview);
+        }
+      } catch {
+        // Ignore transient preview sync errors
+      }
+    }, 160);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [cartItemsList, deliverySpeed, useBonusInCart, activeCheckoutPromo, birthdayExtras, bonusCoins]);
+
+  const handleApplyPromoResponse = (data: any) => {
+    if (data.user?.bonusCoins !== undefined) {
+      setBonusCoins(Number(data.user.bonusCoins));
+    }
+    if (data.addedBonus > 0) {
+      showToastMsg(data.message || `Tabriklaymiz! +${Number(data.addedBonus).toLocaleString()} so'm bonus qo'shildi!`);
+    } else if (data.promoApplied?.token) {
+      setActiveCheckoutPromo({
+        token: String(data.promoApplied.token),
+        label: String(data.promoApplied.label || "Maxsus chegirma"),
+      });
+      showToastMsg(data.message || "Chegirma savatingizga biriktirildi!");
+    }
+  };
+
+  const handleApplyBannerPromo = async (bannerId: number) => {
+    setIsRedeemingPromo(true);
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Ma'lumotlar bazasiga ulanib bo'lmadi");
+        return;
+      }
+      const res = await fetch(`/api/banners/${bannerId}/apply`, {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToastMsg(data.error || "Aksiya faollashtirilmadi");
+        return;
+      }
+      handleApplyPromoResponse(data);
+    } catch {
+      showToastMsg("Aksiyani tekshirishda xatolik");
+    } finally {
+      setIsRedeemingPromo(false);
+    }
+  };
+
   const handleRedeemPromo = async (codeOverride?: string) => {
     const code = (codeOverride ?? promoCodeInput).trim().toUpperCase();
     if (!code) {
@@ -2098,22 +2197,7 @@ export default function App() {
         return;
       }
 
-      if (data.user?.bonusCoins !== undefined) {
-        setBonusCoins(Number(data.user.bonusCoins));
-      }
-
-      if (data.addedBonus > 0) {
-        showToastMsg(`Tabriklaymiz! +${Number(data.addedBonus).toLocaleString()} so'm bonus qo'shildi!`);
-      } else if (data.promo) {
-        setActiveCheckoutPromo({
-          code: data.promo.code,
-          title: data.promo.title,
-          discountType: data.promo.discountType,
-          value: Number(data.promo.value),
-          minOrderAmount: Number(data.promo.minOrderAmount || 0),
-        });
-        showToastMsg(`"${data.promo.code}" chegirma kodi savatchaga biriktirildi!`);
-      }
+      handleApplyPromoResponse(data);
       setPromoCodeInput("");
       setShowPromoModal(false);
     } catch {
@@ -2712,7 +2796,7 @@ export default function App() {
           scheduledDate: deliverySpeed === "scheduled" ? scheduledDate : undefined,
           scheduledTimeSlot: deliverySpeed === "scheduled" ? scheduledTimeSlot : undefined,
           useBonus: useBonusInCart,
-          promoCode: activeCheckoutPromo?.code || undefined,
+          promoToken: activeCheckoutPromo?.token || undefined,
           customerNote: customerNote.trim() || undefined,
           cakeInscription: cakeInscription.trim() || undefined,
           birthdayExtras,
@@ -3386,13 +3470,13 @@ export default function App() {
                 <label className="block text-xs font-bold text-gray-700 mb-1">Promokod</label>
                 <input
                   type="text"
-                  placeholder="Masalan: SWEET20 yoki VIP50"
+                  placeholder="Maxsus promokodingizni kiriting"
                   value={promoCodeInput}
                   onChange={(e) => setPromoCodeInput(e.target.value)}
                   className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs font-semibold uppercase"
                 />
                 <p className="text-[10.5px] text-gray-500 mt-1.5">
-                  Mavjud kodlar bazada tekshiriladi (masalan: <span className="font-bold text-[#6F3A17]">VIP50</span>, <span className="font-bold text-[#6F3A17]">SWEET20</span>).
+                  Promokod serverda xavfsiz tekshiriladi va chegirma yoki bonus hisobingizga biriktiriladi.
                 </p>
               </div>
               <button
@@ -3812,7 +3896,7 @@ export default function App() {
           openAdminPanel={openAdminPanel}
           onLogout={handleLogout}
           onRefreshBootstrap={() => silentLiveSync(true)}
-          onRedeemBannerPromo={(code) => handleRedeemPromo(code)}
+          onRedeemBannerPromo={(bannerId) => handleApplyBannerPromo(bannerId)}
           showToastMsg={showToastMsg}
           aiCakeEligibleRestaurants={aiCakeEligibleRestaurants}
           preferredAiRestaurantId={preferredAiRestaurantId}
@@ -4031,8 +4115,8 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              if (banner.promoCode) {
-                                handleRedeemPromo(banner.promoCode);
+                              if (banner.hasPromo) {
+                                handleApplyBannerPromo(banner.id);
                               } else {
                                 setActiveTab("search");
                               }
@@ -5820,10 +5904,10 @@ export default function App() {
                         </div>
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-gray-800 truncate">
-                            {activeCheckoutPromo ? `Promokod: ${activeCheckoutPromo.code}` : "Promokod bormi?"}
+                            {activeCheckoutPromo ? "Aksiya chegirmasi faol" : "Promokod bormi?"}
                           </p>
                           <p className="text-[10px] text-gray-500 truncate">
-                            {activeCheckoutPromo ? activeCheckoutPromo.title : "Chegirma yoki bonus oling"}
+                            {activeCheckoutPromo ? activeCheckoutPromo.label : "Chegirma yoki bonus oling"}
                           </p>
                         </div>
                       </div>
@@ -5913,7 +5997,7 @@ export default function App() {
                     </div>
                     {promoDiscountAmount > 0 && (
                       <div className="flex justify-between text-xs text-indigo-700 font-semibold">
-                        <span>Promokod ({activeCheckoutPromo?.code})</span>
+                        <span>Chegirma ({activeCheckoutPromo?.label || "Aksiya"})</span>
                         <span className="tabular-nums">-{promoDiscountAmount.toLocaleString()} so'm</span>
                       </div>
                     )}

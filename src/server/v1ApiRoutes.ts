@@ -45,10 +45,17 @@ import {
 } from "../lib/cakeRules.ts";
 import {
   awardOrderCompletionRewards,
+  cancelUnpaidOrderForUser,
   createAuthoritativeOrderForUser,
   createOrRefreshTolovGoLinkForOrder,
   verifyAndFinalizeTolovGoPayment,
 } from "../lib/orderService.ts";
+import {
+  applyBannerPromoForUser,
+  computeCheckoutPreviewForUser,
+  redeemPromoCodeForUser,
+  sanitizeBannerForClient,
+} from "../lib/promoService.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
 import { getClientIp, MAX_MONEY_UZS, setNoStoreHeaders } from "../lib/security.ts";
 import {
@@ -467,7 +474,7 @@ export function createV1ApiRouter() {
         },
         botUsername: getTelegramBotUsername() || null,
         categories: activeCategories,
-        banners: activeBanners,
+        banners: activeBanners.map(sanitizeBannerForClient),
         restaurants: activeRestaurants,
         products: enrichedProducts,
         storeSettings: sanitizeStoreSettingsForClient(canonicalStoreSettings),
@@ -505,7 +512,7 @@ export function createV1ApiRouter() {
         .from(banners)
         .where(eq(banners.isActive, true))
         .orderBy(banners.sortOrder, banners.id);
-      res.json({ ok: true, banners: rows });
+      res.json({ ok: true, banners: rows.map(sanitizeBannerForClient) });
     } catch (err) {
       console.error("V1 banners error:", err);
       res.status(500).json({ ok: false, error: "Bannerlarni yuklab bo'lmadi." });
@@ -1108,81 +1115,109 @@ export function createV1ApiRouter() {
       }
       const db = getDb();
       const cond = and(eq(cartItems.id, cartItemId), eq(cartItems.userId, req.auth!.userId));
+      const existingRows = await db.select().from(cartItems).where(cond).limit(1);
+      if (!existingRows.length) {
+        return res.status(404).json({ ok: false, error: "Savatchada bunday mahsulot topilmadi." });
+      }
+
       if (!Number.isFinite(quantity) || quantity <= 0) {
         await db.delete(cartItems).where(cond);
         return res.json({ ok: true, removed: true });
       }
-      const clamped = Math.min(50, Math.floor(quantity));
+
+      const item = existingRows[0];
+      let maxAllowedQty = 20;
+      if (item.productId) {
+        const prodRows = await db
+          .select({ stock: products.stock, isActive: products.isActive })
+          .from(products)
+          .where(eq(products.id, item.productId))
+          .limit(1);
+        if (!prodRows.length || !prodRows[0].isActive || Number(prodRows[0].stock) <= 0) {
+          await db.delete(cartItems).where(cond);
+          return res.json({ ok: true, removed: true });
+        }
+        maxAllowedQty = Math.max(1, Math.min(50, Number(prodRows[0].stock || 1)));
+      }
+
+      const clamped = Math.min(maxAllowedQty, Math.floor(quantity));
       const updated = await db
         .update(cartItems)
         .set({ quantity: clamped })
         .where(cond)
         .returning();
-      res.json({ ok: true, item: updated[0] || null });
+      res.json({ ok: true, item: updated[0] });
     } catch (err) {
       console.error("V1 cart update error:", err);
       res.status(500).json({ ok: false, error: "Savatchani yangilab bo'lmadi." });
     }
   });
 
-  router.post("/promo/redeem", requireApiKey("orders"), requireAuth, async (req: AuthenticatedRequest, res) => {
+  router.post("/checkout/preview", requireApiKey("orders"), requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
-      const code = String(req.body?.code || "").trim().toUpperCase();
-      if (!code) {
-        return res.status(400).json({ ok: false, error: "Promokod kiriting." });
+      const result = await computeCheckoutPreviewForUser({
+        userId: req.auth!.userId,
+        items: Array.isArray(req.body?.items) ? req.body.items : [],
+        deliverySpeed: req.body?.deliverySpeed,
+        useBonus: Boolean(req.body?.useBonus),
+        promoCode: typeof req.body?.promoCode === "string" ? req.body.promoCode : null,
+        promoToken: typeof req.body?.promoToken === "string" ? req.body.promoToken : null,
+        birthdayExtras: Array.isArray(req.body?.birthdayExtras) ? req.body.birthdayExtras : [],
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ ok: false, error: result.error });
       }
-      const db = getDb();
-      const promoRows = await db
-        .select()
-        .from(promoCodes)
-        .where(and(eq(promoCodes.code, code), eq(promoCodes.isActive, true)))
-        .limit(1);
-      if (!promoRows.length) {
-        return res.status(404).json({ ok: false, error: "Bunday faol promokod topilmadi." });
-      }
-      const promo = promoRows[0];
-      if (promo.expiresAt && new Date(promo.expiresAt) < new Date()) {
-        return res.status(400).json({ ok: false, error: "Promokod muddati tugagan." });
-      }
-      if (promo.usedCount >= promo.maxUses) {
-        return res.status(400).json({ ok: false, error: "Promokod limiti tugagan." });
-      }
+      res.json({ ok: true, preview: result.preview });
+    } catch (err) {
+      console.error("V1 checkout preview error:", err);
+      res.status(500).json({ ok: false, error: "Buyurtma hisobini tayyorlab bo'lmadi." });
+    }
+  });
 
-      const userId = req.auth!.userId;
-      const alreadyUsed = await db
-        .select()
-        .from(promoRedemptions)
-        .where(and(eq(promoRedemptions.promoId, promo.id), eq(promoRedemptions.userId, userId)))
-        .limit(1);
-      if (alreadyUsed.length > 0) {
-        return res.status(409).json({ ok: false, error: "Siz ushbu promokoddan avval foydalangansiz." });
+  router.post("/banners/:id/apply", requireApiKey("orders"), requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const bannerId = Number(req.params.id);
+      if (!Number.isInteger(bannerId) || bannerId <= 0) {
+        return res.status(400).json({ ok: false, error: "Noto'g'ri aksiya ID." });
       }
-
-      if (promo.discountType === "bonus_coins") {
-        await db.insert(promoRedemptions).values({ promoId: promo.id, userId });
-        await db
-          .update(promoCodes)
-          .set({ usedCount: sql`${promoCodes.usedCount} + 1` })
-          .where(eq(promoCodes.id, promo.id));
-        const updatedUser = await db
-          .update(users)
-          .set({ bonusCoins: sql`${users.bonusCoins} + ${promo.value}`, updatedAt: new Date() })
-          .where(eq(users.id, userId))
-          .returning();
-        return res.json({
-          ok: true,
-          promoType: "bonus_coins",
-          value: promo.value,
-          bonusCoins: updatedUser[0]?.bonusCoins ?? 0,
-        });
+      const result = await applyBannerPromoForUser({
+        userId: req.auth!.userId,
+        bannerId,
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ ok: false, error: result.error });
       }
-
       res.json({
         ok: true,
-        promoType: promo.discountType,
-        code: promo.code,
-        value: promo.value,
-        minOrderAmount: promo.minOrderAmount,
+        kind: result.kind,
+        promoApplied: result.promoApplied,
+        addedBonus: result.addedBonus,
+        bonusCoins: result.bonusCoins,
+        message: result.message,
+      });
+    } catch (err) {
+      console.error("V1 banner apply error:", err);
+      res.status(500).json({ ok: false, error: "Aksiyani faollashtirib bo'lmadi." });
+    }
+  });
+
+  router.post("/promo/redeem", requireApiKey("orders"), requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const result = await redeemPromoCodeForUser({
+        userId: req.auth!.userId,
+        rawCode: req.body?.code,
+        sourceLabel: "android_v1",
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ ok: false, error: result.error });
+      }
+      res.json({
+        ok: true,
+        kind: result.kind,
+        promoApplied: result.promoApplied,
+        addedBonus: result.addedBonus,
+        bonusCoins: result.bonusCoins,
+        message: result.message,
       });
     } catch (err) {
       console.error("V1 promo error:", err);
@@ -1222,6 +1257,7 @@ export function createV1ApiRouter() {
           typeof req.body?.scheduledTimeSlot === "string" ? req.body.scheduledTimeSlot : null,
         useBonus: Boolean(req.body?.useBonus),
         promoCode: typeof req.body?.promoCode === "string" ? req.body.promoCode : null,
+        promoToken: typeof req.body?.promoToken === "string" ? req.body.promoToken : null,
         deliveryAddress:
           typeof req.body?.deliveryAddress === "string" ? req.body.deliveryAddress : null,
         phone: typeof req.body?.phone === "string" ? req.body.phone : null,
@@ -1394,31 +1430,17 @@ export function createV1ApiRouter() {
   router.post("/orders/:id/cancel", requireApiKey("orders"), requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const orderId = Number(req.params.id);
-      if (!Number.isInteger(orderId) || orderId <= 0) {
-        return res.status(400).json({ ok: false, error: "Noto'g'ri buyurtma ID." });
-      }
-      const db = getDb();
       const userId = req.auth!.userId;
-      const oRows = await db
-        .select()
-        .from(orders)
-        .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
-        .limit(1);
-      if (!oRows.length) {
-        return res.status(404).json({ ok: false, error: "Buyurtma topilmadi." });
+      const result = await cancelUnpaidOrderForUser({
+        orderId,
+        userId,
+        actorLabel: `V1 Mijoz #${userId}`,
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ ok: false, error: result.error });
       }
-      if (oRows[0].status !== "pending" || oRows[0].paymentStatus === "paid") {
-        return res.status(409).json({
-          ok: false,
-          error: "Faqat to'lanmagan va kutilayotgan buyurtmani bekor qilish mumkin.",
-        });
-      }
-      const updated = await db
-        .update(orders)
-        .set({ status: "cancelled", updatedAt: new Date() })
-        .where(and(eq(orders.id, orderId), eq(orders.status, "pending")))
-        .returning();
-      res.json({ ok: true, order: updated[0] || null });
+      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = result.order;
+      res.json({ ok: true, order: safeOrder, bonusCoins: result.bonusCoins });
     } catch (err) {
       console.error("V1 cancel order error:", err);
       res.status(500).json({ ok: false, error: "Buyurtmani bekor qilib bo'lmadi." });
@@ -1561,9 +1583,13 @@ export function createV1ApiRouter() {
         return res.status(400).json({ ok: false, error: "Noto'g'ri eslatma ID." });
       }
       const db = getDb();
-      await db
+      const deleted = await db
         .delete(birthdayReminders)
-        .where(and(eq(birthdayReminders.id, reminderId), eq(birthdayReminders.userId, req.auth!.userId)));
+        .where(and(eq(birthdayReminders.id, reminderId), eq(birthdayReminders.userId, req.auth!.userId)))
+        .returning({ id: birthdayReminders.id });
+      if (!deleted.length) {
+        return res.status(404).json({ ok: false, error: "Eslatma topilmadi." });
+      }
       res.json({ ok: true });
     } catch (err) {
       console.error("V1 delete reminder error:", err);

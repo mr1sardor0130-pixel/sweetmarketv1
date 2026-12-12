@@ -898,6 +898,35 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       `;
     }
 
+    // One-time idempotent cleanup of legacy unrequested 45,000 welcome bonuses
+    const cleanupDoneRes = await sql`
+      SELECT 1 FROM audit_logs WHERE action = 'auto_legacy_45k_bonus_cleared' LIMIT 1
+    `;
+    if ((cleanupDoneRes as Array<Record<string, unknown>>).length === 0) {
+      const clearedRows = await sql`
+        UPDATE users
+        SET bonus_coins = 0,
+            updated_at = NOW()
+        WHERE role = 'customer'
+          AND bonus_coins = 45000
+          AND welcome_bonus_claimed = FALSE
+          AND id NOT IN (SELECT DISTINCT user_id FROM orders)
+          AND id NOT IN (SELECT DISTINCT user_id FROM promo_redemptions)
+        RETURNING id
+      `;
+      const clearedCount = (clearedRows as Array<{ id: number }>).length;
+      await sql`
+        INSERT INTO audit_logs (actor, action, entity_type, entity_id, details)
+        VALUES (
+          'System',
+          'auto_legacy_45k_bonus_cleared',
+          'users',
+          'migration',
+          ${`Avtomatik tozalash: ${clearedCount} ta eski mijoz hisobidagi 45 000 so'm bonus olib tashlandi.`}
+        )
+      `;
+    }
+
     schemaInitialized = true;
   })();
 

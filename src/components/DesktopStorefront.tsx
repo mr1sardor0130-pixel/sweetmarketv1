@@ -301,7 +301,7 @@ export interface DesktopStorefrontProps {
   openAdminPanel: () => void;
   onLogout: () => void;
   onRefreshBootstrap: () => void;
-  onRedeemBannerPromo: (code: string) => void;
+  onRedeemBannerPromo: (bannerId: number) => void;
   showToastMsg: (msg: string) => void;
   aiCakeEligibleRestaurants: PartnerRestaurant[];
   preferredAiRestaurantId: number | null;
@@ -1277,10 +1277,10 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               <div className="flex items-center justify-between bg-[#FAF6F0] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5">
                 <div className="min-w-0">
                   <p className="text-[12.5px] font-bold text-[#23140B] truncate">
-                    {activeCheckoutPromo ? `Promokod: ${activeCheckoutPromo.code}` : "Promokod qo'llash"}
+                    {activeCheckoutPromo ? "Aksiya chegirmasi faol" : "Promokod qo'llash"}
                   </p>
                   <p className="text-[11px] text-[#6E5647] truncate">
-                    {activeCheckoutPromo ? activeCheckoutPromo.title : "Chegirma yoki bonus"}
+                    {activeCheckoutPromo ? activeCheckoutPromo.label : "Chegirma yoki bonus"}
                   </p>
                 </div>
                 <button
@@ -1366,7 +1366,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               </div>
               {promoDiscountAmount > 0 && (
                 <div className="flex justify-between text-indigo-700 font-medium">
-                  <span>Promokod ({activeCheckoutPromo?.code})</span>
+                  <span>Chegirma ({activeCheckoutPromo?.label || "Aksiya"})</span>
                   <span className="tabular-nums">-{formatPrice(promoDiscountAmount)}</span>
                 </div>
               )}
@@ -1699,8 +1699,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                         <button
                           type="button"
                           onClick={() => {
-                            if (bannersList[0].promoCode) {
-                              onRedeemBannerPromo(bannersList[0].promoCode);
+                            if (bannersList[0].hasPromo) {
+                              onRedeemBannerPromo(bannersList[0].id);
                             } else {
                               setActiveTab("search");
                             }

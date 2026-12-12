@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import express from "express";
-import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, ne, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
 import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
@@ -68,10 +68,17 @@ import {
 } from "../lib/cakeRules.ts";
 import {
   awardOrderCompletionRewards,
+  cancelUnpaidOrderForUser,
   createAuthoritativeOrderForUser,
   createOrRefreshTolovGoLinkForOrder,
   verifyAndFinalizeTolovGoPayment,
 } from "../lib/orderService.ts";
+import {
+  applyBannerPromoForUser,
+  computeCheckoutPreviewForUser,
+  redeemPromoCodeForUser,
+  sanitizeBannerForClient,
+} from "../lib/promoService.ts";
 import {
   applySecurityHeaders,
   createRateLimiter,
@@ -599,7 +606,7 @@ export function createApiApp() {
         botUsername: getTelegramBotUsername() || null,
         products: enrichedProducts,
         categories: activeCategories,
-        banners: activeBanners,
+        banners: activeBanners.map(sanitizeBannerForClient),
         restaurants: activeRestaurants,
         storeSettings: sanitizeStoreSettingsForClient(canonicalStoreSettings),
         user: sanitizeUser(currentUser),
@@ -1289,6 +1296,15 @@ export function createApiApp() {
         return res.json({ favorited: false });
       }
 
+      const prodExists = await db
+        .select({ id: products.id })
+        .from(products)
+        .where(and(eq(products.id, productId), eq(products.isActive, true)))
+        .limit(1);
+      if (!prodExists.length) {
+        return res.status(404).json({ error: "Mahsulot topilmadi yoki faol emas." });
+      }
+
       const occasionTag =
         typeof req.body?.occasionTag === "string" && req.body.occasionTag.trim()
           ? req.body.occasionTag.trim().slice(0, 40)
@@ -1314,10 +1330,15 @@ export function createApiApp() {
       const db = getDb();
       const userId = req.auth!.userId;
 
-      await db
+      const updatedFav = await db
         .update(favorites)
         .set({ occasionTag })
-        .where(and(eq(favorites.userId, userId), eq(favorites.productId, productId)));
+        .where(and(eq(favorites.userId, userId), eq(favorites.productId, productId)))
+        .returning({ id: favorites.id });
+
+      if (!updatedFav.length) {
+        return res.status(404).json({ error: "Sevimli mahsulot topilmadi." });
+      }
 
       res.json({ ok: true, occasionTag });
     } catch (error) {
@@ -1533,7 +1554,7 @@ export function createApiApp() {
         return res.json({ removed: true });
       }
 
-      let maxAllowedQty = 50;
+      let maxAllowedQty = 20;
       if (productId && Number.isInteger(productId) && productId > 0) {
         const prodRows = await db
           .select({ stock: products.stock, isActive: products.isActive })
@@ -1554,10 +1575,36 @@ export function createApiApp() {
         .where(condition)
         .returning();
 
-      res.json({ item: updated[0] || null });
+      if (!updated.length) {
+        return res.status(404).json({ error: "Savatchada bunday mahsulot topilmadi." });
+      }
+
+      res.json({ item: updated[0] });
     } catch (error) {
       console.error("Cart update error:", error);
       res.status(500).json({ error: "Savatchani yangilab bo'lmadi." });
+    }
+  });
+
+  // Server-authoritative Checkout Pricing Preview (all promo rules & fees live exclusively on server)
+  app.post("/api/checkout/preview", requireAuth, cartLimiter, async (req: AuthenticatedRequest, res) => {
+    try {
+      const result = await computeCheckoutPreviewForUser({
+        userId: req.auth!.userId,
+        items: Array.isArray(req.body?.items) ? req.body.items : [],
+        deliverySpeed: req.body?.deliverySpeed,
+        useBonus: Boolean(req.body?.useBonus),
+        promoCode: typeof req.body?.promoCode === "string" ? req.body.promoCode : null,
+        promoToken: typeof req.body?.promoToken === "string" ? req.body.promoToken : null,
+        birthdayExtras: Array.isArray(req.body?.birthdayExtras) ? req.body.birthdayExtras : [],
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ error: result.error });
+      }
+      res.json(result.preview);
+    } catch (error) {
+      console.error("Checkout preview error:", error);
+      res.status(500).json({ error: "Buyurtma hisob-kitobini tayyorlab bo'lmadi." });
     }
   });
 
@@ -1575,6 +1622,7 @@ export function createApiApp() {
           typeof req.body?.scheduledTimeSlot === "string" ? req.body.scheduledTimeSlot : null,
         useBonus: Boolean(req.body?.useBonus),
         promoCode: typeof req.body?.promoCode === "string" ? req.body.promoCode : null,
+        promoToken: typeof req.body?.promoToken === "string" ? req.body.promoToken : null,
         deliveryAddress:
           typeof req.body?.deliveryAddress === "string" ? req.body.deliveryAddress : null,
         phone: typeof req.body?.phone === "string" ? req.body.phone : null,
@@ -1965,9 +2013,13 @@ export function createApiApp() {
       }
       await ensureDatabaseReady();
       const db = getDb();
-      await db
+      const deleted = await db
         .delete(aiCakeDrafts)
-        .where(and(eq(aiCakeDrafts.id, draftId), eq(aiCakeDrafts.userId, req.auth!.userId)));
+        .where(and(eq(aiCakeDrafts.id, draftId), eq(aiCakeDrafts.userId, req.auth!.userId)))
+        .returning({ id: aiCakeDrafts.id });
+      if (!deleted.length) {
+        return res.status(404).json({ error: "Qoralama topilmadi." });
+      }
       res.json({ deleted: true });
     } catch (error) {
       console.error("Delete draft error:", error);
@@ -2071,9 +2123,13 @@ export function createApiApp() {
       }
       await ensureDatabaseReady();
       const db = getDb();
-      await db
+      const deleted = await db
         .delete(birthdayReminders)
-        .where(and(eq(birthdayReminders.id, reminderId), eq(birthdayReminders.userId, req.auth!.userId)));
+        .where(and(eq(birthdayReminders.id, reminderId), eq(birthdayReminders.userId, req.auth!.userId)))
+        .returning({ id: birthdayReminders.id });
+      if (!deleted.length) {
+        return res.status(404).json({ error: "Eslatma topilmadi." });
+      }
       res.json({ deleted: true });
     } catch (error) {
       console.error("Delete birthday reminder error:", error);
@@ -2081,123 +2137,48 @@ export function createApiApp() {
     }
   });
 
-  // Redeem Promo Code against real Neon promo_codes table (atomic duplicate-safe & rate-limited)
+  // Apply Banner Promotion server-side without revealing promo codes to client
+  app.post("/api/banners/:id/apply", requireAuth, promoLimiter, async (req: AuthenticatedRequest, res) => {
+    try {
+      const bannerId = Number(req.params.id);
+      if (!Number.isInteger(bannerId) || bannerId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz aksiya ID." });
+      }
+      const result = await applyBannerPromoForUser({
+        userId: req.auth!.userId,
+        bannerId,
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ error: result.error });
+      }
+      res.json({
+        user: sanitizeUser(result.user),
+        promoApplied: result.promoApplied,
+        addedBonus: result.addedBonus,
+        message: result.message,
+      });
+    } catch (error) {
+      console.error("Banner promo apply error:", error);
+      res.status(500).json({ error: "Aksiya taklifini faollashtirib bo'lmadi." });
+    }
+  });
+
+  // Redeem Promo Code against real Neon promo_codes table (atomic duplicate-safe & rate-limited, no promo rules leaked)
   app.post("/api/profile/promo", requireAuth, promoLimiter, async (req: AuthenticatedRequest, res) => {
     try {
-      const code =
-        typeof req.body?.code === "string"
-          ? req.body.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "")
-          : "";
-      if (!code || code.length < 3 || code.length > 32) {
-        return res.status(400).json({ error: "Yaroqli promokod kiriting." });
+      const result = await redeemPromoCodeForUser({
+        userId: req.auth!.userId,
+        rawCode: req.body?.code,
+        sourceLabel: "web",
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ error: result.error });
       }
-
-      await ensureDatabaseReady();
-      const db = getDb();
-      const userId = req.auth!.userId;
-
-      const promoRows = await db
-        .select()
-        .from(promoCodes)
-        .where(eq(promoCodes.code, code))
-        .limit(1);
-
-      if (!promoRows.length) {
-        return res.status(404).json({ error: "Bunday promokod topilmadi." });
-      }
-
-      const promo = promoRows[0];
-      if (!promo.isActive) {
-        return res.status(400).json({ error: "Bu promokod hozirda faol emas." });
-      }
-      if (promo.expiresAt && new Date(promo.expiresAt) < new Date()) {
-        return res.status(400).json({ error: "Promokod muddati tugagan." });
-      }
-      if (promo.usedCount >= promo.maxUses) {
-        return res.status(400).json({ error: "Promokoddan foydalanish limiti tugagan." });
-      }
-
-      const alreadyUsed = await db
-        .select()
-        .from(promoRedemptions)
-        .where(and(eq(promoRedemptions.promoId, promo.id), eq(promoRedemptions.userId, userId)))
-        .limit(1);
-
-      if (alreadyUsed.length > 0) {
-        return res.status(409).json({ error: "Siz bu promokoddan allaqachon foydalangansiz." });
-      }
-
-      const userRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-      if (!userRows.length) {
-        return res.status(404).json({ error: "Foydalanuvchi topilmadi." });
-      }
-      if (userRows[0].isBlocked) {
-        return res.status(403).json({ error: "Hisobingiz bloklangan." });
-      }
-
-      if (promo.discountType === "bonus_coins") {
-        const safeBonusVal = Math.max(0, Math.min(1_000_000, Math.round(Number(promo.value || 0))));
-        if (safeBonusVal <= 0) {
-          return res.status(400).json({ error: "Promokod qiymati yaroqsiz." });
-        }
-
-        // Insert redemption record FIRST with ON CONFLICT DO NOTHING so concurrent requests cannot race
-        const claimed = await db
-          .insert(promoRedemptions)
-          .values({ promoId: promo.id, userId })
-          .onConflictDoNothing()
-          .returning({ id: promoRedemptions.id });
-
-        if (!claimed.length) {
-          return res.status(409).json({ error: "Siz bu promokoddan allaqachon foydalangansiz." });
-        }
-
-        const incremented = await db
-          .update(promoCodes)
-          .set({ usedCount: sql`${promoCodes.usedCount} + 1` })
-          .where(
-            and(
-              eq(promoCodes.id, promo.id),
-              eq(promoCodes.isActive, true),
-              sql`${promoCodes.usedCount} < ${promoCodes.maxUses}`
-            )
-          )
-          .returning();
-
-        if (!incremented.length) {
-          await db.delete(promoRedemptions).where(eq(promoRedemptions.id, claimed[0].id));
-          return res.status(400).json({ error: "Promokoddan foydalanish limiti tugagan." });
-        }
-
-        const updated = await db
-          .update(users)
-          .set({
-            bonusCoins: sql`${users.bonusCoins} + ${safeBonusVal}`,
-            updatedAt: new Date(),
-          })
-          .where(eq(users.id, userId))
-          .returning();
-
-        await db.insert(auditLogs).values({
-          actor: userRows[0].firstName || `User #${userId}`,
-          action: "promo_bonus_redeemed",
-          entityType: "promo_codes",
-          entityId: String(promo.id),
-          details: `${promo.code}: +${safeBonusVal.toLocaleString()} so'm bonus`,
-        });
-
-        return res.json({
-          user: sanitizeUser(updated[0]),
-          promo: incremented[0],
-          addedBonus: safeBonusVal,
-        });
-      }
-
-      // Percent/fixed promo validated for checkout
       res.json({
-        user: sanitizeUser(userRows[0]),
-        promo,
-        addedBonus: 0,
+        user: sanitizeUser(result.user),
+        promoApplied: result.promoApplied,
+        addedBonus: result.addedBonus,
+        message: result.message,
       });
     } catch (error) {
       console.error("Promo redeem error:", error);
@@ -2411,8 +2392,17 @@ export function createApiApp() {
           : allCakes.filter((c) => c.matchedRestaurantId && ownedIds.has(c.matchedRestaurantId));
 
       const restMap = new Map(allRestaurants.map((r) => [r.id, r.name]));
-      const allUsers = await db.select().from(users);
-      const userMap = new Map(allUsers.map((u) => [u.id, u]));
+      const creatorIds = Array.from(
+        new Set(relevantCakes.map((c) => c.userId).filter((id): id is number => typeof id === "number" && id > 0))
+      );
+      const creatorUsers =
+        creatorIds.length > 0
+          ? await db
+              .select({ id: users.id, firstName: users.firstName })
+              .from(users)
+              .where(inArray(users.id, creatorIds))
+          : [];
+      const userMap = new Map(creatorUsers.map((u) => [u.id, u]));
 
       res.json({
         restaurants: owned,
@@ -2420,7 +2410,6 @@ export function createApiApp() {
           ...c,
           matchedRestaurantName: c.matchedRestaurantId ? restMap.get(c.matchedRestaurantId) || null : null,
           creatorName: c.userId ? userMap.get(c.userId)?.firstName || "Mijoz" : "Mehmon",
-          creatorPhone: c.userId ? userMap.get(c.userId)?.phone || null : null,
         })),
       });
     } catch (error) {
@@ -2767,111 +2756,21 @@ MUHIM QOIDALAR:
     }
   });
 
-  // Customer Self-Service Order Cancellation (only unpaid pending orders)
+  // Customer Self-Service Order Cancellation (atomic, owner-verified, only unpaid pending orders)
   app.post("/api/orders/:id/cancel", requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const orderId = Number(req.params.id);
-      if (!Number.isInteger(orderId) || orderId <= 0) {
-        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
-      }
-      await ensureDatabaseReady();
-      const db = getDb();
       const userId = req.auth!.userId;
-
-      const oRows = await db
-        .select()
-        .from(orders)
-        .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
-        .limit(1);
-      if (!oRows.length) {
-        return res.status(404).json({ error: "Buyurtma topilmadi." });
-      }
-      const ord = oRows[0];
-      if (ord.status !== "pending") {
-        return res.status(409).json({
-          error: "Buyurtma allaqachon tayyorlanishga o'tgan yoki yakunlangan. Bekor qilish uchun admin bilan bog'laning.",
-        });
-      }
-      if (ord.paymentStatus === "paid") {
-        return res.status(409).json({
-          error: "Onlayn to'langan buyurtmani bekor qilish va qaytarish uchun operatorga murojaat qiling.",
-        });
-      }
-
-      const updatedRows = await db
-        .update(orders)
-        .set({ status: "cancelled", updatedAt: new Date() })
-        .where(and(eq(orders.id, orderId), eq(orders.status, "pending")))
-        .returning();
-
-      if (!updatedRows.length) {
-        return res.status(409).json({ error: "Buyurtma holati o'zgarib ulgurgan." });
-      }
-      const updated = updatedRows[0];
-
-      // Refund bonus coins if bonus was applied
-      let newBonusCoins: number | null = null;
-      const refundBonus = Math.max(0, Number(ord.bonusUsed || 0));
-      if (refundBonus > 0) {
-        const uUpdated = await db
-          .update(users)
-          .set({
-            bonusCoins: sql`${users.bonusCoins} + ${refundBonus}`,
-            updatedAt: new Date(),
-          })
-          .where(eq(users.id, userId))
-          .returning({ bonusCoins: users.bonusCoins });
-        newBonusCoins = uUpdated[0]?.bonusCoins ?? null;
-      } else {
-        const uRows = await db
-          .select({ bonusCoins: users.bonusCoins })
-          .from(users)
-          .where(eq(users.id, userId))
-          .limit(1);
-        newBonusCoins = uRows[0]?.bonusCoins ?? null;
-      }
-
-      // Restore stock for catalog items
-      const items = Array.isArray(ord.itemsJson) ? ord.itemsJson : [];
-      for (const it of items) {
-        if (it.productId && Number(it.quantity || 0) > 0) {
-          const qty = Math.max(1, Math.round(Number(it.quantity || 1)));
-          await db
-            .update(products)
-            .set({ stock: sql`${products.stock} + ${qty}` })
-            .where(eq(products.id, it.productId))
-            .catch(() => {});
-        }
-      }
-
-      await db.insert(auditLogs).values({
-        actor: `Mijoz #${userId}`,
-        action: "customer_order_cancelled",
-        entityType: "orders",
-        entityId: String(orderId),
-        details: `${ord.orderNumber} bekor qilindi${refundBonus > 0 ? ` (+${refundBonus} so'm bonus qaytarildi)` : ""}`,
+      const result = await cancelUnpaidOrderForUser({
+        orderId,
+        userId,
+        actorLabel: `Mijoz #${userId}`,
       });
-
-      if (isTelegramConfigured()) {
-        const adminIds = getEnvAdminTelegramIds();
-        const msg = `❌ <b>Mijoz buyurtmani bekor qildi</b>\n\n🧾 Buyurtma: <b>${escapeTelegramHtml(ord.orderNumber)}</b>\n💰 Summa: <b>${Number(ord.totalAmount || 0).toLocaleString()} so'm</b>`;
-        for (const aid of adminIds) {
-          await sendTelegramMessage(aid, msg).catch(() => {});
-        }
-        if (ord.restaurantId) {
-          const rRows = await db
-            .select({ ownerTelegramId: restaurants.ownerTelegramId })
-            .from(restaurants)
-            .where(eq(restaurants.id, ord.restaurantId))
-            .limit(1);
-          if (rRows[0]?.ownerTelegramId) {
-            await sendTelegramMessage(rRows[0].ownerTelegramId, msg).catch(() => {});
-          }
-        }
+      if (!result.ok) {
+        return res.status(result.statusCode).json({ error: result.error });
       }
-
-      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = updated;
-      res.json({ order: safeOrder, bonusCoins: newBonusCoins });
+      const { adminNote: _adminNote, attachmentsJson: _atts, ...safeOrder } = result.order;
+      res.json({ order: safeOrder, bonusCoins: result.bonusCoins });
     } catch (error) {
       console.error("Customer cancel order error:", error);
       res.status(500).json({ error: "Buyurtmani bekor qilib bo'lmadi." });
@@ -2917,7 +2816,6 @@ MUHIM QOIDALAR:
       const userId = req.auth!.userId;
       const orderId = req.body?.orderId ? Number(req.body.orderId) : null;
       const productId = req.body?.productId ? Number(req.body.productId) : null;
-      const restaurantId = req.body?.restaurantId ? Number(req.body.restaurantId) : null;
       const rating = Math.round(Number(req.body?.rating || 0));
       const comment =
         typeof req.body?.comment === "string" ? req.body.comment.trim().slice(0, 500) : "";
@@ -2927,6 +2825,12 @@ MUHIM QOIDALAR:
       }
       if (!orderId && !productId) {
         return res.status(400).json({ error: "Buyurtma yoki mahsulot tanlanishi kerak." });
+      }
+      if (orderId !== null && (!Number.isInteger(orderId) || orderId <= 0)) {
+        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
+      }
+      if (productId !== null && (!Number.isInteger(productId) || productId <= 0)) {
+        return res.status(400).json({ error: "Yaroqsiz mahsulot ID." });
       }
 
       await ensureDatabaseReady();
@@ -2952,7 +2856,29 @@ MUHIM QOIDALAR:
         });
       }
 
-      const resolvedRestId = restaurantId || matchedOrder.restaurantId || null;
+      // Prevent cross-product rating manipulation: when productId is specified, verify it belongs to matchedOrder
+      if (productId) {
+        const orderItems = Array.isArray(matchedOrder.itemsJson) ? matchedOrder.itemsJson : [];
+        const productInOrder = orderItems.some((it) => it.productId === productId);
+        if (!productInOrder) {
+          return res.status(403).json({
+            error: "Tanlangan mahsulot ushbu buyurtma tarkibiga kirmaydi.",
+          });
+        }
+      }
+
+      let authoritativeProductRestId: number | null = null;
+      if (productId) {
+        const prodRows = await db
+          .select({ restaurantId: products.restaurantId })
+          .from(products)
+          .where(eq(products.id, productId))
+          .limit(1);
+        authoritativeProductRestId = prodRows[0]?.restaurantId ?? null;
+      }
+
+      // Derive restaurantId strictly from matchedOrder / product DB record (never trust req.body.restaurantId)
+      const resolvedRestId = matchedOrder.restaurantId || authoritativeProductRestId || null;
       const existingReviews = await db
         .select()
         .from(reviews)
