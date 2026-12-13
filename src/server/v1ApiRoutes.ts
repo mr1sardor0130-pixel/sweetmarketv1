@@ -387,7 +387,11 @@ export function createV1ApiRouter() {
       const db = getDb();
       const [catalog, activeCategories, activeBanners, activeRestaurants, canonicalStoreSettings] =
         await Promise.all([
-          db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
+          db
+            .select()
+            .from(products)
+            .where(and(eq(products.isActive, true), eq(products.isDraft, false)))
+            .orderBy(products.id),
           db
             .select()
             .from(categories)
@@ -408,6 +412,10 @@ export function createV1ApiRouter() {
               address: restaurants.address,
               phone: restaurants.phone,
               logoUrl: restaurants.logoUrl,
+              pickupAddressNote: restaurants.pickupAddressNote,
+              latitude: restaurants.latitude,
+              longitude: restaurants.longitude,
+              locationUpdatedAt: restaurants.locationUpdatedAt,
               isVerified: restaurants.isVerified,
               workingHours: restaurants.workingHours,
               isAcceptingOrders: restaurants.isAcceptingOrders,
@@ -452,8 +460,17 @@ export function createV1ApiRouter() {
         const matchedRest =
           (p.restaurantId ? restByIdMap.get(p.restaurantId) : undefined) ||
           restByNameMap.get(String(p.seller || "").toLowerCase());
+        const {
+          partnerPrice: _pp,
+          markupType: _mt,
+          markupValue: _mv,
+          pricingStatus: _ps,
+          isDraft: _draft,
+          ...safeProd
+        } = p;
         return {
-          ...p,
+          ...safeProd,
+          galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
           sellerVerified: Boolean(matchedRest?.isVerified),
           sellerLogoUrl: matchedRest?.logoUrl || null,
           sellerSlug: matchedRest?.slug || null,
@@ -537,7 +554,7 @@ export function createV1ApiRouter() {
       const limit = Math.max(1, Math.min(200, Number(req.query.limit || 50)));
       const offset = Math.max(0, Number(req.query.offset || 0));
 
-      const conditions = [eq(products.isActive, true)];
+      const conditions = [eq(products.isActive, true), eq(products.isDraft, false)];
       if (category && category.toLowerCase() !== "barchasi" && category.toLowerCase() !== "all") {
         conditions.push(eq(products.category, category));
       }
@@ -586,7 +603,20 @@ export function createV1ApiRouter() {
         rows.sort((a, b) => b.id - a.id);
       }
 
-      const paginated = rows.slice(offset, offset + limit);
+      const paginated = rows.slice(offset, offset + limit).map((p) => {
+        const {
+          partnerPrice: _pp,
+          markupType: _mt,
+          markupValue: _mv,
+          pricingStatus: _ps,
+          isDraft: _draft,
+          ...safeProd
+        } = p;
+        return {
+          ...safeProd,
+          galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
+        };
+      });
       res.json({
         ok: true,
         total: rows.length,
@@ -610,12 +640,23 @@ export function createV1ApiRouter() {
       const rows = await db
         .select()
         .from(products)
-        .where(and(eq(products.id, prodId), eq(products.isActive, true)))
+        .where(and(eq(products.id, prodId), eq(products.isActive, true), eq(products.isDraft, false)))
         .limit(1);
       if (!rows.length) {
         return res.status(404).json({ ok: false, error: "Mahsulot topilmadi." });
       }
-      const prod = rows[0];
+      const {
+        partnerPrice: _pp,
+        markupType: _mt,
+        markupValue: _mv,
+        pricingStatus: _ps,
+        isDraft: _draft,
+        ...safeProd
+      } = rows[0];
+      const prod = {
+        ...safeProd,
+        galleryImages: Array.isArray(rows[0].galleryImages) ? rows[0].galleryImages : [],
+      };
       const [restRows, prodReviews] = await Promise.all([
         prod.restaurantId
           ? db
@@ -627,6 +668,9 @@ export function createV1ApiRouter() {
                 isVerified: restaurants.isVerified,
                 workingHours: restaurants.workingHours,
                 address: restaurants.address,
+                pickupAddressNote: restaurants.pickupAddressNote,
+                latitude: restaurants.latitude,
+                longitude: restaurants.longitude,
               })
               .from(restaurants)
               .where(eq(restaurants.id, prod.restaurantId))
@@ -685,6 +729,10 @@ export function createV1ApiRouter() {
           phone: restaurants.phone,
           specialties: restaurants.specialties,
           logoUrl: restaurants.logoUrl,
+          pickupAddressNote: restaurants.pickupAddressNote,
+          latitude: restaurants.latitude,
+          longitude: restaurants.longitude,
+          locationUpdatedAt: restaurants.locationUpdatedAt,
           isVerified: restaurants.isVerified,
           workingHours: restaurants.workingHours,
           isAcceptingOrders: restaurants.isAcceptingOrders,

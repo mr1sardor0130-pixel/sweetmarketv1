@@ -1310,11 +1310,30 @@ export async function showPartnerCabinet(params: {
     chromeUrl = linkData.chromeUrl;
   }
 
+  const hasMapCoords =
+    primaryRest &&
+    typeof primaryRest.latitude === "number" &&
+    Number.isFinite(primaryRest.latitude) &&
+    typeof primaryRest.longitude === "number" &&
+    Number.isFinite(primaryRest.longitude);
+
   const caption = [
     `🏪 <b>Restoran Hamkor Kabineti</b>`,
     `📍 <b>Kabinet:</b> ${restTitle}${
       primaryRest ? ` (<code>/partner/${escapeTelegramHtml(primaryRest.slug)}</code>)` : ""
     }`,
+    primaryRest?.address ? `🏠 <b>Manzil:</b> ${escapeTelegramHtml(primaryRest.address)}` : "",
+    primaryRest?.pickupAddressNote
+      ? `📝 <b>Manzil izohi:</b> ${escapeTelegramHtml(primaryRest.pickupAddressNote)}`
+      : "",
+    primaryRest
+      ? hasMapCoords
+        ? `🗺️ <b>Xarita:</b> ✅ Ulangan (<a href="https://maps.google.com/?q=${Number(primaryRest.latitude).toFixed(6)},${Number(primaryRest.longitude).toFixed(6)}">Google Mapsda ko'rish</a>)`
+        : `🗺️ <b>Xarita:</b> ⚠️ Hali belgilanmagan`
+      : "",
+    primaryRest
+      ? `🤖 <b>AI maxsus tort qabuli:</b> ${primaryRest.acceptsCustomAiCakes ? "✅ Yoqilgan" : "⏸ O'chirilgan"}`
+      : "",
     ``,
     `🎂 <b>Kutilayotgan AI tort arizalari:</b> ${pendingQuotes.length} ta`,
     `📦 <b>Faol buyurtmalar:</b> ${activeOrders.length} ta`,
@@ -1347,6 +1366,18 @@ export async function showPartnerCabinet(params: {
       inline_keyboard: [
         [{ text: `🎂 AI Tort Arizalari (${pendingQuotes.length})`, callback_data: "ptr:quotes:0" }],
         [{ text: `📦 Faol Buyurtmalar (${activeOrders.length})`, callback_data: "ptr:orders:0" }],
+        ...(primaryRest
+          ? [
+              [
+                {
+                  text: hasMapCoords
+                    ? "📍 Xarita lokatsiyasini yangilash"
+                    : "📍 Do'kon lokatsiyasini ulash (Xarita)",
+                  callback_data: `ptr:loc:${primaryRest.id}`,
+                },
+              ],
+            ]
+          : []),
         ...(primaryRest && webAppUrl
           ? [[{ text: "📱 Kabinetni ochish (WebApp)", web_app: { url: webAppUrl } }]]
           : []),
@@ -2658,6 +2689,43 @@ export async function handleBotCallbackQuery(params: {
     return { handled: true, action: "ptr_cabinet_switch" };
   }
 
+  if (data.startsWith("ptr:loc:")) {
+    const restId = Number(data.split(":")[2] || 0);
+    if (!Number.isInteger(restId) || restId <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Noto'g'ri restoran", true);
+      return { handled: true, action: "ptr_loc_invalid" };
+    }
+    const db = getDb();
+    const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restId)).limit(1);
+    const rest = rRows[0];
+    if (!canTelegramUserAccessRestaurant(rest, tgUser.id, user)) {
+      await answerCallbackQuerySafe(
+        cq.id,
+        "⛔ Bu Telegram hisobi ushbu restoran kabinetiga ulanmagan.",
+        true
+      );
+      return { handled: true, action: "ptr_loc_denied" };
+    }
+    await answerCallbackQuerySafe(cq.id);
+    await setBotState(tgUser.id, "partner_set_location", { restaurantId: rest.id });
+    await sendTelegramMessage(
+      chatId,
+      `📍 <b>${escapeTelegramHtml(rest.name)}</b> do'koni joylashuvini xaritadan yuboring.\n\n` +
+        `Pastdagi <b>"📍 Xarita orqali joylashuvni yuborish"</b> tugmasini bosing yoki Telegram skrepka (📎 &rarr; Location) orqali aniq nuqtani belgilab yuboring.`,
+      {
+        reply_markup: {
+          keyboard: [
+            [{ text: "📍 Xarita orqali joylashuvni yuborish", request_location: true }],
+            [{ text: "⬅️ Bekor qilish" }],
+          ],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      }
+    );
+    return { handled: true, action: "ptr_loc_prompt" };
+  }
+
   if (data.startsWith("ptr:auth_link:")) {
     const restId = Number(data.split(":")[2] || 0);
     if (!Number.isInteger(restId) || restId <= 0) {
@@ -3019,6 +3087,116 @@ export async function handleConversationalStateOrCommand(params: {
     });
     await sendMainHub({ chatId, user, publicOrigin });
     return { handled: true, action: "reply_cancel" };
+  }
+
+  if (message.location && state.mode === "partner_set_location") {
+    const restId = Number(state.draftJson?.restaurantId || 0);
+    const lat = Number(message.location.latitude);
+    const lon = Number(message.location.longitude);
+    if (
+      restId > 0 &&
+      Number.isFinite(lat) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      Number.isFinite(lon) &&
+      lon >= -180 &&
+      lon <= 180
+    ) {
+      const db = getDb();
+      const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restId)).limit(1);
+      const rest = rRows[0];
+      if (!canTelegramUserAccessRestaurant(rest, tgUser.id, user)) {
+        await clearBotState(tgUser.id);
+        await sendTelegramMessage(chatId, "⛔ Sizda ushbu do'kon manzilini yangilash huquqi yo'q.", {
+          reply_markup: { remove_keyboard: true },
+        });
+        return { handled: true, action: "ptr_loc_denied_msg" };
+      }
+
+      const now = new Date();
+      await db
+        .update(restaurants)
+        .set({
+          latitude: lat,
+          longitude: lon,
+          locationUpdatedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(restaurants.id, rest.id));
+
+      await logBotAudit(
+        tgUser.firstName,
+        "partner_location_updated_telegram",
+        "restaurants",
+        rest.id,
+        `Lat=${lat.toFixed(6)}, Lng=${lon.toFixed(6)}`
+      );
+
+      await setBotState(tgUser.id, "partner_set_location_note", { restaurantId: rest.id });
+      await sendTelegramMessage(
+        chatId,
+        `✅ <b>${escapeTelegramHtml(rest.name)}</b> xarita nuqtasi saqlandi! (${lat.toFixed(5)}, ${lon.toFixed(5)})\n\n` +
+          `📝 Endi mijozlar va kuryerlar uchun <b>manzil izohini</b> yozing (masalan: <i>"Chilonzor 5-kvartal, 12-uy, oq bino, 1-qavat kirish"</i>):`,
+        {
+          reply_markup: {
+            keyboard: [[{ text: "⏭ O'tkazib yuborish" }], [{ text: "⬅️ Bekor qilish" }]],
+            resize_keyboard: true,
+            one_time_keyboard: true,
+          },
+        }
+      );
+      return { handled: true, action: "ptr_location_saved" };
+    }
+  }
+
+  if (state.mode === "partner_set_location_note" && text) {
+    const restId = Number(state.draftJson?.restaurantId || 0);
+    await clearBotState(tgUser.id);
+    if (text === "⏭ O'tkazib yuborish") {
+      await sendTelegramMessage(chatId, "✅ Xarita nuqtasi saqlandi.", {
+        reply_markup: { remove_keyboard: true },
+      });
+      await showPartnerCabinet({
+        chatId,
+        tgId: tgUser.id,
+        user,
+        publicOrigin,
+        selectedRestaurantId: restId > 0 ? restId : undefined,
+      });
+      return { handled: true, action: "ptr_location_note_skipped" };
+    }
+    if (restId > 0) {
+      const db = getDb();
+      const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restId)).limit(1);
+      const rest = rRows[0];
+      if (canTelegramUserAccessRestaurant(rest, tgUser.id, user)) {
+        const cleanNote = text.trim().slice(0, 240);
+        await db
+          .update(restaurants)
+          .set({ pickupAddressNote: cleanNote, updatedAt: new Date() })
+          .where(eq(restaurants.id, rest.id));
+        await logBotAudit(
+          tgUser.firstName,
+          "partner_location_note_updated_telegram",
+          "restaurants",
+          rest.id,
+          cleanNote
+        );
+        await sendTelegramMessage(
+          chatId,
+          `✅ Manzil izohi saqlandi: <i>${escapeTelegramHtml(cleanNote)}</i>`,
+          { reply_markup: { remove_keyboard: true } }
+        );
+        await showPartnerCabinet({
+          chatId,
+          tgId: tgUser.id,
+          user,
+          publicOrigin,
+          selectedRestaurantId: rest.id,
+        });
+        return { handled: true, action: "ptr_location_note_saved" };
+      }
+    }
   }
 
   if (message.location && state.mode === "checkout_address") {

@@ -63,72 +63,18 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
 
   // Dynamic SEO Head Sync for /hamkor-bolish
   useEffect(() => {
-    const prevTitle = document.title;
-    document.title =
-      "Hamkor bo'ling — Pishiriqchilar, Restoranlar va Qandolat Sexlari | SweetMarket";
-
-    const canonicalHref = `${window.location.origin}/hamkor-bolish`;
-    let canonical = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
-    if (!canonical) {
-      canonical = document.createElement("link");
-      canonical.rel = "canonical";
-      document.head.appendChild(canonical);
-    }
-    canonical.href = canonicalHref;
-
-    const metaDesc = document.querySelector('meta[name="description"]');
-    const prevDesc = metaDesc?.getAttribute("content") || "";
-    const applyDesc =
-      "SweetMarket hamkori bo'ling: pishiriqchilar, restoranlar va qandolat sexlari uchun AI tort buyurtmalari, rasmiy QR cheklar va himoyalangan kabinet.";
-    if (metaDesc) {
-      metaDesc.setAttribute("content", applyDesc);
-    }
-
-    let ogUrl = document.querySelector('meta[property="og:url"]') as HTMLMetaElement | null;
-    if (!ogUrl) {
-      ogUrl = document.createElement("meta");
-      ogUrl.setAttribute("property", "og:url");
-      document.head.appendChild(ogUrl);
-    }
-    ogUrl.setAttribute("content", window.location.origin + window.location.pathname);
-
-    const ogTitle = document.querySelector('meta[property="og:title"]');
-    if (ogTitle) ogTitle.setAttribute("content", document.title);
-    const ogDesc = document.querySelector('meta[property="og:description"]');
-    if (ogDesc) ogDesc.setAttribute("content", applyDesc);
-
-    const faqScript = document.createElement("script");
-    faqScript.type = "application/ld+json";
-    faqScript.id = "partner-apply-jsonld";
-    faqScript.textContent = JSON.stringify({
-      "@context": "https://schema.org",
-      "@type": "FAQPage",
-      mainEntity: [
-        {
-          "@type": "Question",
-          name: "SweetMarket hamkori bo'lish uchun YaTT yoki MChJ hujjatlari himoyalanganmi?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "Ha. Barcha YaTT / MChJ, STIR (INN), bank MFO va hisob raqamlari bazaga AES-256-GCM shifrlash algoritmi bilan yoziladi va faqat vakolatli administrator tasdig'idan so'ng rasmiy cheklarda qo'llaniladi.",
-          },
-        },
-        {
-          "@type": "Question",
-          name: "Ariza tasdiqlangandan keyin hamkor kabineti qanday beriladi?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "Administrator arizani tekshirib tasdiqlagan zahoti sizning brendingiz uchun maxsus himoyalangan aralash havola, login va parol avtomatik yaratiladi hamda Telegram orqali yuboriladi.",
-          },
-        },
-      ],
+    void import("../lib/seoClient").then(({ applyPageSeo, buildPartnerApplyJsonLd }) => {
+      applyPageSeo({
+        title: "Hamkor bo'lish – Qandolatxonalar | SweetMarket",
+        description:
+          "SweetMarket hamkori bo'ling: AI tort buyurtmalari, rasmiy QR cheklar va bepul raqamli kabinet orqali savdongizni oshiring.",
+        canonicalPath: "/hamkor-bolish",
+        keywords:
+          "SweetMarket hamkorlik, qandolatxona hamkor, pishiriqchilar, restoranlar, qandolat sexi, AI tort buyurtma",
+        ogType: "website",
+        jsonLd: buildPartnerApplyJsonLd({}),
+      });
     });
-    document.head.appendChild(faqScript);
-
-    return () => {
-      document.title = prevTitle;
-      if (metaDesc && prevDesc) metaDesc.setAttribute("content", prevDesc);
-      document.getElementById("partner-apply-jsonld")?.remove();
-    };
   }, []);
 
   const toggleSpecialty = (item: string) => {

@@ -5,6 +5,7 @@ import {
   Bookmark,
   CheckCircle2,
   Clock,
+  ExternalLink,
   MapPin,
   Phone,
   Plus,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import { GIFT_GENDER_OPTIONS } from "../lib/cakeRules";
 import { toSafeTelHref } from "../lib/safeUrl";
+import RealInteractiveMap from "./RealInteractiveMap";
 import type {
   CategoryItem,
   PartnerRestaurant,
@@ -565,81 +567,140 @@ export default function RestaurantPortfolioView({
         </div>
       )}
 
-      {/* Sub-Tab 3: Organization Info & Credentials */}
+      {/* Sub-Tab 3: Organization Info, Real Map Location & Credentials */}
       {subTab === "about" && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#E6DACB] space-y-3">
-            <h3 className="text-sm sm:text-base font-extrabold text-[#23140B] flex items-center gap-2">
-              <Store className="w-4 h-4 text-[#6F3A17]" />
-              <span>Tashkilot ma&apos;lumotlari</span>
-            </h3>
-            <p className="text-xs sm:text-[13.5px] text-[#5D473A] leading-relaxed">
-              {restaurant.description ||
-                `${restaurant.name} — SweetMarket hamkor qandolatxona va mualliflik shirinliklar ustaxonasi.`}
-            </p>
-            <div className="space-y-2 pt-2 text-xs sm:text-[13px] text-[#4E3A2F]">
-              <p className="flex items-start gap-2">
-                <MapPin className="w-4 h-4 text-[#8A5127] shrink-0 mt-0.5" />
-                <span>{restaurant.address || "Toshkent shahri"}</span>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#E6DACB] space-y-3">
+              <h3 className="text-sm sm:text-base font-extrabold text-[#23140B] flex items-center gap-2">
+                <Store className="w-4 h-4 text-[#6F3A17]" />
+                <span>Tashkilot ma&apos;lumotlari</span>
+              </h3>
+              <p className="text-xs sm:text-[13.5px] text-[#5D473A] leading-relaxed">
+                {restaurant.description ||
+                  `${restaurant.name} — SweetMarket hamkor qandolatxona va mualliflik shirinliklar ustaxonasi.`}
               </p>
-              {restaurant.pickupAddressNote && (
+              <div className="space-y-2 pt-2 text-xs sm:text-[13px] text-[#4E3A2F]">
                 <p className="flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <span>Olib ketish nuqtasi: {restaurant.pickupAddressNote}</span>
+                  <MapPin className="w-4 h-4 text-[#8A5127] shrink-0 mt-0.5" />
+                  <span>{restaurant.address || "Toshkent shahri"}</span>
                 </p>
-              )}
-              {restaurant.workingHours && (
-                <p className="flex items-start gap-2">
-                  <Clock className="w-4 h-4 text-[#8A5127] shrink-0 mt-0.5" />
-                  <span>Ish vaqti: {restaurant.workingHours}</span>
+                {restaurant.pickupAddressNote && (
+                  <p className="flex items-start gap-2 bg-[#FAF6F0] border border-[#E6DACB] rounded-xl px-3 py-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Manzil izohi / Mo&apos;ljal:</strong> {restaurant.pickupAddressNote}
+                    </span>
+                  </p>
+                )}
+                {restaurant.workingHours && (
+                  <p className="flex items-start gap-2">
+                    <Clock className="w-4 h-4 text-[#8A5127] shrink-0 mt-0.5" />
+                    <span>Ish vaqti: {restaurant.workingHours}</span>
+                  </p>
+                )}
+                {safeTel && restaurant.phone && (
+                  <p className="flex items-start gap-2 tabular-nums">
+                    <Phone className="w-4 h-4 text-[#8A5127] shrink-0 mt-0.5" />
+                    <a href={safeTel} className="font-bold text-[#4B2510] hover:underline">
+                      {restaurant.phone}
+                    </a>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#E6DACB] space-y-3">
+              <h3 className="text-sm sm:text-base font-extrabold text-[#23140B] flex items-center gap-2">
+                <Truck className="w-4 h-4 text-[#6F3A17]" />
+                <span>Xizmat ko&apos;rsatish va yo&apos;nalishlar</span>
+              </h3>
+              <div className="space-y-2 text-xs sm:text-[13px] text-[#4E3A2F]">
+                <p>
+                  <strong>Hamkor turi:</strong> {brandCategory}
                 </p>
-              )}
-              {safeTel && restaurant.phone && (
-                <p className="flex items-start gap-2 tabular-nums">
-                  <Phone className="w-4 h-4 text-[#8A5127] shrink-0 mt-0.5" />
-                  <a href={safeTel} className="font-bold text-[#4B2510] hover:underline">
-                    {restaurant.phone}
-                  </a>
+                <p>
+                  <strong>Rasmiy tasdiq:</strong>{" "}
+                  {restaurant.isVerified ? "Tasdiqlangan hamkor ✓" : "Standart hamkor"}
                 </p>
-              )}
+                <p>
+                  <strong>AI Maxsus tortlar:</strong>{" "}
+                  {restaurant.acceptsCustomAiCakes !== false
+                    ? "Individual dizayn buyurtmalari qabul qilinadi ✓"
+                    : "Faqat tayyor katalog"}
+                </p>
+                {restaurant.specialties?.length > 0 && (
+                  <div>
+                    <strong className="block mb-1.5">Ixtisoslashgan yo&apos;nalishlar:</strong>
+                    <div className="flex flex-wrap gap-1.5">
+                      {restaurant.specialties.map((sp) => (
+                        <span
+                          key={sp}
+                          className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] border border-[#E6DACB] text-[11.5px] font-semibold text-[#4B2510]"
+                        >
+                          {sp}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
+          {/* Interactive Real Map Location & Manzil Izohi */}
           <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#E6DACB] space-y-3">
-            <h3 className="text-sm sm:text-base font-extrabold text-[#23140B] flex items-center gap-2">
-              <Truck className="w-4 h-4 text-[#6F3A17]" />
-              <span>Xizmat ko&apos;rsatish va yo&apos;nalishlar</span>
-            </h3>
-            <div className="space-y-2 text-xs sm:text-[13px] text-[#4E3A2F]">
-              <p>
-                <strong>Hamkor turi:</strong> {brandCategory}
-              </p>
-              <p>
-                <strong>Rasmiy tasdiq:</strong>{" "}
-                {restaurant.isVerified ? "Tasdiqlangan hamkor ✔" : "Standart hamkor"}
-              </p>
-              <p>
-                <strong>AI Maxsus tortlar:</strong>{" "}
-                {restaurant.acceptsCustomAiCakes !== false
-                  ? "Individual dizayn buyurtmalari qabul qilinadi"
-                  : "Faqat tayyor katalog"}
-              </p>
-              {restaurant.specialties?.length > 0 && (
-                <div>
-                  <strong className="block mb-1.5">Ixtisoslashgan yo&apos;nalishlar:</strong>
-                  <div className="flex flex-wrap gap-1.5">
-                    {restaurant.specialties.map((sp) => (
-                      <span
-                        key={sp}
-                        className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] border border-[#E6DACB] text-[11.5px] font-semibold text-[#4B2510]"
-                      >
-                        {sp}
-                      </span>
-                    ))}
-                  </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-[#23140B] flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-[#6F3A17]" />
+                  <span>Manzil va Jonli Xarita (Olib ketish nuqtasi)</span>
+                </h3>
+                <p className="text-xs text-[#6E5647] mt-0.5">
+                  {restaurant.address || "Toshkent sh."}
+                  {restaurant.pickupAddressNote ? ` — ${restaurant.pickupAddressNote}` : ""}
+                </p>
+              </div>
+              {restaurant.latitude != null && restaurant.longitude != null && (
+                <div className="flex items-center gap-2 text-xs">
+                  <a
+                    href={`https://www.google.com/maps?q=${restaurant.latitude},${restaurant.longitude}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-[#EFE5D8] border border-[#E0D2C1] text-[#4B2510] font-bold inline-flex items-center gap-1"
+                  >
+                    <span>Google Maps</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <a
+                    href={`https://yandex.com/maps/?pt=${restaurant.longitude},${restaurant.latitude}&z=16&l=map`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-[#EFE5D8] border border-[#E0D2C1] text-[#4B2510] font-bold inline-flex items-center gap-1"
+                  >
+                    <span>Yandex Xarita</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
               )}
             </div>
+
+            {restaurant.latitude != null && restaurant.longitude != null ? (
+              <RealInteractiveMap
+                mode="view"
+                heightClass="h-[280px]"
+                latitude={restaurant.latitude}
+                longitude={restaurant.longitude}
+                label={restaurant.name}
+                addressNote={restaurant.pickupAddressNote || restaurant.address}
+              />
+            ) : (
+              <div className="p-4 rounded-xl bg-[#FAF6F0] border border-[#E6DACB] text-xs text-[#6E5647]">
+                Ushbu hamkor hali aniq GPS lokatsiya nuqtasini biriktirmagan. Rasmiy manzil:{" "}
+                <strong className="text-[#23140B]">{restaurant.address || "Toshkent shahri"}</strong>
+                {restaurant.pickupAddressNote ? ` (${restaurant.pickupAddressNote})` : ""}
+              </div>
+            )}
           </div>
         </div>
       )}

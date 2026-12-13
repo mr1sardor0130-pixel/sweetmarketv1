@@ -14,6 +14,7 @@ import {
   partnerPayouts,
   partnerTelegramSessions,
   products,
+  readyCakeEditRequests,
   restaurants,
   reviews,
   storeSettings,
@@ -21,6 +22,11 @@ import {
   users,
 } from "../db/schema.ts";
 import { normalizeTargetGender, normalizeTargetRecipients } from "../lib/cakeRules.ts";
+import {
+  computeCustomerPrice,
+  normalizeMarkupType,
+  sanitizeGalleryImages,
+} from "../lib/pricing.ts";
 import {
   AuthenticatedRequest,
   clearSessionCookie,
@@ -1419,10 +1425,18 @@ export function createPartnerRouter(): Router {
         );
       });
 
+      const readyCakeReqRows = await db
+        .select()
+        .from(readyCakeEditRequests)
+        .where(eq(readyCakeEditRequests.restaurantId, rest.id))
+        .orderBy(desc(readyCakeEditRequests.createdAt))
+        .limit(80);
+
       const relevantUserIds = Array.from(
         new Set([
           ...ownedOrdersRaw.map((o) => o.userId),
           ...allQuotes.map((q) => q.userId).filter((id): id is number => typeof id === "number" && id > 0),
+          ...readyCakeReqRows.map((rq) => rq.userId),
         ])
       );
       const scopedUsers =
@@ -1532,11 +1546,25 @@ export function createPartnerRouter(): Router {
             )
           : Number(rest.rating || 4.9);
 
+      const enrichedReadyCakeRequests = readyCakeReqRows.map((rq) => {
+        const cust = userMap.get(rq.userId);
+        const prod = restProductMap.get(rq.productId);
+        return {
+          ...rq,
+          productName: prod?.name || "Tayyor tort",
+          productImage: prod?.imageUrl || null,
+          productBasePrice: prod?.price ?? null,
+          customerName: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
+          customerPhone: rq.deliveryPhone || cust?.phone || null,
+        };
+      });
+
       res.json({
         restaurant: sanitizeRestaurant(rest),
         products: restProducts,
         categories: allCategories,
         quotes: enrichedQuotes,
+        readyCakeRequests: enrichedReadyCakeRequests,
         orders: restOrders,
         payouts: payoutRows,
         reviews: partnerReviews,
@@ -1565,8 +1593,10 @@ export function createPartnerRouter(): Router {
         },
         stats: {
           totalProducts: restProducts.length,
-          activeProducts: restProducts.filter((p) => p.isActive).length,
+          activeProducts: restProducts.filter((p) => p.isActive && !p.isDraft).length,
+          draftProducts: restProducts.filter((p) => p.isDraft).length,
           pendingQuotes: enrichedQuotes.filter((q) => q.quoteStatus === "pending_quote").length,
+          pendingReadyCakeRequests: enrichedReadyCakeRequests.filter((rq) => rq.status === "pending").length,
           activeOrders: restOrders.filter((o) => !["completed", "cancelled"].includes(o.status)).length,
           totalOrders: restOrders.length,
           totalRevenue,
@@ -1639,6 +1669,33 @@ export function createPartnerRouter(): Router {
       }
       if (typeof req.body?.address === "string" && req.body.address.trim()) {
         patch.address = req.body.address.trim().slice(0, 200);
+      }
+      if (typeof req.body?.pickupAddressNote === "string") {
+        patch.pickupAddressNote = req.body.pickupAddressNote.trim().slice(0, 200) || null;
+      }
+      if (req.body?.latitude !== undefined || req.body?.longitude !== undefined) {
+        if (req.body?.latitude === null || req.body?.longitude === null) {
+          patch.latitude = null;
+          patch.longitude = null;
+          patch.locationUpdatedAt = null;
+        } else {
+          const lat = Number(req.body?.latitude);
+          const lon = Number(req.body?.longitude);
+          if (
+            Number.isFinite(lat) &&
+            Number.isFinite(lon) &&
+            lat >= -90 &&
+            lat <= 90 &&
+            lon >= -180 &&
+            lon <= 180
+          ) {
+            patch.latitude = lat;
+            patch.longitude = lon;
+            patch.locationUpdatedAt = new Date();
+          } else {
+            return res.status(400).json({ error: "Xarita koordinatalari noto'g'ri." });
+          }
+        }
       }
 
       const updated = await db
@@ -2312,15 +2369,19 @@ export function createPartnerRouter(): Router {
 
       const name = String(req.body?.name || "").trim().slice(0, 120);
       const category = String(req.body?.category || "Tortlar").trim().slice(0, 60);
-      const parsedPrice = parseStrictInt(req.body?.price, {
+      const parsedPartnerPrice = parseStrictInt(req.body?.partnerPrice ?? req.body?.price, {
         min: 1000,
         max: MAX_MONEY_UZS,
-        fieldLabel: "Mahsulot narxi",
+        fieldLabel: "Tannarx (hamkor narxi)",
       });
-      if (!parsedPrice.ok) {
-        return res.status(400).json({ error: parsedPrice.error });
+      if (!parsedPartnerPrice.ok) {
+        return res.status(400).json({ error: parsedPartnerPrice.error });
       }
-      const price = parsedPrice.value;
+      const pricing = computeCustomerPrice({
+        partnerPrice: parsedPartnerPrice.value,
+        markupType: "none",
+        markupValue: 0,
+      });
       const weight = String(req.body?.weight || "1.0 kg").trim().slice(0, 40);
       const prepTime = String(req.body?.prepTime || "40 daqiqa").trim().slice(0, 40);
       const parsedStock =
@@ -2339,8 +2400,10 @@ export function createPartnerRouter(): Router {
       const imageUrl = isSafeImageRef(rawImageUrl)
         ? rawImageUrl
         : "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+      const galleryImages = sanitizeGalleryImages(req.body?.galleryImages, imageUrl);
       const isSpecialOffer = Boolean(req.body?.isSpecialOffer);
-      const isActive = req.body?.isActive !== false;
+      const isDraft = Boolean(req.body?.isDraft);
+      const isActive = isDraft ? false : req.body?.isActive !== false;
       const targetGender = normalizeTargetGender(req.body?.targetGender);
       const targetRecipients = normalizeTargetRecipients(req.body?.targetRecipients);
       const tags = Array.isArray(req.body?.tags)
@@ -2358,9 +2421,14 @@ export function createPartnerRouter(): Router {
           slug,
           name,
           category,
-          price,
+          price: pricing.finalPrice,
+          partnerPrice: pricing.partnerPrice,
+          markupType: "none",
+          markupValue: 0,
+          pricingStatus: "pending_review",
           rating: rest.rating || "4.9",
           imageUrl,
+          galleryImages,
           seller: rest.name,
           restaurantId: rest.id,
           description: description || null,
@@ -2371,6 +2439,7 @@ export function createPartnerRouter(): Router {
           targetRecipients,
           stock,
           isActive,
+          isDraft,
           isSpecialOffer,
         })
         .returning();
@@ -2380,7 +2449,7 @@ export function createPartnerRouter(): Router {
         action: "partner_product_created",
         entityType: "products",
         entityId: String(inserted[0].id),
-        details: `${name} (${price.toLocaleString()} so'm)`,
+        details: `${name} (tannarx: ${pricing.partnerPrice.toLocaleString()} so'm${isDraft ? ", qoralama" : ""})`,
       });
 
       res.json({ product: inserted[0] });
@@ -2390,7 +2459,7 @@ export function createPartnerRouter(): Router {
     }
   });
 
-  // Partner updates own product (price, stock, active status, etc.)
+  // Partner updates own product (partnerPrice, galleryImages, draft, stock, active status)
   router.patch("/products/:id", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const id = Number(req.params.id);
@@ -2422,16 +2491,23 @@ export function createPartnerRouter(): Router {
       if (typeof req.body?.category === "string" && req.body.category.trim()) {
         patch.category = req.body.category.trim().slice(0, 60);
       }
-      if (req.body?.price != null) {
-        const parsedPrice = parseStrictInt(req.body.price, {
+      if (req.body?.partnerPrice != null || req.body?.price != null) {
+        const parsedPartnerPrice = parseStrictInt(req.body?.partnerPrice ?? req.body?.price, {
           min: 1000,
           max: MAX_MONEY_UZS,
-          fieldLabel: "Mahsulot narxi",
+          fieldLabel: "Tannarx (hamkor narxi)",
         });
-        if (!parsedPrice.ok) {
-          return res.status(400).json({ error: parsedPrice.error });
+        if (!parsedPartnerPrice.ok) {
+          return res.status(400).json({ error: parsedPartnerPrice.error });
         }
-        patch.price = parsedPrice.value;
+        // Preserve Admin's configured markup rules automatically when partner updates their base price
+        const computed = computeCustomerPrice({
+          partnerPrice: parsedPartnerPrice.value,
+          markupType: normalizeMarkupType(existing.markupType),
+          markupValue: Number(existing.markupValue || 0),
+        });
+        patch.partnerPrice = computed.partnerPrice;
+        patch.price = computed.finalPrice;
       }
       if (typeof req.body?.weight === "string" && req.body.weight.trim()) {
         patch.weight = req.body.weight.trim().slice(0, 40);
@@ -2453,11 +2529,23 @@ export function createPartnerRouter(): Router {
       if (typeof req.body?.description === "string") {
         patch.description = req.body.description.trim().slice(0, 500) || null;
       }
+      let nextImageUrl = existing.imageUrl;
       if (typeof req.body?.imageUrl === "string" && isSafeImageRef(req.body.imageUrl)) {
-        patch.imageUrl = req.body.imageUrl.trim();
+        nextImageUrl = req.body.imageUrl.trim();
+        patch.imageUrl = nextImageUrl;
       }
-      if (typeof req.body?.isActive === "boolean") {
-        patch.isActive = req.body.isActive;
+      if (Array.isArray(req.body?.galleryImages)) {
+        patch.galleryImages = sanitizeGalleryImages(req.body.galleryImages, nextImageUrl);
+      }
+      if (typeof req.body?.isDraft === "boolean") {
+        patch.isDraft = req.body.isDraft;
+        if (req.body.isDraft) {
+          patch.isActive = false;
+        } else if (typeof req.body?.isActive === "boolean") {
+          patch.isActive = req.body.isActive;
+        }
+      } else if (typeof req.body?.isActive === "boolean") {
+        patch.isActive = existing.isDraft ? false : req.body.isActive;
       }
       if (typeof req.body?.isSpecialOffer === "boolean") {
         patch.isSpecialOffer = req.body.isSpecialOffer;
@@ -2481,15 +2569,15 @@ export function createPartnerRouter(): Router {
         return res.status(404).json({ error: "Mahsulot topilmadi." });
       }
 
-      if (patch.price != null && Number(patch.price) !== Number(existing.price)) {
+      if (patch.partnerPrice != null && Number(patch.partnerPrice) !== Number(existing.partnerPrice ?? existing.price)) {
         await db.insert(auditLogs).values({
           actor: `Hamkor: ${rest.name}`,
           action: "partner_product_price_updated",
           entityType: "products",
           entityId: String(id),
-          details: `${updated[0].name}: ${Number(existing.price).toLocaleString()} -> ${Number(
-            updated[0].price
-          ).toLocaleString()} so'm`,
+          details: `${updated[0].name}: tannarx ${Number(existing.partnerPrice ?? existing.price).toLocaleString()} -> ${Number(
+            updated[0].partnerPrice ?? updated[0].price
+          ).toLocaleString()} so'm (mijoz narxi: ${Number(updated[0].price).toLocaleString()} so'm)`,
         });
       }
 
@@ -2801,6 +2889,30 @@ export function createPartnerRouter(): Router {
       if (typeof req.body?.acceptsCustomAiCakes === "boolean") {
         patch.acceptsCustomAiCakes = req.body.acceptsCustomAiCakes;
       }
+      if (req.body?.latitude !== undefined || req.body?.longitude !== undefined) {
+        if (req.body?.latitude === null || req.body?.longitude === null) {
+          patch.latitude = null;
+          patch.longitude = null;
+          patch.locationUpdatedAt = null;
+        } else {
+          const lat = Number(req.body?.latitude);
+          const lon = Number(req.body?.longitude);
+          if (
+            Number.isFinite(lat) &&
+            Number.isFinite(lon) &&
+            lat >= -90 &&
+            lat <= 90 &&
+            lon >= -180 &&
+            lon <= 180
+          ) {
+            patch.latitude = lat;
+            patch.longitude = lon;
+            patch.locationUpdatedAt = new Date();
+          } else {
+            return res.status(400).json({ error: "Xarita koordinatalari noto'g'ri." });
+          }
+        }
+      }
       if (typeof req.body?.bannerImageUrl === "string" && isSafeImageRef(req.body.bannerImageUrl)) {
         patch.bannerImageUrl = req.body.bannerImageUrl.trim();
       }
@@ -2831,6 +2943,96 @@ export function createPartnerRouter(): Router {
     } catch (error) {
       console.error("Partner systems update error:", error);
       res.status(500).json({ error: "Tizim sozlamalarini saqlab bo'lmadi." });
+    }
+  });
+
+  // Partner responds to a Ready-Cake Customization / Editing Request ("Tahrirlatish arizasi")
+  router.post("/ready-cake-requests/:id/respond", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const reqId = Number(req.params.id);
+      const restaurantId = req.auth!.restaurantId!;
+      if (!Number.isInteger(reqId) || reqId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz ariza ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const [rRows, reqRows] = await Promise.all([
+        db.select().from(restaurants).where(eq(restaurants.id, restaurantId)).limit(1),
+        db.select().from(readyCakeEditRequests).where(eq(readyCakeEditRequests.id, reqId)).limit(1),
+      ]);
+      if (!rRows.length || !reqRows.length) {
+        return res.status(404).json({ error: "Ariza yoki restoran topilmadi." });
+      }
+      const rest = rRows[0];
+      const existing = reqRows[0];
+      if (existing.restaurantId !== rest.id) {
+        return res.status(403).json({ error: "Bu ariza sizning do'koningizga tegishli emas." });
+      }
+
+      const action = String(req.body?.action || "quote").trim();
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      const partnerNote =
+        typeof req.body?.partnerNote === "string" ? req.body.partnerNote.trim().slice(0, 300) || null : existing.partnerNote;
+
+      if (action === "reject") {
+        patch.status = "rejected";
+        patch.partnerNote = partnerNote || "Hozircha bu tahrirni bajara olmaymiz.";
+      } else if (["preparing", "delivering", "completed"].includes(action)) {
+        patch.status = action;
+        if (partnerNote) patch.partnerNote = partnerNote;
+      } else {
+        const parsedQuote = parseStrictInt(req.body?.quotedPrice, {
+          min: 1000,
+          max: MAX_MONEY_UZS,
+          fieldLabel: "Taklif narxi",
+        });
+        if (!parsedQuote.ok) {
+          return res.status(400).json({ error: parsedQuote.error });
+        }
+        patch.quotedPrice = parsedQuote.value;
+        patch.partnerPrepTime =
+          typeof req.body?.partnerPrepTime === "string" && req.body.partnerPrepTime.trim()
+            ? req.body.partnerPrepTime.trim().slice(0, 60)
+            : "2–3 soat";
+        patch.partnerNote = partnerNote;
+        patch.status = "quoted";
+      }
+
+      const updated = await db
+        .update(readyCakeEditRequests)
+        .set(patch)
+        .where(and(eq(readyCakeEditRequests.id, reqId), eq(readyCakeEditRequests.restaurantId, rest.id)))
+        .returning();
+
+      const custRows = await db.select().from(users).where(eq(users.id, existing.userId)).limit(1);
+      const cust = custRows[0];
+      if (cust?.telegramId && isTelegramConfigured()) {
+        const statusMsgMap: Record<string, string> = {
+          quoted: `💰 <b>Tayyor tort tahrirlash arizasi #${reqId} baholandi!</b>\n🏪 ${escapeTelegramHtml(rest.name)}\nKimga: <b>${escapeTelegramHtml(existing.recipientFor)}</b>\nNarx: <b>${Number(updated[0].quotedPrice || 0).toLocaleString()} so'm</b>\n⏱ Tayyorlash: <b>${escapeTelegramHtml(updated[0].partnerPrepTime || "2–3 soat")}</b>`,
+          preparing: `👨‍🍳 <b>Tort tahriri tayyorlanmoqda (#${reqId})</b> — ${escapeTelegramHtml(rest.name)}`,
+          delivering: `🚚 <b>Tayyorlangan maxsus tort yetkazishga chiqdi! (#${reqId})</b>\n📍 ${escapeTelegramHtml(existing.deliveryAddress || "-")}`,
+          completed: `✅ <b>Buyurtmangiz yetkazib berildi! (#${reqId})</b> — Yoqimli ishtaha!`,
+          rejected: `❌ <b>Ariza #${reqId} rad etildi</b>\n🏪 ${escapeTelegramHtml(rest.name)}\nSabab: ${escapeTelegramHtml(String(updated[0].partnerNote || "-"))}`,
+        };
+        const msg = statusMsgMap[String(updated[0].status)];
+        if (msg) {
+          await sendTelegramMessage(cust.telegramId, msg).catch(() => {});
+        }
+      }
+
+      await db.insert(auditLogs).values({
+        actor: `Hamkor: ${rest.name}`,
+        action: `ready_cake_request_${updated[0].status}`,
+        entityType: "ready_cake_edit_requests",
+        entityId: String(reqId),
+        details: `${existing.recipientFor} · ${updated[0].quotedPrice ? Number(updated[0].quotedPrice).toLocaleString() + " so'm" : updated[0].status}`,
+      });
+
+      res.json({ request: updated[0] });
+    } catch (error) {
+      console.error("Partner ready cake response error:", error);
+      res.status(500).json({ error: "Arizaga javob berib bo'lmadi." });
     }
   });
 

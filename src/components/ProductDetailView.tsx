@@ -1,20 +1,25 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
   Bookmark,
+  CheckCircle2,
   ChefHat,
   Clock,
   Gift,
   Layers,
   MapPin,
   Minus,
+  Navigation,
   Package,
   Plus,
   ShoppingBag,
+  Sparkles,
   Star,
   Store,
+  Truck,
+  Wand2,
 } from "lucide-react";
 import {
   BIRTHDAY_EXTRAS,
@@ -22,9 +27,11 @@ import {
   GIFT_GENDER_OPTIONS,
   GIFT_RECIPIENT_OPTIONS,
 } from "../lib/cakeRules";
+import RealInteractiveMap from "./RealInteractiveMap";
 import type {
   PartnerRestaurant,
   Product,
+  ReadyCakeEditRequestRecord,
   ReviewRecord,
   StoreSettingsData,
 } from "../types/storefront";
@@ -36,12 +43,31 @@ export interface BrandNavigationTarget {
   sellerVerified?: boolean;
 }
 
+export interface ReadyCakeRequestSubmitPayload {
+  productId: number;
+  recipientFor: string;
+  customInscription?: string;
+  flavorNote?: string;
+  sizeWeightNote?: string;
+  changesRequested: string;
+  deliveryRequested: boolean;
+  deliveryAddress?: string;
+  deliveryPhone?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
 interface ProductDetailViewProps {
   product: Product;
   restaurant: PartnerRestaurant | null;
   allProducts: Product[];
   reviewsList: ReviewRecord[];
   storeSettings: StoreSettingsData;
+  readyCakeRequests?: ReadyCakeEditRequestRecord[];
+  defaultPhone?: string;
+  defaultAddress?: string;
+  onSubmitReadyCakeRequest?: (payload: ReadyCakeRequestSubmitPayload) => Promise<boolean>;
+  onConfirmReadyCakeDelivery?: (requestId: number) => Promise<void>;
   isDesktop: boolean;
   isFavorite: boolean;
   favorites: Record<string, boolean>;
@@ -56,6 +82,14 @@ interface ProductDetailViewProps {
   onOpenRestaurantPortfolio: (target: BrandNavigationTarget) => void;
   onSelectProduct: (p: Product) => void;
 }
+
+const RECIPIENT_QUICK_CHIPS = [
+  "Onamga",
+  "Turmush o'rtog'imga",
+  "Do'stimga",
+  "Farzandimga",
+  "Hamkasbimga",
+];
 
 const getInitials = (name: string) => {
   const parts = String(name || "SM")
@@ -72,6 +106,11 @@ export default function ProductDetailView({
   allProducts,
   reviewsList,
   storeSettings,
+  readyCakeRequests = [],
+  defaultPhone = "",
+  defaultAddress = "",
+  onSubmitReadyCakeRequest,
+  onConfirmReadyCakeDelivery,
   isDesktop,
   isFavorite,
   favorites,
@@ -88,6 +127,52 @@ export default function ProductDetailView({
 }: ProductDetailViewProps) {
   const [quantity, setQuantity] = useState<number>(1);
   const [isAdding, setIsAdding] = useState<boolean>(false);
+
+  // Multi-photo gallery state
+  const galleryPhotos = useMemo(() => {
+    const raw = [product.image, ...(Array.isArray(product.galleryImages) ? product.galleryImages : [])];
+    const clean: string[] = [];
+    for (const url of raw) {
+      const s = String(url || "").trim();
+      if (s && !clean.includes(s)) clean.push(s);
+    }
+    return clean.length > 0 ? clean : [product.image];
+  }, [product.image, product.galleryImages]);
+
+  const [activePhotoIndex, setActivePhotoIndex] = useState<number>(0);
+
+  useEffect(() => {
+    setActivePhotoIndex(0);
+    setQuantity(1);
+  }, [product.id]);
+
+  // Inline Ready-Cake Customization & Delivery Request State (Zero Popups)
+  const [showEditRequestForm, setShowEditRequestForm] = useState<boolean>(false);
+  const [showEditMapPicker, setShowEditMapPicker] = useState<boolean>(false);
+  const [recipientFor, setRecipientFor] = useState<string>("");
+  const [reqInscription, setReqInscription] = useState<string>(cakeInscription || "");
+  const [flavorNote, setFlavorNote] = useState<string>("");
+  const [sizeWeightNote, setSizeWeightNote] = useState<string>(product.weight || "");
+  const [changesRequested, setChangesRequested] = useState<string>("");
+  const [deliveryRequested, setDeliveryRequested] = useState<boolean>(true);
+  const [deliveryAddress, setDeliveryAddress] = useState<string>(defaultAddress);
+  const [deliveryPhone, setDeliveryPhone] = useState<string>(defaultPhone);
+  const [deliveryLat, setDeliveryLat] = useState<number | null>(null);
+  const [deliveryLng, setDeliveryLng] = useState<number | null>(null);
+  const [submittingRequest, setSubmittingRequest] = useState<boolean>(false);
+  const [confirmingRequestId, setConfirmingRequestId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (defaultAddress && !deliveryAddress) setDeliveryAddress(defaultAddress);
+  }, [defaultAddress]);
+
+  useEffect(() => {
+    if (defaultPhone && !deliveryPhone) setDeliveryPhone(defaultPhone);
+  }, [defaultPhone]);
+
+  const productRequests = useMemo(() => {
+    return readyCakeRequests.filter((r) => Number(r.productId) === Number(product.id));
+  }, [readyCakeRequests, product.id]);
 
   const brandName = restaurant?.name || product.seller || "Hamkor qandolatxona";
   const brandLogoUrl = restaurant?.logoUrl || product.sellerLogoUrl || null;
@@ -148,6 +233,7 @@ export default function ProductDetailView({
   const prepText =
     product.prepTime || `${storeSettings.readyCakeMinMinutes ?? 45} daqiqa`;
   const stockCount = typeof product.stock === "number" ? product.stock : 20;
+  const currentHeroPhoto = galleryPhotos[activePhotoIndex] || product.image;
 
   const handleConfirmAdd = async () => {
     if (isAdding) return;
@@ -156,6 +242,33 @@ export default function ProductDetailView({
       await onAddToCart(product, quantity);
     } finally {
       setIsAdding(false);
+    }
+  };
+
+  const handleSubmitEditRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSubmitReadyCakeRequest || submittingRequest) return;
+    setSubmittingRequest(true);
+    try {
+      const ok = await onSubmitReadyCakeRequest({
+        productId: Number(product.id),
+        recipientFor: recipientFor.trim(),
+        customInscription: reqInscription.trim() || undefined,
+        flavorNote: flavorNote.trim() || undefined,
+        sizeWeightNote: sizeWeightNote.trim() || undefined,
+        changesRequested: changesRequested.trim(),
+        deliveryRequested,
+        deliveryAddress: deliveryRequested ? deliveryAddress.trim() : undefined,
+        deliveryPhone: deliveryRequested ? deliveryPhone.trim() : undefined,
+        latitude: deliveryRequested ? deliveryLat : null,
+        longitude: deliveryRequested ? deliveryLng : null,
+      });
+      if (ok) {
+        setShowEditRequestForm(false);
+        setChangesRequested("");
+      }
+    } finally {
+      setSubmittingRequest(false);
     }
   };
 
@@ -210,18 +323,23 @@ export default function ProductDetailView({
             : "space-y-5"
         }
       >
-        {/* Product Image & Quick Metadata */}
+        {/* Product Image Gallery & Quick Metadata */}
         <div className={isDesktop ? "col-span-6 lg:sticky lg:top-24 space-y-4" : "space-y-3"}>
           <div className="relative aspect-[4/3] rounded-[26px] sm:rounded-[30px] overflow-hidden bg-[#F4ECE2] border border-[#E6DACB] shadow-sm">
             <img
-              src={product.image}
+              src={currentHeroPhoto}
               alt={product.name}
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
+              className="w-full h-full object-cover transition-opacity duration-200"
             />
             {product.isSpecialOffer && (
               <span className="absolute top-3.5 left-3.5 bg-[#3B1B0B]/90 text-[#FAF6F0] text-[11px] font-bold tracking-wide px-3 py-1 rounded-lg backdrop-blur-xs">
                 Maxsus taklif
+              </span>
+            )}
+            {galleryPhotos.length > 1 && (
+              <span className="absolute bottom-3.5 left-3.5 bg-[#23140B]/75 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg tabular-nums">
+                {activePhotoIndex + 1} / {galleryPhotos.length}
               </span>
             )}
             <button
@@ -237,6 +355,35 @@ export default function ProductDetailView({
               <Bookmark className={`w-4 h-4 ${isFavorite ? "fill-amber-200" : ""}`} />
             </button>
           </div>
+
+          {/* Interactive Multi-Photo Thumbnails Strip */}
+          {galleryPhotos.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+              {galleryPhotos.map((imgUrl, idx) => {
+                const selected = idx === activePhotoIndex;
+                return (
+                  <button
+                    key={`${imgUrl}-${idx}`}
+                    type="button"
+                    onClick={() => setActivePhotoIndex(idx)}
+                    aria-label={`Rasm ${idx + 1}`}
+                    className={`w-16 h-16 sm:w-20 sm:h-20 rounded-xl overflow-hidden border-2 shrink-0 cursor-pointer transition ${
+                      selected
+                        ? "border-[#4B2510] ring-2 ring-[#4B2510]/20"
+                        : "border-[#E6DACB] opacity-75 hover:opacity-100"
+                    }`}
+                  >
+                    <img
+                      src={imgUrl}
+                      alt={`${product.name} — rasm ${idx + 1}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Clean Spec Strip */}
           <div className="grid grid-cols-3 gap-2.5">
@@ -270,7 +417,7 @@ export default function ProductDetailView({
           </div>
         </div>
 
-        {/* Right Column: Title, Brand Card -> Portfolio, Customizer, CTA */}
+        {/* Right Column: Title, Brand Card -> Portfolio, Customizer, CTA, Inline Ready-Cake Edit Request */}
         <div className={isDesktop ? "col-span-6 space-y-5" : "space-y-4"}>
           {/* Category + Unboxed Stats */}
           <div className="space-y-2">
@@ -511,6 +658,307 @@ export default function ProductDetailView({
               </div>
             </div>
           </div>
+
+          {/* INLINE READY-CAKE CUSTOMIZATION & DELIVERY REQUEST (NO POPUP) */}
+          {onSubmitReadyCakeRequest && (
+            <div className="bg-white border border-[#E6DACB] rounded-[24px] p-4 sm:p-5 space-y-4 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <h2 className="text-sm sm:text-base font-extrabold text-[#23140B] flex items-center gap-2">
+                    <Wand2 className="w-4 h-4 text-[#6F3A17] shrink-0" />
+                    <span>Tayyor tortni tahrirlash va yetkazishga ariza</span>
+                  </h2>
+                  <p className="text-xs text-[#6E5647]">
+                    Kimga yasatish, yozuv, tarkib o&apos;zgartirish va manzilga yetkazish so&apos;rovini qoldiring — qandolatchi sizga tezda narx va vaqt tasdiqlaydi.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowEditRequestForm((prev) => !prev)}
+                  className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    showEditRequestForm
+                      ? "bg-[#FAF6F0] text-[#3B1B0B] border border-[#E0D2C1]"
+                      : "bg-[#5B2E10] hover:bg-[#3B1B0B] text-white"
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{showEditRequestForm ? "Arizani yopish" : "Tahrirlatishga ariza berish"}</span>
+                </button>
+              </div>
+
+              {showEditRequestForm && (
+                <form
+                  onSubmit={handleSubmitEditRequest}
+                  className="pt-3 border-t border-[#EFE5D8] space-y-3.5 text-xs"
+                >
+                  <div className="space-y-1.5">
+                    <label className="block font-extrabold text-[#3B1B0B]">
+                      Kimga yasatiladi? *
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {RECIPIENT_QUICK_CHIPS.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => setRecipientFor(chip)}
+                          className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer transition ${
+                            recipientFor === chip
+                              ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                              : "bg-[#FAF6F0] text-[#4B2510] border-[#E0D2C1] hover:bg-[#F3E7DA]"
+                          }`}
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      required
+                      minLength={2}
+                      value={recipientFor}
+                      onChange={(e) => setRecipientFor(e.target.value)}
+                      placeholder="Masalan: Onam — Dilnozaga 50 yosh yubileyi"
+                      className="w-full bg-[#FAF8F5] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 font-medium focus:outline-none focus:border-[#4B2510]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-[#3B1B0B] mb-1">
+                        Tort ustiga yozuv
+                      </label>
+                      <input
+                        value={reqInscription}
+                        onChange={(e) => setReqInscription(e.target.value)}
+                        placeholder="Masalan: Onajonim 50 yosh!"
+                        className="w-full bg-[#FAF8F5] border border-[#E0D2C1] rounded-xl px-3 py-2 font-medium focus:outline-none focus:border-[#4B2510]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-[#3B1B0B] mb-1">
+                        Hajm / Vazn istagi
+                      </label>
+                      <input
+                        value={sizeWeightNote}
+                        onChange={(e) => setSizeWeightNote(e.target.value)}
+                        placeholder="Masalan: 2.5 kg, 2 qavat"
+                        className="w-full bg-[#FAF8F5] border border-[#E0D2C1] rounded-xl px-3 py-2 font-medium focus:outline-none focus:border-[#4B2510]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-[#3B1B0B] mb-1">
+                      Ta&apos;m va tarkib bo&apos;yicha istak (ixtiyoriy)
+                    </label>
+                    <input
+                      value={flavorNote}
+                      onChange={(e) => setFlavorNote(e.target.value)}
+                      placeholder="Masalan: Yong'oq qo'shilsin, shakari kamroq bo'lsin"
+                      className="w-full bg-[#FAF8F5] border border-[#E0D2C1] rounded-xl px-3 py-2 font-medium focus:outline-none focus:border-[#4B2510]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-[#3B1B0B] mb-1">
+                      Qanday tahrir va bezak qilinsin? *
+                    </label>
+                    <textarea
+                      required
+                      minLength={4}
+                      rows={3}
+                      value={changesRequested}
+                      onChange={(e) => setChangesRequested(e.target.value)}
+                      placeholder="Rangi pushti-oltin rangda bo'lsin, ustiga tirik gullar va tabrik kartochkasi qo'yilsin..."
+                      className="w-full bg-[#FAF8F5] border border-[#E0D2C1] rounded-xl px-3.5 py-2.5 font-medium focus:outline-none focus:border-[#4B2510]"
+                    />
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-[#FAF6F0] border border-[#E6DACB] space-y-3">
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="font-extrabold text-[#23140B] flex items-center gap-2">
+                        <Truck className="w-4 h-4 text-[#6F3A17]" />
+                        <span>Manzilga yetkazish chaqirish</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={deliveryRequested}
+                        onChange={(e) => setDeliveryRequested(e.target.checked)}
+                        className="w-4 h-4 accent-[#4B2510]"
+                      />
+                    </label>
+
+                    {deliveryRequested && (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <input
+                            required={deliveryRequested}
+                            value={deliveryAddress}
+                            onChange={(e) => setDeliveryAddress(e.target.value)}
+                            placeholder="Yetkazish manzili (ko'cha, uy, mo'ljal) *"
+                            className="w-full bg-white border border-[#E0D2C1] rounded-xl px-3 py-2 font-medium focus:outline-none focus:border-[#4B2510]"
+                          />
+                          <input
+                            required={deliveryRequested}
+                            value={deliveryPhone}
+                            onChange={(e) => setDeliveryPhone(e.target.value)}
+                            placeholder="Telefon raqamingiz (+998 90 ...) *"
+                            className="w-full bg-white border border-[#E0D2C1] rounded-xl px-3 py-2 font-medium focus:outline-none focus:border-[#4B2510]"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowEditMapPicker((v) => !v)}
+                            className="px-3 py-1.5 rounded-xl bg-white border border-[#E0D2C1] hover:bg-[#FAF8F5] text-[#4B2510] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <MapPin className="w-3.5 h-3.5" />
+                            <span>
+                              {showEditMapPicker
+                                ? "Xaritani yashirish"
+                                : "Xaritada manzilni belgilash"}
+                            </span>
+                          </button>
+                          {deliveryLat != null && deliveryLng != null && (
+                            <span className="text-[11px] font-mono text-emerald-700 font-semibold">
+                              Nuqta tanlandi ✓ ({deliveryLat.toFixed(4)}, {deliveryLng.toFixed(4)})
+                            </span>
+                          )}
+                        </div>
+
+                        {showEditMapPicker && (
+                          <RealInteractiveMap
+                            mode="pick"
+                            heightClass="h-[220px]"
+                            latitude={deliveryLat}
+                            longitude={deliveryLng}
+                            addressNote={deliveryAddress}
+                            onSelectLocation={({ latitude, longitude, address }) => {
+                              setDeliveryLat(latitude);
+                              setDeliveryLng(longitude);
+                              if (address && !deliveryAddress.trim()) {
+                                setDeliveryAddress(address);
+                              }
+                            }}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowEditRequestForm(false)}
+                      className="px-4 py-2.5 rounded-xl bg-[#FAF6F0] border border-[#E0D2C1] text-[#5D473A] font-bold cursor-pointer"
+                    >
+                      Bekor qilish
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingRequest}
+                      className="px-5 py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] disabled:opacity-60 text-white font-extrabold cursor-pointer"
+                    >
+                      {submittingRequest ? "Yuborilmoqda..." : "Arizani yuborish"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Existing Requests Tracking for This Product */}
+              {productRequests.length > 0 && (
+                <div className="pt-3 border-t border-[#EFE5D8] space-y-2.5">
+                  <div className="text-xs font-extrabold text-[#3B1B0B]">
+                    Ushbu tort bo&apos;yicha sizning arizalaringiz ({productRequests.length})
+                  </div>
+                  <div className="space-y-2">
+                    {productRequests.map((reqItem) => (
+                      <div
+                        key={reqItem.id}
+                        className="p-3 rounded-2xl bg-[#FAF8F5] border border-[#E6DACB] space-y-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-[#23140B]">
+                            #{reqItem.id} · Kimga: {reqItem.recipientFor}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-bold ${
+                              reqItem.status === "pending"
+                                ? "bg-amber-50 text-amber-800 border-amber-200"
+                                : reqItem.status === "quoted"
+                                ? "bg-sky-50 text-sky-800 border-sky-200"
+                                : reqItem.status === "rejected"
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            }`}
+                          >
+                            {reqItem.status === "pending"
+                              ? "Qandolatchi ko'rib chiqmoqda"
+                              : reqItem.status === "quoted"
+                              ? "Narx taklif qilindi!"
+                              : reqItem.status === "accepted"
+                              ? "Buyurtma tasdiqlangan"
+                              : reqItem.status === "preparing"
+                              ? "Tayyorlanmoqda"
+                              : reqItem.status === "delivering"
+                              ? "Kuryer yo'lda"
+                              : reqItem.status === "completed"
+                              ? "Yetkazildi ✓"
+                              : "Rad etilgan"}
+                          </span>
+                        </div>
+                        <p className="text-[#5D473A]">{reqItem.changesRequested}</p>
+                        {reqItem.partnerNote && (
+                          <p className="text-[#4B2510] bg-white border border-[#E6DACB] rounded-lg px-2.5 py-1.5">
+                            <strong>Qandolatchi izohi:</strong> {reqItem.partnerNote}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="font-bold text-[#23140B] tabular-nums">
+                            {reqItem.quotedPrice
+                              ? `Taklif narxi: ${Number(reqItem.quotedPrice).toLocaleString()} so'm`
+                              : `Asosiy narx: ${product.price.toLocaleString()} so'm`}
+                            {reqItem.partnerPrepTime ? ` · ⏱ ${reqItem.partnerPrepTime}` : ""}
+                          </div>
+                          {onConfirmReadyCakeDelivery &&
+                            !reqItem.orderId &&
+                            reqItem.status !== "rejected" &&
+                            (reqItem.status === "quoted" || reqItem.status === "pending") && (
+                              <button
+                                type="button"
+                                disabled={confirmingRequestId === reqItem.id}
+                                onClick={async () => {
+                                  setConfirmingRequestId(reqItem.id);
+                                  try {
+                                    await onConfirmReadyCakeDelivery(reqItem.id);
+                                  } finally {
+                                    setConfirmingRequestId(null);
+                                  }
+                                }}
+                                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11.5px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {confirmingRequestId === reqItem.id
+                                    ? "Rasmiylashtirilmoqda..."
+                                    : "Yetkazish chaqirish & Tasdiqlash"}
+                                </span>
+                              </button>
+                            )}
+                          {reqItem.orderId && (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
+                              <Navigation className="w-3.5 h-3.5" />
+                              <span>Buyurtma #{reqItem.orderId} yaratilgan ✓</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

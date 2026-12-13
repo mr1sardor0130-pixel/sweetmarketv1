@@ -21,12 +21,20 @@ import {
   products,
   promoCodes,
   promoRedemptions,
+  readyCakeEditRequests,
   restaurants,
   storeSettings,
   supportMessages,
   supportThreads,
   users,
 } from "../db/schema.ts";
+import {
+  computeCustomerPrice,
+  isSafeProductImageRef,
+  normalizeMarkupType,
+  normalizePricingStatus,
+  sanitizeGalleryImages,
+} from "../lib/pricing.ts";
 import {
   ADMIN_COOKIE_NAME,
   AuthenticatedRequest,
@@ -1102,16 +1110,60 @@ export function createAdminRouter() {
       const db = getDb();
 
       const name = String(req.body?.name || "").trim().slice(0, 120);
+      if (!name) {
+        return res.status(400).json({ error: "Mahsulot nomini kiriting." });
+      }
       const category = String(req.body?.category || "Tortlar").trim().slice(0, 60);
-      const priceCheck = parseStrictInt(req.body?.price, {
+
+      let resolvedRest: typeof restaurants.$inferSelect | null = null;
+      if (req.body?.restaurantId != null && String(req.body.restaurantId).trim() !== "") {
+        const restId = Number(req.body.restaurantId);
+        if (!Number.isInteger(restId) || restId <= 0) {
+          return res.status(400).json({ error: "Noto'g'ri hamkor restoran ID." });
+        }
+        const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restId)).limit(1);
+        if (!rRows.length) {
+          return res.status(404).json({ error: "Tanlangan restoran / pishiriqchi / sex topilmadi." });
+        }
+        resolvedRest = rRows[0];
+      } else if (typeof req.body?.seller === "string" && req.body.seller.trim()) {
+        const allRests = await db.select().from(restaurants);
+        resolvedRest =
+          allRests.find(
+            (r) => r.name.trim().toLowerCase() === req.body.seller.trim().toLowerCase()
+          ) || null;
+      }
+
+      if (!resolvedRest) {
+        return res.status(400).json({
+          error: "Mahsulotni qaysi Restoran, Pishiriqchi yoki Sexga bog'lash kerakligini tanlang.",
+        });
+      }
+
+      const partnerPriceCheck = parseStrictInt(req.body?.partnerPrice ?? req.body?.price, {
         min: 1000,
         max: MAX_MONEY_UZS,
-        fieldLabel: "Mahsulot narxi",
+        fieldLabel: "Hamkor tannarxi",
       });
-      if (!priceCheck.ok) {
-        return res.status(400).json({ error: priceCheck.error });
+      if (!partnerPriceCheck.ok) {
+        return res.status(400).json({ error: partnerPriceCheck.error });
       }
-      const price = priceCheck.value;
+
+      const markupType = normalizeMarkupType(req.body?.markupType);
+      const markupCheck = parseStrictInt(req.body?.markupValue ?? 0, {
+        min: 0,
+        max: markupType === "percent" ? 500 : MAX_MONEY_UZS,
+        fieldLabel: markupType === "percent" ? "Ustama foizi (%)" : "Ustama summasi (so'm)",
+      });
+      if (!markupCheck.ok) {
+        return res.status(400).json({ error: markupCheck.error });
+      }
+
+      const pricing = computeCustomerPrice({
+        partnerPrice: partnerPriceCheck.value,
+        markupType,
+        markupValue: markupCheck.value,
+      });
 
       const stockCheck = parseStrictInt(req.body?.stock ?? 20, {
         min: 0,
@@ -1123,40 +1175,48 @@ export function createAdminRouter() {
       }
       const stock = stockCheck.value;
 
-      const seller = String(req.body?.seller || "SweetMarket Lab").trim().slice(0, 80);
-      const imageUrl = String(
+      const rawImageUrl = String(
         req.body?.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg"
       )
         .trim()
         .slice(0, 600);
+      const imageUrl = isSafeProductImageRef(rawImageUrl)
+        ? rawImageUrl
+        : "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+      const galleryImages = sanitizeGalleryImages(req.body?.galleryImages, imageUrl);
+
       const description =
         typeof req.body?.description === "string" ? req.body.description.trim().slice(0, 500) : "";
       const weight = String(req.body?.weight || "1.0 kg").trim().slice(0, 40);
       const prepTime = String(req.body?.prepTime || "40 daqiqa").trim().slice(0, 40);
-      const rating = String(req.body?.rating || "4.9").trim().slice(0, 10);
+      const rating = String(req.body?.rating || resolvedRest.rating || "4.9").trim().slice(0, 10);
       const isSpecialOffer = Boolean(req.body?.isSpecialOffer);
-      const isActive = req.body?.isActive !== false;
+      const isDraft = Boolean(req.body?.isDraft);
+      const isActive = isDraft ? false : req.body?.isActive !== false;
+      const pricingStatus = normalizePricingStatus(req.body?.pricingStatus ?? "approved");
       const targetGender = normalizeTargetGender(req.body?.targetGender);
       const targetRecipients = normalizeTargetRecipients(req.body?.targetRecipients);
       const tags = Array.isArray(req.body?.tags)
         ? req.body.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6)
         : ["Halol", "Yangi pishirilgan"];
 
-      if (!name) {
-        return res.status(400).json({ error: "Mahsulot nomini kiriting." });
-      }
-
-      const slug = `${slugify(name)}-${Date.now().toString().slice(-4)}`;
+      const slug = `${slugify(name)}-${resolvedRest.id}-${Date.now().toString().slice(-4)}`;
       const inserted = await db
         .insert(products)
         .values({
           slug,
           name,
           category,
-          price,
+          price: pricing.finalPrice,
+          partnerPrice: pricing.partnerPrice,
+          markupType: pricing.markupType,
+          markupValue: pricing.markupValue,
+          pricingStatus,
           rating,
           imageUrl,
-          seller,
+          galleryImages,
+          seller: resolvedRest.name,
+          restaurantId: resolvedRest.id,
           description: description || null,
           weight,
           prepTime,
@@ -1165,11 +1225,18 @@ export function createAdminRouter() {
           targetRecipients,
           stock,
           isActive,
+          isDraft,
           isSpecialOffer,
         })
         .returning();
 
-      await logAudit("Admin", "product_created", "products", inserted[0].id, name);
+      await logAudit(
+        "Admin",
+        "product_created",
+        "products",
+        inserted[0].id,
+        `${name} → ${resolvedRest.name} (tannarx: ${pricing.partnerPrice.toLocaleString()}, mijoz narxi: ${pricing.finalPrice.toLocaleString()}${isDraft ? ", qoralama" : ""})`
+      );
       res.json({ product: inserted[0] });
     } catch (error) {
       console.error("Admin create product error:", error);
@@ -1199,22 +1266,86 @@ export function createAdminRouter() {
       if (typeof req.body?.category === "string" && req.body.category.trim()) {
         patch.category = req.body.category.trim().slice(0, 60);
       }
-      if (req.body?.price !== undefined) {
-        const priceCheck = parseStrictInt(req.body.price, {
-          min: 1000,
-          max: MAX_MONEY_UZS,
-          fieldLabel: "Mahsulot narxi",
-        });
-        if (!priceCheck.ok) {
-          return res.status(400).json({ error: priceCheck.error });
+
+      if (req.body?.restaurantId != null && String(req.body.restaurantId).trim() !== "") {
+        const restId = Number(req.body.restaurantId);
+        if (!Number.isInteger(restId) || restId <= 0) {
+          return res.status(400).json({ error: "Noto'g'ri hamkor restoran ID." });
         }
-        patch.price = priceCheck.value;
-      }
-      if (typeof req.body?.seller === "string" && req.body.seller.trim()) {
+        const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restId)).limit(1);
+        if (!rRows.length) {
+          return res.status(404).json({ error: "Tanlangan restoran / pishiriqchi / sex topilmadi." });
+        }
+        patch.restaurantId = rRows[0].id;
+        patch.seller = rRows[0].name;
+      } else if (typeof req.body?.seller === "string" && req.body.seller.trim()) {
         patch.seller = req.body.seller.trim().slice(0, 80);
       }
-      if (typeof req.body?.imageUrl === "string" && req.body.imageUrl.trim()) {
-        patch.imageUrl = req.body.imageUrl.trim().slice(0, 600);
+
+      const hasPricingUpdate =
+        req.body?.partnerPrice !== undefined ||
+        req.body?.markupType !== undefined ||
+        req.body?.markupValue !== undefined ||
+        req.body?.price !== undefined;
+
+      if (hasPricingUpdate) {
+        const nextPartnerRaw =
+          req.body?.partnerPrice !== undefined
+            ? req.body.partnerPrice
+            : req.body?.price !== undefined && req.body?.markupType === undefined
+            ? req.body.price
+            : prevProd.partnerPrice ?? prevProd.price;
+
+        const partnerPriceCheck = parseStrictInt(nextPartnerRaw, {
+          min: 1000,
+          max: MAX_MONEY_UZS,
+          fieldLabel: "Hamkor tannarxi",
+        });
+        if (!partnerPriceCheck.ok) {
+          return res.status(400).json({ error: partnerPriceCheck.error });
+        }
+
+        const nextMarkupType = normalizeMarkupType(
+          req.body?.markupType !== undefined ? req.body.markupType : prevProd.markupType
+        );
+        const nextMarkupRaw =
+          req.body?.markupValue !== undefined
+            ? req.body.markupValue
+            : nextMarkupType === "none"
+            ? 0
+            : prevProd.markupValue ?? 0;
+
+        const markupCheck = parseStrictInt(nextMarkupRaw, {
+          min: 0,
+          max: nextMarkupType === "percent" ? 500 : MAX_MONEY_UZS,
+          fieldLabel: nextMarkupType === "percent" ? "Ustama foizi (%)" : "Ustama summasi (so'm)",
+        });
+        if (!markupCheck.ok) {
+          return res.status(400).json({ error: markupCheck.error });
+        }
+
+        const computed = computeCustomerPrice({
+          partnerPrice: partnerPriceCheck.value,
+          markupType: nextMarkupType,
+          markupValue: markupCheck.value,
+        });
+
+        patch.partnerPrice = computed.partnerPrice;
+        patch.markupType = computed.markupType;
+        patch.markupValue = computed.markupValue;
+        patch.price = computed.finalPrice;
+        patch.pricingStatus = normalizePricingStatus(req.body?.pricingStatus ?? "approved");
+      } else if (typeof req.body?.pricingStatus === "string") {
+        patch.pricingStatus = normalizePricingStatus(req.body.pricingStatus);
+      }
+
+      let resolvedPrimaryImg = prevProd.imageUrl;
+      if (typeof req.body?.imageUrl === "string" && isSafeProductImageRef(req.body.imageUrl)) {
+        resolvedPrimaryImg = req.body.imageUrl.trim().slice(0, 600);
+        patch.imageUrl = resolvedPrimaryImg;
+      }
+      if (Array.isArray(req.body?.galleryImages)) {
+        patch.galleryImages = sanitizeGalleryImages(req.body.galleryImages, resolvedPrimaryImg);
       }
       if (typeof req.body?.description === "string") {
         patch.description = req.body.description.trim().slice(0, 500) || null;
@@ -1239,8 +1370,15 @@ export function createAdminRouter() {
         }
         patch.stock = stockCheck.value;
       }
-      if (typeof req.body?.isActive === "boolean") {
-        patch.isActive = req.body.isActive;
+      if (typeof req.body?.isDraft === "boolean") {
+        patch.isDraft = req.body.isDraft;
+        if (req.body.isDraft) {
+          patch.isActive = false;
+        } else if (typeof req.body?.isActive === "boolean") {
+          patch.isActive = req.body.isActive;
+        }
+      } else if (typeof req.body?.isActive === "boolean") {
+        patch.isActive = prevProd.isDraft ? false : req.body.isActive;
       }
       if (typeof req.body?.isSpecialOffer === "boolean") {
         patch.isSpecialOffer = req.body.isSpecialOffer;
@@ -1899,6 +2037,22 @@ export function createAdminRouter() {
         ? String(req.body.partnerCategory)
         : "Restoran";
 
+      const latRaw = req.body?.latitude != null && req.body?.latitude !== "" ? Number(req.body.latitude) : null;
+      const lonRaw = req.body?.longitude != null && req.body?.longitude !== "" ? Number(req.body.longitude) : null;
+      const hasValidCoords =
+        latRaw !== null &&
+        lonRaw !== null &&
+        Number.isFinite(latRaw) &&
+        Number.isFinite(lonRaw) &&
+        latRaw >= -90 &&
+        latRaw <= 90 &&
+        lonRaw >= -180 &&
+        lonRaw <= 180;
+      const pickupAddressNote =
+        typeof req.body?.pickupAddressNote === "string"
+          ? req.body.pickupAddressNote.trim().slice(0, 200) || null
+          : null;
+
       const created = await db
         .insert(restaurants)
         .values({
@@ -1907,6 +2061,10 @@ export function createAdminRouter() {
           partnerCategory,
           description,
           address,
+          pickupAddressNote,
+          latitude: hasValidCoords ? latRaw : null,
+          longitude: hasValidCoords ? lonRaw : null,
+          locationUpdatedAt: hasValidCoords ? new Date() : null,
           phone,
           specialties,
           ownerName,
@@ -2070,6 +2228,33 @@ export function createAdminRouter() {
       }
       if (typeof req.body?.acceptsCustomAiCakes === "boolean") {
         patch.acceptsCustomAiCakes = req.body.acceptsCustomAiCakes;
+      }
+      if (typeof req.body?.pickupAddressNote === "string") {
+        patch.pickupAddressNote = req.body.pickupAddressNote.trim().slice(0, 200) || null;
+      }
+      if (req.body?.latitude !== undefined || req.body?.longitude !== undefined) {
+        if (req.body?.latitude === null || req.body?.longitude === null) {
+          patch.latitude = null;
+          patch.longitude = null;
+          patch.locationUpdatedAt = null;
+        } else {
+          const lat = Number(req.body?.latitude);
+          const lon = Number(req.body?.longitude);
+          if (
+            Number.isFinite(lat) &&
+            Number.isFinite(lon) &&
+            lat >= -90 &&
+            lat <= 90 &&
+            lon >= -180 &&
+            lon <= 180
+          ) {
+            patch.latitude = lat;
+            patch.longitude = lon;
+            patch.locationUpdatedAt = new Date();
+          } else {
+            return res.status(400).json({ error: "Xarita koordinatalari noto'g'ri." });
+          }
+        }
       }
 
       const updated = await db
@@ -4316,6 +4501,41 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Delete security alert error:", error);
       res.status(500).json({ error: "Patentni o'chirib bo'lmadi." });
+    }
+  });
+
+  router.get("/ready-cake-requests", async (_req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const [reqs, allProducts, allRests, allUsers] = await Promise.all([
+        db.select().from(readyCakeEditRequests).orderBy(desc(readyCakeEditRequests.createdAt)).limit(100),
+        db.select({ id: products.id, name: products.name, imageUrl: products.imageUrl, price: products.price }).from(products),
+        db.select({ id: restaurants.id, name: restaurants.name }).from(restaurants),
+        db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, phone: users.phone }).from(users),
+      ]);
+      const pMap = new Map(allProducts.map((p) => [p.id, p]));
+      const rMap = new Map(allRests.map((r) => [r.id, r]));
+      const uMap = new Map(allUsers.map((u) => [u.id, u]));
+      res.json({
+        requests: reqs.map((item) => {
+          const prod = pMap.get(item.productId);
+          const rest = item.restaurantId ? rMap.get(item.restaurantId) : null;
+          const cust = uMap.get(item.userId);
+          return {
+            ...item,
+            productName: prod?.name || "Mahsulot",
+            productImage: prod?.imageUrl || null,
+            productBasePrice: prod?.price ?? null,
+            restaurantName: rest?.name || null,
+            customerName: cust ? `${cust.firstName}${cust.lastName ? " " + cust.lastName : ""}` : "Mijoz",
+            customerPhone: item.deliveryPhone || cust?.phone || null,
+          };
+        }),
+      });
+    } catch (error) {
+      console.error("Admin ready cake requests fetch error:", error);
+      res.status(500).json({ error: "Arizalarni yuklab bo'lmadi." });
     }
   });
 

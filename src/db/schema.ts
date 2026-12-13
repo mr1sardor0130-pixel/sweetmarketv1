@@ -78,8 +78,13 @@ export const products = pgTable("products", {
   name: text("name").notNull(),
   category: text("category").notNull(),
   price: integer("price").notNull(),
+  partnerPrice: integer("partner_price"),
+  markupType: text("markup_type").notNull().default("none"), // none | fixed | percent
+  markupValue: integer("markup_value").notNull().default(0),
+  pricingStatus: text("pricing_status").notNull().default("approved"), // approved | pending_review
   rating: text("rating").notNull().default("4.9"),
   imageUrl: text("image_url").notNull(),
+  galleryImages: jsonb("gallery_images").$type<string[]>().notNull().default([]),
   seller: text("seller").notNull(),
   description: text("description"),
   weight: text("weight").notNull().default("1.0 kg"),
@@ -91,6 +96,7 @@ export const products = pgTable("products", {
   targetGender: text("target_gender").notNull().default("unisex"), // unisex | female | male | kids
   targetRecipients: jsonb("target_recipients").$type<string[]>().notNull().default(["all"]),
   isActive: boolean("is_active").notNull().default(true),
+  isDraft: boolean("is_draft").notNull().default(false),
   isSpecialOffer: boolean("is_special_offer").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
@@ -155,6 +161,9 @@ export const restaurants = pgTable("restaurants", {
   minOrderAmount: integer("min_order_amount").notNull().default(50000),
   bannerImageUrl: text("banner_image_url"),
   pickupAddressNote: text("pickup_address_note"),
+  latitude: doublePrecision("latitude"),
+  longitude: doublePrecision("longitude"),
+  locationUpdatedAt: timestamp("location_updated_at"),
   selfDeliveryEnabled: boolean("self_delivery_enabled").notNull().default(true),
   customDeliveryHoursMin: integer("custom_delivery_hours_min").notNull().default(3),
   acceptsCustomAiCakes: boolean("accepts_custom_ai_cakes").notNull().default(false),
@@ -663,6 +672,36 @@ export const securityIncidents = pgTable("security_incidents", {
   blockedUntil: timestamp("blocked_until").notNull(),
   unblockedBy: text("unblocked_by"),
   unblockedAt: timestamp("unblocked_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const readyCakeEditRequests = pgTable("ready_cake_edit_requests", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id")
+    .references(() => users.id, { onDelete: "cascade" })
+    .notNull(),
+  productId: integer("product_id")
+    .references(() => products.id, { onDelete: "cascade" })
+    .notNull(),
+  restaurantId: integer("restaurant_id").references(() => restaurants.id, {
+    onDelete: "set null",
+  }),
+  recipientFor: text("recipient_for").notNull(),
+  customInscription: text("custom_inscription"),
+  flavorNote: text("flavor_note"),
+  sizeWeightNote: text("size_weight_note"),
+  changesRequested: text("changes_requested").notNull(),
+  deliveryRequested: boolean("delivery_requested").notNull().default(true),
+  deliveryAddress: text("delivery_address"),
+  deliveryPhone: text("delivery_phone"),
+  latitude: doublePrecision("latitude"),
+  longitude: doublePrecision("longitude"),
+  quotedPrice: integer("quoted_price"),
+  partnerPrepTime: text("partner_prep_time"),
+  partnerNote: text("partner_note"),
+  status: text("status").notNull().default("pending"), // pending | quoted | accepted | preparing | delivering | completed | rejected
+  orderId: integer("order_id").references(() => orders.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

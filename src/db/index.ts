@@ -204,6 +204,13 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS target_gender TEXT NOT NULL DEFAULT 'unisex'`;
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS target_recipients JSONB NOT NULL DEFAULT '["all"]'::jsonb`;
     await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS partner_price INTEGER`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS markup_type TEXT NOT NULL DEFAULT 'none'`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS markup_value INTEGER NOT NULL DEFAULT 0`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS pricing_status TEXT NOT NULL DEFAULT 'approved'`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS gallery_images JSONB NOT NULL DEFAULT '[]'::jsonb`;
+    await sql`ALTER TABLE products ADD COLUMN IF NOT EXISTS is_draft BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`UPDATE products SET partner_price = price WHERE partner_price IS NULL`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS favorites (
@@ -295,6 +302,9 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_category TEXT NOT NULL DEFAULT 'Restoran'`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS location_updated_at TIMESTAMP`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurants_login_username ON restaurants (login_username) WHERE login_username IS NOT NULL`;
 
     await sql`
@@ -834,6 +844,34 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS ready_cake_edit_requests (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        restaurant_id INTEGER REFERENCES restaurants(id) ON DELETE SET NULL,
+        recipient_for TEXT NOT NULL,
+        custom_inscription TEXT,
+        flavor_note TEXT,
+        size_weight_note TEXT,
+        changes_requested TEXT NOT NULL,
+        delivery_requested BOOLEAN NOT NULL DEFAULT TRUE,
+        delivery_address TEXT,
+        delivery_phone TEXT,
+        latitude DOUBLE PRECISION,
+        longitude DOUBLE PRECISION,
+        quoted_price INTEGER,
+        partner_prep_time TEXT,
+        partner_note TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_ready_cake_edit_requests_rest ON ready_cake_edit_requests (restaurant_id, status)`;
+    await sql`CREATE INDEX IF NOT EXISTS idx_ready_cake_edit_requests_user ON ready_cake_edit_requests (user_id, created_at DESC)`;
 
     // Seed categories if empty
     const catCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM categories`;

@@ -1,16 +1,19 @@
 export interface Product {
   id: string;
+  slug?: string;
   name: string;
   category: string;
   price: number;
   rating: number;
   image: string;
+  galleryImages?: string[];
   seller: string;
   weight?: string;
   prepTime?: string;
   description?: string;
   tags?: string[];
   stock?: number;
+  salesCount?: number;
   restaurantId?: number | null;
   sellerVerified?: boolean;
   sellerLogoUrl?: string | null;
@@ -78,6 +81,9 @@ export interface PartnerRestaurant {
   isAcceptingOrders?: boolean;
   minOrderAmount?: number;
   pickupAddressNote?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  locationUpdatedAt?: string | null;
   selfDeliveryEnabled?: boolean;
   customDeliveryHoursMin?: number;
   acceptsCustomAiCakes?: boolean;
@@ -233,4 +239,33 @@ export interface BirthdayReminderRecord {
   notes?: string | null;
   createdAt?: string;
 }
+
+export interface ReadyCakeEditRequestRecord {
+  id: number;
+  userId: number;
+  productId: number;
+  productName?: string | null;
+  productImage?: string | null;
+  productBasePrice?: number | null;
+  restaurantId?: number | null;
+  restaurantName?: string | null;
+  recipientFor: string;
+  customInscription?: string | null;
+  flavorNote?: string | null;
+  sizeWeightNote?: string | null;
+  changesRequested: string;
+  deliveryRequested: boolean;
+  deliveryAddress?: string | null;
+  deliveryPhone?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  quotedPrice?: number | null;
+  partnerPrepTime?: string | null;
+  partnerNote?: string | null;
+  status: string;
+  orderId?: number | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 

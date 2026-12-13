@@ -67,18 +67,39 @@ export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
     activeDoc === "privacy" ? "Maxfiylik siyosati" : "Ommaviy oferta shartnomasi";
   const currentPath = activeDoc === "privacy" ? "/privacy" : "/offer";
 
+  useEffect(() => {
+    const storeName = legal.storeName || "SweetMarket";
+    const fullTitle =
+      activeDoc === "privacy"
+        ? `Maxfiylik siyosati | ${storeName}`
+        : `Ommaviy oferta shartnomasi | ${storeName}`;
+    const desc =
+      activeDoc === "privacy"
+        ? `${storeName} foydalanuvchilari va hamkorlarining shaxsiy ma'lumotlarini himoyalash, AES-256 shifrlash va saqlash qoidalari.`
+        : `${storeName} platformasida tort va shirinlik buyurtma berish, yetkazib berish va hamkorlik shartlari bo'yicha rasmiy ommaviy oferta.`;
+
+    void import("../lib/seoClient").then(({ applyPageSeo, buildLegalJsonLd }) => {
+      applyPageSeo({
+        title: fullTitle,
+        description: desc,
+        canonicalPath: currentPath,
+        keywords: `${storeName}, ${activeDoc === "privacy" ? "maxfiylik siyosati" : "ommaviy oferta"}`,
+        ogType: "article",
+        jsonLd: buildLegalJsonLd({
+          doc: activeDoc,
+          title: fullTitle,
+          storeSettings: storeSettings || undefined,
+        }),
+      });
+    });
+  }, [activeDoc, currentPath, legal.storeName, storeSettings]);
+
   const handleSwitchDoc = (next: LegalDocKind) => {
     setActiveDoc(next);
     if (onDocChange) {
       onDocChange(next);
     } else if (typeof window !== "undefined") {
       window.history.replaceState(null, "", next === "privacy" ? "/privacy" : "/offer");
-    }
-    if (typeof document !== "undefined") {
-      document.title =
-        next === "privacy"
-          ? `Maxfiylik siyosati | ${legal.storeName}`
-          : `Ommaviy oferta | ${legal.storeName}`;
     }
   };
 

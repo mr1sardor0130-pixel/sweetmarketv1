@@ -64,7 +64,10 @@ import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView"
 import OnboardingModal from "./components/OnboardingModal";
 import PartnerApplyPage from "./components/PartnerApplyPage";
 import PartnerPortal from "./components/PartnerPortal";
-import ProductDetailView, { BrandNavigationTarget } from "./components/ProductDetailView";
+import ProductDetailView, {
+  BrandNavigationTarget,
+  ReadyCakeRequestSubmitPayload,
+} from "./components/ProductDetailView";
 import RestaurantPortfolioView from "./components/RestaurantPortfolioView";
 import SecurityLockdownScreen from "./components/SecurityLockdownScreen";
 import {
@@ -74,6 +77,17 @@ import {
 } from "./lib/securityLockdownClient";
 import { downloadOfficialReceiptPdf } from "./lib/receiptPdf";
 import { toSafeHref } from "./lib/safeUrl";
+import {
+  applyPageSeo,
+  buildAiCakeStudioJsonLd,
+  buildCatalogJsonLd,
+  buildHomeJsonLd,
+  buildPartnerStoreJsonLd,
+  buildProductJsonLd,
+  buildRestaurantsDirectoryJsonLd,
+  clampSeoText,
+  formatSeoPriceUzs,
+} from "./lib/seoClient";
 import {
   BIRTHDAY_EXTRAS,
   BIRTHDAY_INSCRIPTION_PRESETS,
@@ -100,6 +114,7 @@ import type {
   OrderEntry,
   PartnerRestaurant,
   Product,
+  ReadyCakeEditRequestRecord,
   ReviewRecord,
   StoreSettingsData,
 } from "./types/storefront";
@@ -177,11 +192,19 @@ const RESERVED_TOP_SLUGS = new Set([
   "index.html",
   "favicon.ico",
   "robots.txt",
+  "robot.txt",
   "sitemap.xml",
   "hamkor-bolish",
   "become-partner",
   "privacy",
+  "maxfiylik",
   "offer",
+  "oferta",
+  "katalog",
+  "ai-tort",
+  "restoranlar",
+  "product",
+  "partner-store",
   "courier",
   "partner",
 ]);
@@ -221,15 +244,68 @@ function getPartnerSlugFromLocation(): string | null {
   return null;
 }
 
+interface ParsedStorefrontRoute {
+  tab: string;
+  productLookup: string | null;
+  storeLookup: string | null;
+  categorySlug: string | null;
+  searchQ: string;
+}
+
+function parseStorefrontRouteFromLocation(): ParsedStorefrontRoute {
+  if (typeof window === "undefined") {
+    return { tab: "home", productLookup: null, storeLookup: null, categorySlug: null, searchQ: "" };
+  }
+  const rawPath = window.location.pathname.replace(/\/+$/, "") || "/";
+  const lower = rawPath.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  const searchQ = (params.get("q") || "").trim();
+
+  if (lower.startsWith("/product/")) {
+    const lookup = decodeURIComponent(rawPath.slice("/product/".length)).split("/")[0] || null;
+    return { tab: lookup ? "product_detail" : "home", productLookup: lookup, storeLookup: null, categorySlug: null, searchQ: "" };
+  }
+  if (lower.startsWith("/partner-store/")) {
+    const lookup = decodeURIComponent(rawPath.slice("/partner-store/".length)).split("/")[0] || null;
+    return { tab: lookup ? "store_portfolio" : "home", productLookup: null, storeLookup: lookup, categorySlug: null, searchQ: "" };
+  }
+  if (lower === "/katalog" || lower.startsWith("/katalog/")) {
+    const catSlug = lower.startsWith("/katalog/")
+      ? decodeURIComponent(rawPath.slice("/katalog/".length)).split("/")[0] || null
+      : null;
+    return { tab: "search", productLookup: null, storeLookup: null, categorySlug: catSlug, searchQ };
+  }
+  if (lower === "/ai-tort") {
+    return { tab: "ai_cake", productLookup: null, storeLookup: null, categorySlug: null, searchQ: "" };
+  }
+  if (lower === "/restoranlar") {
+    return { tab: "restaurants", productLookup: null, storeLookup: null, categorySlug: null, searchQ: "" };
+  }
+  return { tab: "home", productLookup: null, storeLookup: null, categorySlug: null, searchQ };
+}
+
 export default function App() {
+  const initialStoreRouteRef = useRef<ParsedStorefrontRoute | null>(null);
+  if (!initialStoreRouteRef.current) {
+    initialStoreRouteRef.current = parseStorefrontRouteFromLocation();
+  }
+  const initialStoreRoute = initialStoreRouteRef.current;
+
   const { isDesktop, isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
   const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
   const [legalRoute, setLegalRoute] = useState<LegalDocKind | null>(getLegalDocFromLocation);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
-  const [activeTab, setActiveTab] = useState<string>("home");
+  const [activeTab, setActiveTab] = useState<string>(() =>
+    initialStoreRoute.tab === "product_detail" || initialStoreRoute.tab === "store_portfolio"
+      ? "home"
+      : initialStoreRoute.tab
+  );
   const [detailProductId, setDetailProductId] = useState<string | null>(null);
   const [portfolioTarget, setPortfolioTarget] = useState<BrandNavigationTarget | null>(null);
+  const pendingProductLookupRef = useRef<string | null>(initialStoreRoute.productLookup);
+  const pendingStoreLookupRef = useRef<string | null>(initialStoreRoute.storeLookup);
+  const pendingCategorySlugRef = useRef<string | null>(initialStoreRoute.categorySlug);
   const [viewHistory, setViewHistory] = useState<
     Array<{ tab: string; detailProductId: string | null; portfolioTarget: BrandNavigationTarget | null }>
   >([]);
@@ -272,12 +348,13 @@ export default function App() {
 
   const [cartItemsList, setCartItemsList] = useState<CartEntry[]>([]);
   const [ordersList, setOrdersList] = useState<OrderEntry[]>([]);
+  const [readyCakeRequestsList, setReadyCakeRequestsList] = useState<ReadyCakeEditRequestRecord[]>([]);
   const [favorites, setFavorites] = useState<{ [key: string]: boolean }>({});
   const [favCategory, setFavCategory] = useState<string>("Barchasi");
   const [favSort, setFavSort] = useState<"default" | "price_asc" | "price_desc" | "rating">("default");
   const [favOccasionTags, setFavOccasionTags] = useState<{ [key: string]: string }>({});
   const [expandedFavId, setExpandedFavId] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>(initialStoreRoute.searchQ || "");
   const [selectedCategory, setSelectedCategory] = useState<string>("Barchasi");
   const [selectedRestaurantId, setSelectedRestaurantId] = useState<number | null>(null);
   const [selectedGiftGender, setSelectedGiftGender] = useState<string>("all");
@@ -465,12 +542,60 @@ export default function App() {
       setLegalRoute(nextLegal);
       setPartnerSlug(nextPartner);
       if (!nextAdmin && !nextPartnerApply && !nextLegal && !nextPartner) {
-        void fetchBootstrap(authTokenRef.current);
+        const parsed = parseStorefrontRouteFromLocation();
+        if (parsed.tab === "product_detail" && parsed.productLookup) {
+          pendingProductLookupRef.current = parsed.productLookup;
+          const matchedProd = productsList.find(
+            (p) =>
+              p.id === parsed.productLookup ||
+              (p.slug && p.slug.toLowerCase() === parsed.productLookup!.toLowerCase())
+          );
+          if (matchedProd) {
+            pendingProductLookupRef.current = null;
+            setDetailProductId(matchedProd.id);
+            setActiveTab("product_detail");
+          }
+        } else if (parsed.tab === "store_portfolio" && parsed.storeLookup) {
+          pendingStoreLookupRef.current = parsed.storeLookup;
+          const matchedRest = restaurantsList.find(
+            (r) =>
+              (r.slug && r.slug.toLowerCase() === parsed.storeLookup!.toLowerCase()) ||
+              String(r.id) === parsed.storeLookup
+          );
+          if (matchedRest) {
+            pendingStoreLookupRef.current = null;
+            setPortfolioTarget({
+              restaurantId: matchedRest.id,
+              sellerName: matchedRest.name,
+              sellerLogoUrl: matchedRest.logoUrl,
+              sellerVerified: matchedRest.isVerified,
+            });
+            setActiveTab("store_portfolio");
+          }
+        } else {
+          setDetailProductId(null);
+          setPortfolioTarget(null);
+          if (parsed.categorySlug) {
+            pendingCategorySlugRef.current = parsed.categorySlug;
+            const matchedCat = categoriesList.find(
+              (c) => c.slug.toLowerCase() === parsed.categorySlug!.toLowerCase()
+            );
+            if (matchedCat) {
+              pendingCategorySlugRef.current = null;
+              setSelectedCategory(matchedCat.name);
+            }
+          }
+          if (parsed.searchQ) setSearchQuery(parsed.searchQ);
+          setActiveTab(parsed.tab);
+        }
+        if (productsList.length === 0) {
+          void fetchBootstrap(authTokenRef.current);
+        }
       }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [productsList, restaurantsList, categoriesList]);
 
   const openAdminPanel = () => {
     if (typeof window !== "undefined") {
@@ -584,6 +709,39 @@ export default function App() {
     return String(name || "SM").slice(0, 2).toUpperCase();
   };
 
+  const syncBrowserPathForTab = (tab: string, replace = false) => {
+    if (typeof window === "undefined") return;
+    if (isAdminMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    let nextPath = "/";
+    if (tab === "search") {
+      const matchedCat =
+        selectedCategory && selectedCategory !== "Barchasi"
+          ? categoriesList.find((c) => c.name.trim().toLowerCase() === selectedCategory.trim().toLowerCase())
+          : null;
+      nextPath = matchedCat?.slug ? `/katalog/${encodeURIComponent(matchedCat.slug)}` : "/katalog";
+    } else if (tab === "ai_cake") {
+      nextPath = "/ai-tort";
+    } else if (tab === "restaurants") {
+      nextPath = "/restoranlar";
+    } else if (tab === "home") {
+      nextPath = "/";
+    } else {
+      return;
+    }
+    if (window.location.pathname !== nextPath) {
+      if (replace) {
+        window.history.replaceState({}, "", nextPath);
+      } else {
+        window.history.pushState({}, "", nextPath);
+      }
+    }
+  };
+
+  const navigateStorefrontTab = (nextTab: string) => {
+    setActiveTab(nextTab);
+    syncBrowserPathForTab(nextTab);
+  };
+
   const openProductPage = (product: Product) => {
     setViewHistory((prev) => [
       ...prev.slice(-9),
@@ -591,6 +749,12 @@ export default function App() {
     ]);
     setDetailProductId(product.id);
     setActiveTab("product_detail");
+    if (typeof window !== "undefined") {
+      const targetPath = `/product/${product.id}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, "", targetPath);
+      }
+    }
     requestAnimationFrame(scrollViewportToTop);
   };
 
@@ -601,6 +765,16 @@ export default function App() {
     ]);
     setPortfolioTarget(target);
     setActiveTab("store_portfolio");
+    if (typeof window !== "undefined") {
+      const resolved = resolveRestaurantForBrand(target);
+      const restIdentifier = resolved.slug || (resolved.id > 0 ? String(resolved.id) : null);
+      if (restIdentifier) {
+        const targetPath = `/partner-store/${encodeURIComponent(restIdentifier)}`;
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({}, "", targetPath);
+        }
+      }
+    }
     requestAnimationFrame(scrollViewportToTop);
   };
 
@@ -610,12 +784,24 @@ export default function App() {
         setDetailProductId(null);
         setPortfolioTarget(null);
         setActiveTab("home");
+        syncBrowserPathForTab("home");
         return prev;
       }
       const last = prev[prev.length - 1];
       setDetailProductId(last.detailProductId);
       setPortfolioTarget(last.portfolioTarget);
       setActiveTab(last.tab);
+      if (last.tab === "product_detail" && last.detailProductId && typeof window !== "undefined") {
+        window.history.pushState({}, "", `/product/${last.detailProductId}`);
+      } else if (last.tab === "store_portfolio" && last.portfolioTarget && typeof window !== "undefined") {
+        const resolved = resolveRestaurantForBrand(last.portfolioTarget);
+        const restIdentifier = resolved.slug || (resolved.id > 0 ? String(resolved.id) : null);
+        if (restIdentifier) {
+          window.history.pushState({}, "", `/partner-store/${encodeURIComponent(restIdentifier)}`);
+        }
+      } else {
+        syncBrowserPathForTab(last.tab);
+      }
       return prev.slice(0, -1);
     });
     requestAnimationFrame(scrollViewportToTop);
@@ -626,7 +812,7 @@ export default function App() {
       setPreferredAiRestaurantId(restaurantId);
       setSelectedQuoteRestaurantId(restaurantId);
     }
-    setActiveTab("ai_cake");
+    navigateStorefrontTab("ai_cake");
     showToastMsg(`${restaurantName} tanlandi — AI tort dizaynini yarating!`);
     requestAnimationFrame(scrollViewportToTop);
   };
@@ -896,6 +1082,7 @@ export default function App() {
             price: Number(p.price),
             rating: Number(p.rating || 4.9),
             image: p.imageUrl || CATEGORY_DEFAULT_IMAGES[p.category] || DEFAULT_FOOD_IMAGE,
+            galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
             seller: p.seller,
             weight: p.weight || "1.0 kg",
             prepTime: p.prepTime || "35 daqiqa",
@@ -1018,6 +1205,12 @@ export default function App() {
         setBirthdayReminders(data.birthdayReminders);
       }
 
+      if (Array.isArray(data.readyCakeRequests)) {
+        setReadyCakeRequestsList(data.readyCakeRequests);
+      } else {
+        setReadyCakeRequestsList([]);
+      }
+
       if (Array.isArray(data.mediaFiles)) {
         setUploadedMediaFiles(data.mediaFiles);
         const validIds = new Set(data.mediaFiles.map((m: MediaFileRecord) => Number(m.id)));
@@ -1083,6 +1276,7 @@ export default function App() {
           price: Number(p.price),
           rating: Number(p.rating || 4.9),
           image: p.imageUrl || CATEGORY_DEFAULT_IMAGES[p.category] || DEFAULT_FOOD_IMAGE,
+          galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
           seller: p.seller,
           weight: p.weight || "1.0 kg",
           prepTime: p.prepTime || "35 daqiqa",
@@ -1098,6 +1292,10 @@ export default function App() {
           targetRecipients: Array.isArray(p.targetRecipients) ? p.targetRecipients : ["all"],
         }));
         setProductsList(latestProducts);
+      }
+
+      if (Array.isArray(data.readyCakeRequests)) {
+        setReadyCakeRequestsList(data.readyCakeRequests);
       }
 
       if (data.storeSettings) {
@@ -1461,21 +1659,233 @@ export default function App() {
   }, [isAdminMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
 
   useEffect(() => {
-    if (isAdminMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
-    if (typeof window === "undefined") return;
-    const currentUrl = `${window.location.origin}${window.location.pathname === "/" ? "/" : window.location.pathname}`;
-    let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-    if (!canonical) {
-      canonical = document.createElement("link");
-      canonical.rel = "canonical";
-      document.head.appendChild(canonical);
+    if (pendingProductLookupRef.current && productsList.length > 0) {
+      const lookup = pendingProductLookupRef.current;
+      const matched = productsList.find(
+        (p) => p.id === lookup || (p.slug && p.slug.toLowerCase() === lookup.toLowerCase())
+      );
+      if (matched) {
+        pendingProductLookupRef.current = null;
+        setDetailProductId(matched.id);
+        setActiveTab("product_detail");
+      }
     }
-    canonical.href = currentUrl;
-    const ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
-    if (ogUrl) {
-      ogUrl.content = currentUrl;
+  }, [productsList]);
+
+  useEffect(() => {
+    if (pendingStoreLookupRef.current && restaurantsList.length > 0) {
+      const lookup = pendingStoreLookupRef.current;
+      const matched = restaurantsList.find(
+        (r) => (r.slug && r.slug.toLowerCase() === lookup.toLowerCase()) || String(r.id) === lookup
+      );
+      if (matched) {
+        pendingStoreLookupRef.current = null;
+        setPortfolioTarget({
+          restaurantId: matched.id,
+          sellerName: matched.name,
+          sellerLogoUrl: matched.logoUrl,
+          sellerVerified: matched.isVerified,
+        });
+        setActiveTab("store_portfolio");
+      }
     }
-  }, [isAdminMode, isPartnerApplyRoute, partnerSlug, legalRoute]);
+  }, [restaurantsList]);
+
+  useEffect(() => {
+    if (pendingCategorySlugRef.current && categoriesList.length > 0) {
+      const slug = pendingCategorySlugRef.current.toLowerCase();
+      const matched = categoriesList.find((c) => c.slug.toLowerCase() === slug);
+      if (matched) {
+        pendingCategorySlugRef.current = null;
+        setSelectedCategory(matched.name);
+      }
+    }
+  }, [categoriesList]);
+
+  // Dynamic Client-Side SEO Metadata & Schema.org JSON-LD Synchronization
+  useEffect(() => {
+    if (isPartnerApplyRoute || legalRoute) return;
+
+    if (isAdminMode) {
+      applyPageSeo({
+        title: "Boshqaruv Paneli | SweetMarket",
+        description: "SweetMarket administrator boshqaruv paneli.",
+        canonicalPath: "/admin",
+        noindex: true,
+        jsonLd: null,
+      });
+      return;
+    }
+
+    if (partnerSlug) {
+      applyPageSeo({
+        title: "Hamkor Kabineti | SweetMarket",
+        description: "SweetMarket hamkor qandolatxona va restoran kabineti.",
+        canonicalPath: typeof window !== "undefined" ? window.location.pathname : `/partner/${partnerSlug}`,
+        noindex: true,
+        jsonLd: null,
+      });
+      return;
+    }
+
+    const storeName = storeSettings.storeName || "SweetMarket";
+
+    if (activeTab === "product_detail" && activeDetailProduct) {
+      const sellerName = activeDetailRestaurant?.name || activeDetailProduct.seller;
+      const priceText = formatSeoPriceUzs(activeDetailProduct.price);
+      applyPageSeo({
+        title: clampSeoText(`${activeDetailProduct.name} – ${priceText} | ${storeName}`, 60),
+        description: clampSeoText(
+          `${activeDetailProduct.description || activeDetailProduct.name} — ${sellerName} (${activeDetailProduct.weight}, ${activeDetailProduct.prepTime}). ${storeName} orqali buyurtma bering!`,
+          160
+        ),
+        canonicalPath: `/product/${activeDetailProduct.id}`,
+        keywords: `${activeDetailProduct.name}, ${activeDetailProduct.category}, ${sellerName}, ${storeName}`,
+        ogType: "product",
+        imageUrl: activeDetailProduct.image,
+        jsonLd: buildProductJsonLd({
+          product: activeDetailProduct,
+          restaurant: activeDetailRestaurant,
+          reviews: reviewsList,
+          categories: categoriesList,
+          storeSettings,
+        }),
+      });
+      return;
+    }
+
+    if (activeTab === "store_portfolio" && activePortfolioRestaurant) {
+      const storeIdentifier =
+        activePortfolioRestaurant.slug ||
+        (activePortfolioRestaurant.id > 0 ? String(activePortfolioRestaurant.id) : "");
+      applyPageSeo({
+        title: clampSeoText(
+          `${activePortfolioRestaurant.name} – ${activePortfolioRestaurant.partnerCategory || "Qandolatxona"} | ${storeName}`,
+          60
+        ),
+        description: clampSeoText(
+          `${activePortfolioRestaurant.description || `${activePortfolioRestaurant.name} mualliflik tortlari va shirinliklar menyusi`}. Manzil: ${activePortfolioRestaurant.address}. Tezkor yetkazib berish!`,
+          160
+        ),
+        canonicalPath: storeIdentifier ? `/partner-store/${storeIdentifier}` : "/",
+        keywords: `${activePortfolioRestaurant.name}, ${activePortfolioRestaurant.partnerCategory}, ${activePortfolioRestaurant.address}, ${storeName}`,
+        ogType: "website",
+        imageUrl: activePortfolioRestaurant.bannerImageUrl || activePortfolioRestaurant.logoUrl,
+        jsonLd: buildPartnerStoreJsonLd({
+          restaurant: activePortfolioRestaurant,
+          products: productsList,
+          reviews: reviewsList,
+          storeSettings,
+        }),
+      });
+      return;
+    }
+
+    if (activeTab === "ai_cake") {
+      applyPageSeo({
+        title: clampSeoText(`AI Tort Konstruktori – Shaxsiy Dizayn | ${storeName}`, 60),
+        description: clampSeoText(
+          `Sun'iy intellekt yordamida orzuingizdagi tort dizaynini yarating, ta'm va bezak tanlang hamda qandolatxonalardan tezkor narx oling.`,
+          160
+        ),
+        canonicalPath: "/ai-tort",
+        keywords: `AI tort yaratish, buyurtma tort dizayni, ${storeName}`,
+        jsonLd: buildAiCakeStudioJsonLd({ storeSettings }),
+      });
+      return;
+    }
+
+    if (activeTab === "restaurants") {
+      applyPageSeo({
+        title: clampSeoText(`Hamkor Qandolatxonalar va Restoranlar | ${storeName}`, 60),
+        description: clampSeoText(
+          `Toshkent va O'zbekistondagi tasdiqlangan pishiriqchilar, qandolat sexlari va mualliflik restoranlarining to'liq katalogi.`,
+          160
+        ),
+        canonicalPath: "/restoranlar",
+        keywords: `qandolatxonalar katalogi, pishiriqchilar, restoranlar, ${storeName}`,
+        jsonLd: buildRestaurantsDirectoryJsonLd({ restaurants: restaurantsList, storeSettings }),
+      });
+      return;
+    }
+
+    if (activeTab === "search") {
+      const matchedCat =
+        selectedCategory && selectedCategory !== "Barchasi"
+          ? categoriesList.find(
+              (c) => c.name.trim().toLowerCase() === selectedCategory.trim().toLowerCase()
+            )
+          : null;
+      const canonicalPath = matchedCat?.slug ? `/katalog/${matchedCat.slug}` : "/katalog";
+      const categoryName = matchedCat?.name || "Barcha Tort va Shirinliklar";
+      applyPageSeo({
+        title: clampSeoText(
+          matchedCat
+            ? `${matchedCat.name} – Katalog va Narxlar | ${storeName}`
+            : `Tort va Shirinliklar Katalogi | ${storeName}`,
+          60
+        ),
+        description: clampSeoText(
+          matchedCat
+            ? `${matchedCat.name} toifasidagi eng sara shirinliklar va tortlarni ${storeName} katalogidan tanlang va tezkor yetkazib berish bilan buyurtma qiling.`
+            : `${storeName} katalogidan tug'ilgan kun tortlari, shokoladlar, milliy pishiriqlar va sovg'a savatlarini qulay narxlarda buyurtma qiling.`,
+          160
+        ),
+        canonicalPath,
+        keywords: `${categoryName}, tortlar Toshkent, shirinliklar katalogi, ${storeName}`,
+        imageUrl: productsList[0]?.image,
+        jsonLd: buildCatalogJsonLd({
+          categoryName,
+          canonicalPath,
+          products: productsList,
+          storeSettings,
+        }),
+      });
+      return;
+    }
+
+    if (activeTab === "cart" || activeTab === "orders" || activeTab === "favorites" || activeTab === "profile") {
+      applyPageSeo({
+        title: clampSeoText(`${storeName} – Pishiriqchilar, Restoranlar va AI Tortlar`, 60),
+        description: clampSeoText(
+          `O'zbekistondagi pishiriqchilar, restoranlar va qandolat sexlaridan AI tortlar va shirinliklarga buyurtma bering.`,
+          160
+        ),
+        canonicalPath: "/",
+        robots: "noindex, follow",
+        jsonLd: null,
+      });
+      return;
+    }
+
+    // Default Homepage (/)
+    applyPageSeo({
+      title: clampSeoText(`${storeName} – Pishiriqchilar, Restoranlar va AI Tortlar`, 60),
+      description: clampSeoText(
+        `O'zbekistondagi pishiriqchilar, restoranlar va qandolat sexlaridan AI tortlar va shirinliklarga buyurtma bering. Tezkor yetkazib berish!`,
+        160
+      ),
+      canonicalPath: "/",
+      keywords:
+        "SweetMarket, pishiriqchilar, restoranlar, qandolat sexi, tortlar Toshkent, tug'ilgan kun torti, AI tort dizayn",
+      jsonLd: buildHomeJsonLd({ products: productsList, storeSettings }),
+    });
+  }, [
+    isAdminMode,
+    isPartnerApplyRoute,
+    partnerSlug,
+    legalRoute,
+    activeTab,
+    activeDetailProduct,
+    activeDetailRestaurant,
+    activePortfolioRestaurant,
+    selectedCategory,
+    productsList,
+    restaurantsList,
+    categoriesList,
+    reviewsList,
+    storeSettings,
+  ]);
 
   useEffect(() => {
     if (!showTelegramAuthModal || !telegramAuthSession?.sessionToken) return;
@@ -2695,6 +3105,64 @@ export default function App() {
     }
   };
 
+  const handleSubmitReadyCakeRequest = async (
+    payload: ReadyCakeRequestSubmitPayload
+  ): Promise<boolean> => {
+    try {
+      const token = await ensureSessionToken();
+      if (!token) {
+        showToastMsg("Sessiyani boshlab bo'lmadi. Qayta urinib ko'ring.");
+        return false;
+      }
+      const res = await fetch("/api/ready-cake-requests", {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToastMsg(data.error || "Arizani yuborib bo'lmadi.");
+        return false;
+      }
+      if (data.request) {
+        setReadyCakeRequestsList((prev) => [data.request, ...prev]);
+      }
+      showToastMsg("Tayyor tort tahrir arizasi yuborildi! Qandolatchi tezda narx tasdiqlaydi.");
+      return true;
+    } catch {
+      showToastMsg("Tarmoq xatosi yuz berdi.");
+      return false;
+    }
+  };
+
+  const handleConfirmReadyCakeDelivery = async (requestId: number): Promise<void> => {
+    try {
+      const token = await ensureSessionToken();
+      if (!token) return;
+      const res = await fetch(`/api/ready-cake-requests/${requestId}/confirm-delivery`, {
+        method: "POST",
+        headers: buildAuthHeaders(token),
+        credentials: "include",
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToastMsg(data.error || "Yetkazish buyurtmasini yaratib bo'lmadi.");
+        return;
+      }
+      await fetchBootstrap(authTokenRef.current);
+      setActiveTab("orders");
+      showToastMsg(
+        data.order?.orderNumber
+          ? `✅ Buyurtma ${data.order.orderNumber} rasmiylashtirildi!`
+          : "✅ Maxsus tahrirlangan tort buyurtmasi yaratildi!"
+      );
+    } catch {
+      showToastMsg("Tarmoq xatosi yuz berdi.");
+    }
+  };
+
   const handleCheckTolovGoStatus = async (orderNumber: string) => {
     setCheckingPaymentOrder(orderNumber);
     try {
@@ -3749,7 +4217,7 @@ export default function App() {
       {isDesktop ? (
         <DesktopStorefront
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
+          setActiveTab={navigateStorefrontTab}
           isBootstrapping={isBootstrapping}
           dbConnected={dbConnected}
           productsList={productsList}
@@ -3962,6 +4430,11 @@ export default function App() {
           onOrderAiCakeAtStore={handleOrderAiCakeAtStore}
           onOpenGiftChat={() => setIsGiftChatOpen(true)}
           openCartSignal={desktopCartSignal}
+          readyCakeRequests={readyCakeRequestsList}
+          defaultDeliveryPhone={deliveryPhone || userPhone}
+          defaultDeliveryAddress={userAddress}
+          onSubmitReadyCakeRequest={handleSubmitReadyCakeRequest}
+          onConfirmReadyCakeDelivery={handleConfirmReadyCakeDelivery}
         />
       ) : (
         <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
@@ -7410,6 +7883,11 @@ export default function App() {
               allProducts={productsList}
               reviewsList={reviewsList}
               storeSettings={storeSettings}
+              readyCakeRequests={readyCakeRequestsList}
+              defaultPhone={deliveryPhone || userPhone}
+              defaultAddress={userAddress}
+              onSubmitReadyCakeRequest={handleSubmitReadyCakeRequest}
+              onConfirmReadyCakeDelivery={handleConfirmReadyCakeDelivery}
               isDesktop={false}
               isFavorite={Boolean(favorites[activeDetailProduct.id])}
               favorites={favorites}
@@ -7484,7 +7962,7 @@ export default function App() {
 
               {/* 1. Bosh sahifa */}
               <button
-                onClick={() => setActiveTab("home")}
+                onClick={() => navigateStorefrontTab("home")}
                 aria-label="Asosiy"
                 className={`relative z-10 w-full min-w-0 h-11 sm:h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
                   activeTab === "home"
@@ -7498,7 +7976,7 @@ export default function App() {
 
               {/* 2. Search */}
               <button
-                onClick={() => setActiveTab("search")}
+                onClick={() => navigateStorefrontTab("search")}
                 aria-label="Qidirish"
                 className={`relative z-10 w-full min-w-0 h-11 sm:h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
                   activeTab === "search"
@@ -7512,7 +7990,7 @@ export default function App() {
 
               {/* 3. Tort yaratish (AI) */}
               <button
-                onClick={() => setActiveTab("ai_cake")}
+                onClick={() => navigateStorefrontTab("ai_cake")}
                 aria-label="AI Tort"
                 className={`relative z-10 w-full min-w-0 h-11 sm:h-12 flex flex-col items-center justify-center rounded-full transition-colors duration-200 cursor-pointer ${
                   activeTab === "ai_cake"

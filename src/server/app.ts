@@ -19,6 +19,7 @@ import {
   products,
   promoCodes,
   promoRedemptions,
+  readyCakeEditRequests,
   restaurants,
   reviews,
   storeSettings,
@@ -138,6 +139,22 @@ function sanitizeUser(user: any) {
   if (!user) return null;
   const { totpSecret: _totpSecret, authCode: _authCode, ...safe } = user;
   return safe;
+}
+
+function sanitizeProductForStorefront(p: any) {
+  if (!p) return p;
+  const {
+    partnerPrice: _partnerPrice,
+    markupType: _markupType,
+    markupValue: _markupValue,
+    pricingStatus: _pricingStatus,
+    isDraft: _isDraft,
+    ...safe
+  } = p;
+  return {
+    ...safe,
+    galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
+  };
 }
 
 export function createApiApp() {
@@ -326,6 +343,11 @@ export function createApiApp() {
       [
         "User-agent: *",
         "Allow: /",
+        "Allow: /katalog",
+        "Allow: /ai-tort",
+        "Allow: /restoranlar",
+        "Allow: /product/",
+        "Allow: /partner-store/",
         "Allow: /hamkor-bolish",
         "Allow: /become-partner",
         "Allow: /privacy",
@@ -333,6 +355,13 @@ export function createApiApp() {
         "Disallow: /admin",
         "Disallow: /partner",
         "Disallow: /api/",
+        "",
+        "User-agent: Googlebot",
+        "Allow: /",
+        "Disallow: /admin",
+        "Disallow: /partner",
+        "Disallow: /api/",
+        "",
         `Sitemap: ${origin}/sitemap.xml`,
       ].join("\n")
     );
@@ -341,15 +370,48 @@ export function createApiApp() {
   app.get("/robots.txt", sendRobotsTxt);
   app.get("/robot.txt", sendRobotsTxt);
 
+  const escapeXml = (str: string) =>
+    String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+
+  const toAbsoluteMediaUrl = (origin: string, rawPath: string | null | undefined): string | null => {
+    const val = String(rawPath || "").trim();
+    if (!val) return null;
+    if (/^https?:\/\//i.test(val)) return val;
+    if (val.startsWith("/")) return `${origin}${val}`;
+    return `${origin}/${val}`;
+  };
+
   app.get("/sitemap.xml", async (req, res) => {
     const origin = getOriginFromReq(req) || "https://sweetmarket.uz";
     const todayIso = new Date().toISOString().slice(0, 10);
-    const urls: Array<{ loc: string; changefreq: string; priority: string }> = [
-      { loc: `${origin}/`, changefreq: "daily", priority: "1.0" },
-      { loc: `${origin}/hamkor-bolish`, changefreq: "weekly", priority: "0.9" },
-      { loc: `${origin}/become-partner`, changefreq: "weekly", priority: "0.7" },
-      { loc: `${origin}/privacy`, changefreq: "monthly", priority: "0.6" },
-      { loc: `${origin}/offer`, changefreq: "monthly", priority: "0.6" },
+    const urls: Array<{
+      loc: string;
+      lastmod?: string;
+      changefreq: string;
+      priority: string;
+      imageLoc?: string | null;
+      imageTitle?: string | null;
+    }> = [
+      {
+        loc: `${origin}/`,
+        lastmod: todayIso,
+        changefreq: "daily",
+        priority: "1.0",
+        imageLoc: `${origin}/assets/aistudio/sweetmarket_icon_trimmed.png`,
+        imageTitle: "SweetMarket – Pishiriqchilar, Restoranlar va Tortlar Bozori",
+      },
+      { loc: `${origin}/katalog`, lastmod: todayIso, changefreq: "daily", priority: "0.9" },
+      { loc: `${origin}/ai-tort`, lastmod: todayIso, changefreq: "weekly", priority: "0.9" },
+      { loc: `${origin}/restoranlar`, lastmod: todayIso, changefreq: "daily", priority: "0.9" },
+      { loc: `${origin}/hamkor-bolish`, lastmod: todayIso, changefreq: "weekly", priority: "0.8" },
+      { loc: `${origin}/become-partner`, lastmod: todayIso, changefreq: "monthly", priority: "0.6" },
+      { loc: `${origin}/privacy`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" },
+      { loc: `${origin}/offer`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" },
     ];
 
     try {
@@ -357,23 +419,62 @@ export function createApiApp() {
         const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
         if (!dbReady) return;
         const db = getDb();
-        const [activeProds, activeRests] = await Promise.all([
-          db.select({ id: products.id }).from(products).where(eq(products.isActive, true)),
-          db.select({ id: restaurants.id, slug: restaurants.slug }).from(restaurants).where(eq(restaurants.isActive, true)),
+        const [activeCats, activeProds, activeRests] = await Promise.all([
+          db.select({ slug: categories.slug }).from(categories).where(eq(categories.isActive, true)),
+          db
+            .select({
+              id: products.id,
+              name: products.name,
+              imageUrl: products.imageUrl,
+              createdAt: products.createdAt,
+            })
+            .from(products)
+            .where(and(eq(products.isActive, true), eq(products.isDraft, false))),
+          db
+            .select({
+              id: restaurants.id,
+              slug: restaurants.slug,
+              name: restaurants.name,
+              logoUrl: restaurants.logoUrl,
+              bannerImageUrl: restaurants.bannerImageUrl,
+              updatedAt: restaurants.updatedAt,
+            })
+            .from(restaurants)
+            .where(eq(restaurants.isActive, true)),
         ]);
-        for (const p of activeProds) {
+
+        for (const c of activeCats) {
+          if (!c.slug) continue;
           urls.push({
-            loc: `${origin}/product/${p.id}`,
-            changefreq: "weekly",
+            loc: `${origin}/katalog/${encodeURIComponent(c.slug)}`,
+            lastmod: todayIso,
+            changefreq: "daily",
             priority: "0.8",
           });
         }
-        for (const r of activeRests) {
-          const restIdentifier = r.slug || r.id;
+
+        for (const p of activeProds) {
+          const modDate = p.createdAt ? new Date(p.createdAt).toISOString().slice(0, 10) : todayIso;
           urls.push({
-            loc: `${origin}/partner-store/${restIdentifier}`,
+            loc: `${origin}/product/${p.id}`,
+            lastmod: modDate,
             changefreq: "weekly",
             priority: "0.8",
+            imageLoc: toAbsoluteMediaUrl(origin, p.imageUrl),
+            imageTitle: p.name,
+          });
+        }
+
+        for (const r of activeRests) {
+          const restIdentifier = r.slug || String(r.id);
+          const modDate = r.updatedAt ? new Date(r.updatedAt).toISOString().slice(0, 10) : todayIso;
+          urls.push({
+            loc: `${origin}/partner-store/${encodeURIComponent(restIdentifier)}`,
+            lastmod: modDate,
+            changefreq: "weekly",
+            priority: "0.8",
+            imageLoc: toAbsoluteMediaUrl(origin, r.bannerImageUrl || r.logoUrl),
+            imageTitle: r.name,
           });
         }
       })();
@@ -386,15 +487,26 @@ export function createApiApp() {
 
     const xml =
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
-      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n` +
       urls
-        .map(
-          (u) =>
-            `  <url>\n    <loc>${u.loc}</loc>\n    <lastmod>${todayIso}</lastmod>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
-        )
+        .map((u) => {
+          const imageBlock = u.imageLoc
+            ? `\n    <image:image>\n      <image:loc>${escapeXml(u.imageLoc)}</image:loc>${
+                u.imageTitle ? `\n      <image:title>${escapeXml(u.imageTitle)}</image:title>` : ""
+              }\n    </image:image>`
+            : "";
+          return (
+            `  <url>\n` +
+            `    <loc>${escapeXml(u.loc)}</loc>\n` +
+            `    <lastmod>${escapeXml(u.lastmod || todayIso)}</lastmod>\n` +
+            `    <changefreq>${u.changefreq}</changefreq>\n` +
+            `    <priority>${u.priority}</priority>${imageBlock}\n` +
+            `  </url>`
+          );
+        })
         .join("\n") +
       `\n</urlset>`;
-    res.type("application/xml").send(xml);
+    res.type("application/xml; charset=utf-8").send(xml);
   });
 
   // Health & Readiness endpoint
@@ -454,13 +566,18 @@ export function createApiApp() {
           cartItems: [],
           orders: [],
           aiCakes: [],
+          readyCakeRequests: [],
           mediaFiles: [],
         });
       }
 
       const db = getDb();
       const [catalog, activeCategories, activeBanners, activeRestaurants, canonicalStoreSettings] = await Promise.all([
-        db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
+        db
+          .select()
+          .from(products)
+          .where(and(eq(products.isActive, true), eq(products.isDraft, false)))
+          .orderBy(products.id),
         db
           .select()
           .from(categories)
@@ -483,6 +600,9 @@ export function createApiApp() {
             logoUrl: restaurants.logoUrl,
             bannerImageUrl: restaurants.bannerImageUrl,
             pickupAddressNote: restaurants.pickupAddressNote,
+            latitude: restaurants.latitude,
+            longitude: restaurants.longitude,
+            locationUpdatedAt: restaurants.locationUpdatedAt,
             isVerified: restaurants.isVerified,
             workingHours: restaurants.workingHours,
             isAcceptingOrders: restaurants.isAcceptingOrders,
@@ -503,6 +623,7 @@ export function createApiApp() {
       const restNameMap = new Map(activeRestaurants.map((r) => [r.id, r.name]));
       const restByIdMap = new Map(activeRestaurants.map((r) => [r.id, r]));
       const restByNameMap = new Map(activeRestaurants.map((r) => [r.name.toLowerCase(), r]));
+      const prodByIdMap = new Map(catalog.map((p) => [p.id, p]));
 
       let currentUser = null;
       let favoriteIds: number[] = [];
@@ -512,6 +633,7 @@ export function createApiApp() {
       let userAiCakes: any[] = [];
       let userDrafts: any[] = [];
       let userBirthdayReminders: any[] = [];
+      let userReadyCakeRequests: any[] = [];
       let recentMedia: any[] = [];
       let isRestaurantPartner = false;
 
@@ -543,7 +665,7 @@ export function createApiApp() {
             isMasterAdmin: bootFlags.isMasterAdmin,
           });
           setSessionCookie(res, USER_COOKIE_NAME, refreshedUserToken, 60 * 60 * 24 * 14, req);
-          const [favRows, cartRows, orderRows, cakeRows, draftRows, reminderRows, mediaRows, allRestaurants] = await Promise.all([
+          const [favRows, cartRows, orderRows, cakeRows, draftRows, reminderRows, mediaRows, allRestaurants, readyReqRows] = await Promise.all([
             db.select().from(favorites).where(eq(favorites.userId, currentUser.id)),
             db
               .select()
@@ -581,6 +703,12 @@ export function createApiApp() {
               .orderBy(desc(mediaFiles.createdAt))
               .limit(30),
             db.select().from(restaurants),
+            db
+              .select()
+              .from(readyCakeEditRequests)
+              .where(eq(readyCakeEditRequests.userId, currentUser.id))
+              .orderBy(desc(readyCakeEditRequests.createdAt))
+              .limit(40),
           ]);
 
           isRestaurantPartner = allRestaurants.some(
@@ -601,6 +729,16 @@ export function createApiApp() {
           }));
           userDrafts = draftRows;
           userBirthdayReminders = reminderRows;
+          userReadyCakeRequests = readyReqRows.map((rr) => {
+            const p = prodByIdMap.get(rr.productId);
+            return {
+              ...rr,
+              productName: p?.name || `Mahsulot #${rr.productId}`,
+              productImage: p?.imageUrl || null,
+              productBasePrice: p?.price ?? null,
+              restaurantName: rr.restaurantId ? restNameMap.get(rr.restaurantId) || null : null,
+            };
+          });
           recentMedia = mediaRows;
         }
       }
@@ -612,7 +750,7 @@ export function createApiApp() {
           (p.restaurantId ? restByIdMap.get(p.restaurantId) : undefined) ||
           restByNameMap.get(String(p.seller || "").toLowerCase());
         return {
-          ...p,
+          ...sanitizeProductForStorefront(p),
           sellerVerified: Boolean(matchedRest?.isVerified),
           sellerLogoUrl: matchedRest?.logoUrl || null,
           sellerSlug: matchedRest?.slug || null,
@@ -658,6 +796,7 @@ export function createApiApp() {
         aiCakes: userAiCakes,
         aiCakeDrafts: userDrafts,
         birthdayReminders: userBirthdayReminders,
+        readyCakeRequests: userReadyCakeRequests,
         mediaFiles: recentMedia,
         reviews: recentReviews,
       });
@@ -681,13 +820,18 @@ export function createApiApp() {
           cartItems: [],
           orders: [],
           aiCakes: [],
+          readyCakeRequests: [],
           syncedAt: new Date().toISOString(),
         });
       }
 
       const db = getDb();
       const [catalog, activeRestaurants, canonicalStoreSettings] = await Promise.all([
-        db.select().from(products).where(eq(products.isActive, true)).orderBy(products.id),
+        db
+          .select()
+          .from(products)
+          .where(and(eq(products.isActive, true), eq(products.isDraft, false)))
+          .orderBy(products.id),
         db
           .select({
             id: restaurants.id,
@@ -698,6 +842,10 @@ export function createApiApp() {
             address: restaurants.address,
             phone: restaurants.phone,
             logoUrl: restaurants.logoUrl,
+            pickupAddressNote: restaurants.pickupAddressNote,
+            latitude: restaurants.latitude,
+            longitude: restaurants.longitude,
+            locationUpdatedAt: restaurants.locationUpdatedAt,
             isVerified: restaurants.isVerified,
             workingHours: restaurants.workingHours,
             isAcceptingOrders: restaurants.isAcceptingOrders,
@@ -718,13 +866,14 @@ export function createApiApp() {
       const restNameMap = new Map(activeRestaurants.map((r) => [r.id, r.name]));
       const restByIdMap = new Map(activeRestaurants.map((r) => [r.id, r]));
       const restByNameMap = new Map(activeRestaurants.map((r) => [r.name.toLowerCase(), r]));
+      const prodByIdMap = new Map(catalog.map((p) => [p.id, p]));
 
       const enrichedProducts = catalog.map((p) => {
         const matchedRest =
           (p.restaurantId ? restByIdMap.get(p.restaurantId) : undefined) ||
           restByNameMap.get(String(p.seller || "").toLowerCase());
         return {
-          ...p,
+          ...sanitizeProductForStorefront(p),
           sellerVerified: Boolean(matchedRest?.isVerified),
           sellerLogoUrl: matchedRest?.logoUrl || null,
           sellerSlug: matchedRest?.slug || null,
@@ -734,9 +883,10 @@ export function createApiApp() {
       let userCart: any[] = [];
       let userOrders: any[] = [];
       let userAiCakes: any[] = [];
+      let userReadyCakeRequests: any[] = [];
 
       if (req.auth?.userId && req.auth.userId > 0) {
-        const [cartRows, orderRows, cakeRows] = await Promise.all([
+        const [cartRows, orderRows, cakeRows, readyReqRows] = await Promise.all([
           db
             .select()
             .from(cartItems)
@@ -754,6 +904,12 @@ export function createApiApp() {
             .where(and(eq(aiCakes.userId, req.auth.userId), eq(aiCakes.deletedByUser, false)))
             .orderBy(desc(aiCakes.createdAt))
             .limit(30),
+          db
+            .select()
+            .from(readyCakeEditRequests)
+            .where(eq(readyCakeEditRequests.userId, req.auth.userId))
+            .orderBy(desc(readyCakeEditRequests.createdAt))
+            .limit(40),
         ]);
         userCart = cartRows;
         userOrders = orderRows.map(({ adminNote: _adminNote, attachmentsJson: _atts, ...safeOrd }) => safeOrd);
@@ -761,6 +917,16 @@ export function createApiApp() {
           ...c,
           matchedRestaurantName: c.matchedRestaurantId ? restNameMap.get(c.matchedRestaurantId) || null : null,
         }));
+        userReadyCakeRequests = readyReqRows.map((rr) => {
+          const p = prodByIdMap.get(rr.productId);
+          return {
+            ...rr,
+            productName: p?.name || `Mahsulot #${rr.productId}`,
+            productImage: p?.imageUrl || null,
+            productBasePrice: p?.price ?? null,
+            restaurantName: rr.restaurantId ? restNameMap.get(rr.restaurantId) || null : null,
+          };
+        });
       }
 
       res.json({
@@ -771,6 +937,7 @@ export function createApiApp() {
         cartItems: userCart,
         orders: userOrders,
         aiCakes: userAiCakes,
+        readyCakeRequests: userReadyCakeRequests,
         syncedAt: new Date().toISOString(),
       });
     } catch (error) {
@@ -807,7 +974,7 @@ export function createApiApp() {
       let rows = await db
         .select()
         .from(products)
-        .where(eq(products.isActive, true))
+        .where(and(eq(products.isActive, true), eq(products.isDraft, false)))
         .orderBy(products.id);
 
       const targetGender = typeof req.query.targetGender === "string" ? req.query.targetGender : "all";
@@ -817,7 +984,7 @@ export function createApiApp() {
         rows = rows.filter((p) => matchesGiftAudience(p, targetGender, targetRecipient));
       }
 
-      res.json({ products: rows, dbConnected: true });
+      res.json({ products: rows.map(sanitizeProductForStorefront), dbConnected: true });
     } catch (error) {
       console.error("Products query error:", error);
       res.status(500).json({ error: "Mahsulotlarni yuklab bo'lmadi." });
@@ -2407,6 +2574,351 @@ export function createApiApp() {
       res.status(status).json({ error: error?.message || "Restoranga ariza yuborib bo'lmadi." });
     }
   });
+
+  // Ready-made Cake Customization & Delivery Request ("Tayyor tortni tahrirlashga ariza berish")
+  app.post("/api/ready-cake-requests", requireAuth, quoteSubmitLimiter, async (req: AuthenticatedRequest, res) => {
+    try {
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userId = req.auth!.userId;
+
+      const productId = Number(req.body?.productId);
+      if (!Number.isInteger(productId) || productId <= 0) {
+        return res.status(400).json({ error: "Mahsulot ID noto'g'ri." });
+      }
+
+      const recipientFor = String(req.body?.recipientFor || "").trim().slice(0, 80);
+      if (recipientFor.length < 2) {
+        return res.status(400).json({ error: "Tort kimga yasatilishini kiriting." });
+      }
+
+      const changesRequested = String(req.body?.changesRequested || "").trim().slice(0, 800);
+      if (changesRequested.length < 4) {
+        return res.status(400).json({ error: "Qanday tahrir yoki bezak kerakligini batafsil yozing." });
+      }
+
+      const customInscription =
+        typeof req.body?.customInscription === "string" && req.body.customInscription.trim()
+          ? req.body.customInscription.trim().slice(0, 80)
+          : null;
+      if (customInscription) {
+        const inscCheck = validateConfectioneryPrompt({ inscriptionText: customInscription });
+        if (!inscCheck.ok) {
+          return res.status(400).json({ error: inscCheck.error });
+        }
+      }
+
+      const flavorNote =
+        typeof req.body?.flavorNote === "string" && req.body.flavorNote.trim()
+          ? req.body.flavorNote.trim().slice(0, 120)
+          : null;
+      const sizeWeightNote =
+        typeof req.body?.sizeWeightNote === "string" && req.body.sizeWeightNote.trim()
+          ? req.body.sizeWeightNote.trim().slice(0, 80)
+          : null;
+
+      const deliveryRequested = req.body?.deliveryRequested !== false;
+      const deliveryAddress =
+        typeof req.body?.deliveryAddress === "string" && req.body.deliveryAddress.trim()
+          ? req.body.deliveryAddress.trim().slice(0, 260)
+          : null;
+      const deliveryPhone =
+        typeof req.body?.deliveryPhone === "string" && req.body.deliveryPhone.trim()
+          ? req.body.deliveryPhone.trim().slice(0, 40)
+          : null;
+
+      if (deliveryRequested && (!deliveryAddress || deliveryAddress.length < 4)) {
+        return res.status(400).json({ error: "Yetkazish manzilini to'liq kiriting." });
+      }
+      if (deliveryRequested && (!deliveryPhone || deliveryPhone.replace(/\D/g, "").length < 7)) {
+        return res.status(400).json({ error: "Aloqa telefon raqamini kiriting." });
+      }
+
+      const rawLat = req.body?.latitude;
+      const rawLng = req.body?.longitude;
+      const latitude =
+        rawLat !== undefined && rawLat !== null && rawLat !== "" && Number.isFinite(Number(rawLat))
+          ? Math.max(-90, Math.min(90, Number(rawLat)))
+          : null;
+      const longitude =
+        rawLng !== undefined && rawLng !== null && rawLng !== "" && Number.isFinite(Number(rawLng))
+          ? Math.max(-180, Math.min(180, Number(rawLng)))
+          : null;
+
+      const prodRows = await db
+        .select()
+        .from(products)
+        .where(and(eq(products.id, productId), eq(products.isActive, true), eq(products.isDraft, false)))
+        .limit(1);
+      if (!prodRows.length) {
+        return res.status(404).json({ error: "Mahsulot topilmadi yoki sotuvda emas." });
+      }
+      const product = prodRows[0];
+
+      let restRow: typeof restaurants.$inferSelect | null = null;
+      if (product.restaurantId) {
+        const rRows = await db.select().from(restaurants).where(eq(restaurants.id, product.restaurantId)).limit(1);
+        restRow = rRows[0] || null;
+      } else if (product.seller) {
+        const rRows = await db
+          .select()
+          .from(restaurants)
+          .where(sql`lower(${restaurants.name}) = ${product.seller.trim().toLowerCase()}`)
+          .limit(1);
+        restRow = rRows[0] || null;
+      }
+
+      const inserted = await db
+        .insert(readyCakeEditRequests)
+        .values({
+          userId,
+          productId: product.id,
+          restaurantId: restRow?.id ?? product.restaurantId ?? null,
+          recipientFor,
+          customInscription,
+          flavorNote,
+          sizeWeightNote,
+          changesRequested,
+          deliveryRequested,
+          deliveryAddress,
+          deliveryPhone,
+          latitude,
+          longitude,
+          status: "pending",
+        })
+        .returning();
+
+      const created = inserted[0];
+      await db.insert(auditLogs).values({
+        actor: `User #${userId}`,
+        action: "ready_cake_edit_requested",
+        entityType: "ready_cake_edit_requests",
+        entityId: String(created.id),
+        details: `${product.name} → Kimga: ${recipientFor}${deliveryRequested ? " (Yetkazish so'raldi)" : ""}`,
+      });
+
+      if (isTelegramConfigured()) {
+        const origin = getOriginFromReq(req);
+        const targetIds = new Set<string>(getEnvAdminTelegramIds());
+        if (restRow?.ownerTelegramId) {
+          targetIds.add(restRow.ownerTelegramId.trim());
+        }
+        const msg =
+          `🎂 <b>Tayyor Tortni Tahrirlash Arizasi #${created.id}</b>\n\n` +
+          `🍰 Mahsulot: <b>${escapeTelegramHtml(product.name)}</b>\n` +
+          `🎯 Kimga yasatiladi: <b>${escapeTelegramHtml(recipientFor)}</b>\n` +
+          (customInscription ? `✍️ Yozuv: <i>${escapeTelegramHtml(customInscription)}</i>\n` : "") +
+          (flavorNote ? `🍓 Ta'm / Tarkib: ${escapeTelegramHtml(flavorNote)}\n` : "") +
+          (sizeWeightNote ? `📏 Hajm / Vazn: ${escapeTelegramHtml(sizeWeightNote)}\n` : "") +
+          `🛠 Tahrir talablari: ${escapeTelegramHtml(changesRequested)}\n` +
+          (deliveryRequested
+            ? `🚚 Yetkazish: <b>${escapeTelegramHtml(deliveryAddress || "-")}</b> (${escapeTelegramHtml(deliveryPhone || "-")})`
+            : `🏪 Olib ketish (Samoviyvoz)`) +
+          (origin ? `\n\n🔗 Hamkor kabineti: ${origin}/partner-portal` : "");
+
+        for (const tgId of targetIds) {
+          if (!tgId) continue;
+          await sendTelegramMessage(tgId, msg).catch(() => {});
+        }
+      }
+
+      res.json({
+        request: {
+          ...created,
+          productName: product.name,
+          productImage: product.imageUrl,
+          productBasePrice: product.price,
+          restaurantName: restRow?.name || product.seller || null,
+        },
+      });
+    } catch (error) {
+      console.error("Ready cake edit request error:", error);
+      res.status(500).json({ error: "Tahrirlash arizasini yuborib bo'lmadi." });
+    }
+  });
+
+  app.get("/api/ready-cake-requests", requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const userId = req.auth!.userId;
+      const rows = await db
+        .select()
+        .from(readyCakeEditRequests)
+        .where(eq(readyCakeEditRequests.userId, userId))
+        .orderBy(desc(readyCakeEditRequests.createdAt))
+        .limit(50);
+
+      const prodIds = Array.from(new Set(rows.map((r) => r.productId)));
+      const restIds = Array.from(
+        new Set(rows.map((r) => r.restaurantId).filter((id): id is number => typeof id === "number" && id > 0))
+      );
+
+      const [prodRows, restRows] = await Promise.all([
+        prodIds.length > 0 ? db.select().from(products).where(inArray(products.id, prodIds)) : Promise.resolve([]),
+        restIds.length > 0
+          ? db.select({ id: restaurants.id, name: restaurants.name }).from(restaurants).where(inArray(restaurants.id, restIds))
+          : Promise.resolve([]),
+      ]);
+
+      const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+      const restMap = new Map(restRows.map((r) => [r.id, r.name]));
+
+      res.json({
+        requests: rows.map((r) => {
+          const p = prodMap.get(r.productId);
+          return {
+            ...r,
+            productName: p?.name || `Mahsulot #${r.productId}`,
+            productImage: p?.imageUrl || null,
+            productBasePrice: p?.price ?? null,
+            restaurantName: r.restaurantId ? restMap.get(r.restaurantId) || null : null,
+          };
+        }),
+      });
+    } catch (error) {
+      console.error("Load ready cake requests error:", error);
+      res.status(500).json({ error: "Tahrirlash arizalarini yuklab bo'lmadi." });
+    }
+  });
+
+  app.post(
+    "/api/ready-cake-requests/:id/confirm-delivery",
+    requireAuth,
+    checkoutLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const reqId = Number(req.params.id);
+        if (!Number.isInteger(reqId) || reqId <= 0) {
+          return res.status(400).json({ error: "Noto'g'ri ariza ID." });
+        }
+        await ensureDatabaseReady();
+        const db = getDb();
+        const userId = req.auth!.userId;
+
+        const rows = await db
+          .select()
+          .from(readyCakeEditRequests)
+          .where(and(eq(readyCakeEditRequests.id, reqId), eq(readyCakeEditRequests.userId, userId)))
+          .limit(1);
+        if (!rows.length) {
+          return res.status(404).json({ error: "Ariza topilmadi." });
+        }
+        const editReq = rows[0];
+        if (editReq.orderId) {
+          return res.status(409).json({ error: "Ushbu ariza bo'yicha buyurtma allaqachon rasmiylashtirilgan." });
+        }
+        if (editReq.status === "rejected") {
+          return res.status(400).json({ error: "Rad etilgan arizani buyurtmaga aylantirib bo'lmaydi." });
+        }
+
+        const [prodRows, userRows, settings] = await Promise.all([
+          db.select().from(products).where(eq(products.id, editReq.productId)).limit(1),
+          db.select().from(users).where(eq(users.id, userId)).limit(1),
+          getCanonicalStoreSettings(db),
+        ]);
+        const prod = prodRows[0];
+        const user = userRows[0];
+        if (!prod || !user) {
+          return res.status(404).json({ error: "Mahsulot yoki foydalanuvchi topilmadi." });
+        }
+
+        const basePrice = Math.max(1000, Math.min(MAX_MONEY_UZS, Number(editReq.quotedPrice || prod.price)));
+        const deliverySpeed = editReq.deliveryRequested ? "medium" : "pickup";
+        const { deliveryFee, serviceFee } = computeAuthoritativeOrderCharges({
+          subtotalAmount: basePrice,
+          deliverySpeed,
+          freeDeliveryThreshold: Number(settings?.freeDeliveryThreshold ?? 200000),
+          expressDeliveryFee: Number(settings?.expressDeliveryFee ?? 35000),
+          standardDeliveryFee: Number(settings?.standardDeliveryFee ?? settings?.deliveryFee ?? 15000),
+          slowDeliveryFee: Number(settings?.slowDeliveryFee ?? 8000),
+          scheduledDeliveryFee: Number(settings?.scheduledDeliveryFee ?? 12000),
+          serviceFeePercent: Number(settings?.serviceFeePercent ?? 5),
+          serviceFeeMax: Number(settings?.serviceFeeMax ?? 35000),
+        });
+
+        const totalAmount = basePrice + deliveryFee + serviceFee;
+        const orderNumber = `SW-${Math.floor(100000 + crypto.randomInt(900000))}`;
+        const deliveryAddress =
+          (typeof req.body?.deliveryAddress === "string" && req.body.deliveryAddress.trim()) ||
+          editReq.deliveryAddress ||
+          user.address ||
+          "Toshkent sh.";
+        const phone =
+          (typeof req.body?.phone === "string" && req.body.phone.trim()) ||
+          editReq.deliveryPhone ||
+          user.phone ||
+          null;
+
+        const insertedOrder = await db
+          .insert(orders)
+          .values({
+            orderNumber,
+            userId,
+            restaurantId: editReq.restaurantId ?? prod.restaurantId ?? null,
+            itemsJson: [
+              {
+                productId: prod.id,
+                name: `${prod.name} (Tahrir: ${editReq.recipientFor})`,
+                quantity: 1,
+                unitPrice: basePrice,
+                image: prod.imageUrl,
+              },
+            ],
+            subtotalAmount: basePrice,
+            deliverySpeed,
+            deliveryFee,
+            serviceFee,
+            totalAmount,
+            status: "pending",
+            paymentMethod: "Naqd / Kuryer",
+            paymentStatus: "pending",
+            cakeInscription: editReq.customInscription || null,
+            deliveryAddress: deliveryAddress.slice(0, 260),
+            phone: phone ? phone.slice(0, 40) : null,
+            customerNote: `Tayyor tort tahriri #${editReq.id}: ${editReq.changesRequested}`,
+          })
+          .returning();
+
+        const createdOrder = insertedOrder[0];
+        const updatedReq = await db
+          .update(readyCakeEditRequests)
+          .set({
+            status: "accepted",
+            orderId: createdOrder.id,
+            updatedAt: new Date(),
+          })
+          .where(eq(readyCakeEditRequests.id, editReq.id))
+          .returning();
+
+        if (isTelegramConfigured() && editReq.restaurantId) {
+          const restRows = await db.select().from(restaurants).where(eq(restaurants.id, editReq.restaurantId)).limit(1);
+          const rest = restRows[0];
+          if (rest?.ownerTelegramId) {
+            await sendTelegramMessage(
+              rest.ownerTelegramId,
+              `✅ <b>Mijoz Yetkazishni Tasdiqladi!</b>\n\n` +
+                `🧾 Buyurtma: <b>${escapeTelegramHtml(orderNumber)}</b>\n` +
+                `🎂 Tort: <b>${escapeTelegramHtml(prod.name)}</b>\n` +
+                `🎯 Kimga: <b>${escapeTelegramHtml(editReq.recipientFor)}</b>\n` +
+                `💰 Jami: <b>${totalAmount.toLocaleString()} so'm</b>\n` +
+                `📍 Manzil: ${escapeTelegramHtml(deliveryAddress)}\n` +
+                `📞 Tel: ${escapeTelegramHtml(phone || "-")}`
+            ).catch(() => {});
+          }
+        }
+
+        const safeOrder = (({ adminNote: _a, attachmentsJson: _atts, ...safe }) => safe)(createdOrder as any);
+        res.json({ order: safeOrder, request: updatedReq[0] });
+      } catch (error) {
+        console.error("Confirm ready cake delivery error:", error);
+        res.status(500).json({ error: "Yetkazish buyurtmasini tasdiqlab bo'lmadi." });
+      }
+    }
+  );
 
   // Partner Restaurant Owner Portal (authenticated user who owns a restaurant in DB)
   app.get("/api/partner/quotes", requireAuth, async (req: AuthenticatedRequest, res) => {

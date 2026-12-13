@@ -59,7 +59,10 @@ import { toSafeHref } from "../lib/safeUrl";
 import AiCakeStudioWizard from "./AiCakeStudioWizard";
 import BirthdayRemindersCard from "./BirthdayRemindersCard";
 import CakeDesignerPreview from "./CakeDesignerPreview";
-import ProductDetailView, { BrandNavigationTarget } from "./ProductDetailView";
+import ProductDetailView, {
+  BrandNavigationTarget,
+  ReadyCakeRequestSubmitPayload,
+} from "./ProductDetailView";
 import RestaurantPortfolioView from "./RestaurantPortfolioView";
 import type {
   ActiveCheckoutPromo,
@@ -73,6 +76,7 @@ import type {
   OrderEntry,
   PartnerRestaurant,
   Product,
+  ReadyCakeEditRequestRecord,
   ReviewRecord,
   StoreSettingsData,
 } from "../types/storefront";
@@ -317,6 +321,11 @@ export interface DesktopStorefrontProps {
   onOrderAiCakeAtStore: (restaurantId: number | null, restaurantName: string) => void;
   onOpenGiftChat: () => void;
   openCartSignal?: number;
+  readyCakeRequests?: ReadyCakeEditRequestRecord[];
+  defaultDeliveryPhone?: string;
+  defaultDeliveryAddress?: string;
+  onSubmitReadyCakeRequest?: (payload: ReadyCakeRequestSubmitPayload) => Promise<boolean>;
+  onConfirmReadyCakeDelivery?: (requestId: number) => Promise<void>;
 }
 
 export default function DesktopStorefront(props: DesktopStorefrontProps) {
@@ -528,6 +537,11 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     onOrderAiCakeAtStore,
     onOpenGiftChat,
     openCartSignal = 0,
+    readyCakeRequests = [],
+    defaultDeliveryPhone = "",
+    defaultDeliveryAddress = "",
+    onSubmitReadyCakeRequest,
+    onConfirmReadyCakeDelivery,
   } = props;
 
   const minCustomAiDeliveryMinutes =
@@ -728,7 +742,19 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               </span>
             </div>
             <h3 className="mt-2 text-[17px] font-semibold text-[#23140B] leading-snug line-clamp-1">
-              {p.name}
+              <a
+                href={`/product/${p.id}`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                    e.stopPropagation();
+                    return;
+                  }
+                  e.preventDefault();
+                }}
+                className="hover:underline focus:outline-none"
+              >
+                {p.name}
+              </a>
             </h3>
             <p className="mt-1.5 text-[13px] text-[#6E5647] tabular-nums">
               {p.rating} ★ · {p.weight || "1.0 kg"} · {p.prepTime || "35 daq"}
@@ -1966,21 +1992,25 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                               >
                                 {isSelected ? "Tanlangan ✓" : "Mahsulotlar"}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() =>
+                              <a
+                                href={`/partner-store/${encodeURIComponent(r.slug || String(r.id))}`}
+                                onClick={(e) => {
+                                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                                    return;
+                                  }
+                                  e.preventDefault();
                                   onOpenRestaurantPortfolio({
                                     restaurantId: r.id,
                                     sellerName: r.name,
                                     sellerLogoUrl: r.logoUrl,
                                     sellerVerified: r.isVerified,
-                                  })
-                                }
+                                  });
+                                }}
                                 className="py-2 px-2.5 rounded-xl bg-white hover:bg-[#FAF6F0] text-[#4B2510] border border-[#D8C9B8] text-[12px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition"
                               >
                                 <span>Portfolio</span>
                                 <ArrowRight className="w-3.5 h-3.5" />
-                              </button>
+                              </a>
                             </div>
                           </div>
                         </div>
@@ -4173,6 +4203,11 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               allProducts={productsList}
               reviewsList={reviewsList}
               storeSettings={storeSettings}
+              readyCakeRequests={readyCakeRequests}
+              defaultPhone={defaultDeliveryPhone}
+              defaultAddress={defaultDeliveryAddress}
+              onSubmitReadyCakeRequest={onSubmitReadyCakeRequest}
+              onConfirmReadyCakeDelivery={onConfirmReadyCakeDelivery}
               isDesktop={true}
               isFavorite={Boolean(favorites[detailProduct.id])}
               favorites={favorites}
@@ -4294,6 +4329,42 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               </a>
             )}
             <div className="flex flex-wrap gap-3 pt-1">
+              <a
+                href="/katalog"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  setActiveTab("search");
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="text-amber-200 hover:text-white underline text-[12.5px]"
+              >
+                Katalog
+              </a>
+              <a
+                href="/ai-tort"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  setActiveTab("ai_cake");
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="text-amber-200 hover:text-white underline text-[12.5px]"
+              >
+                AI Tort Dizayni
+              </a>
+              <a
+                href="/restoranlar"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  setActiveTab("restaurants");
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="text-amber-200 hover:text-white underline text-[12.5px]"
+              >
+                Qandolatxonalar
+              </a>
               <button
                 type="button"
                 onClick={openPromoModal}

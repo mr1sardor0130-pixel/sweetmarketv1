@@ -24,6 +24,7 @@ import {
   Menu,
   MessageSquare,
   Minus,
+  Navigation,
   Package,
   Phone,
   Plus,
@@ -42,12 +43,20 @@ import {
   Truck,
   UserCheck,
   Wallet,
+  Wand2,
   X,
 } from "lucide-react";
 import { toSafeHref, toSafeTelHref } from "../lib/safeUrl";
 import { triggerSecurityLockdown } from "../lib/securityLockdownClient";
 import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
 import { GIFT_RECIPIENT_OPTIONS, PRODUCT_GENDER_OPTIONS } from "../lib/cakeRules";
+import {
+  computeCustomerPrice,
+  normalizeMarkupType,
+  ProductMarkupType,
+} from "../lib/pricing";
+import RealInteractiveMap from "./RealInteractiveMap";
+import type { ReadyCakeEditRequestRecord } from "../types/storefront";
 import {
   downloadProfessionalCsv,
   formatDeliverySpeedUz,
@@ -60,6 +69,7 @@ type PartnerSection =
   | "overview"
   | "products"
   | "quotes"
+  | "readyRequests"
   | "orders"
   | "finance"
   | "reviews"
@@ -85,10 +95,11 @@ const SECTION_TITLES: Record<PartnerSection, string> = {
   overview: "Brend & Statistika",
   products: "Mahsulotlar va Kategoriyalar",
   quotes: "AI Tort Arizalari",
+  readyRequests: "Tayyor Tort Tahriri",
   orders: "Buyurtmalar (Zakazlar)",
   finance: "Moliya va To'lovlar",
   reviews: "Mijozlar Sharhlari",
-  systems: "Tizimlar va Yetkazish",
+  systems: "Tizimlar va Xarita",
   profile: "Profil va Xavfsizlik",
 };
 
@@ -192,6 +203,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const [products, setProducts] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [quotes, setQuotes] = useState<any[]>([]);
+  const [readyCakeRequests, setReadyCakeRequests] = useState<ReadyCakeEditRequestRecord[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
   const [payouts, setPayouts] = useState<any[]>([]);
   const [partnerReviews, setPartnerReviews] = useState<any[]>([]);
@@ -212,27 +224,37 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const [isSubmittingBrand, setIsSubmittingBrand] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
 
-  // Products & Categories state
+  // Products & Categories state (Inline Editor — No Popups)
   const [productSearch, setProductSearch] = useState("");
   const [productCatFilter, setProductCatFilter] = useState("Barchasi");
+  const [productStatusFilter, setProductStatusFilter] = useState<
+    "all" | "active" | "draft" | "pending_review"
+  >("all");
   const [productViewMode, setProductViewMode] = useState<"table" | "grid">("table");
   const [newCategoryName, setNewCategoryName] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
-  const [showProductModal, setShowProductModal] = useState(false);
+  const [showInlineProductEditor, setShowInlineProductEditor] = useState(false);
   const [editingProduct, setEditingProduct] = useState<any | null>(null);
+  const [savingProduct, setSavingProduct] = useState(false);
   const [prodForm, setProdForm] = useState({
     name: "",
     category: "Tortlar",
-    price: "150000",
+    partnerPrice: "150000",
+    markupType: "none" as ProductMarkupType,
+    markupValue: "0",
+    pricingStatus: "pending_review",
     weight: "1.0 kg",
     prepTime: "45 daqiqa",
     stock: "20",
     imageUrl: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+    galleryImages: [] as string[],
+    galleryUrlInput: "",
     description: "",
     tagsText: "Halol, Yangi pishirilgan",
     targetGender: "unisex",
     targetRecipients: ["all"] as string[],
     isSpecialOffer: false,
+    isDraft: false,
     isActive: true,
   });
 
@@ -241,6 +263,15 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const [quotePrices, setQuotePrices] = useState<Record<number, string>>({});
   const [quotePreps, setQuotePreps] = useState<Record<number, string>>({});
   const [quoteNotes, setQuoteNotes] = useState<Record<number, string>>({});
+
+  // Ready-made Cake Customization Request Filters & Inputs
+  const [readyReqFilter, setReadyReqFilter] = useState<
+    "all" | "pending" | "quoted" | "accepted" | "rejected"
+  >("all");
+  const [readyReqPrices, setReadyReqPrices] = useState<Record<number, string>>({});
+  const [readyReqPreps, setReadyReqPreps] = useState<Record<number, string>>({});
+  const [readyReqNotes, setReadyReqNotes] = useState<Record<number, string>>({});
+  const [respondingReadyReqId, setRespondingReadyReqId] = useState<number | null>(null);
 
   // Orders Filter & Detail Drawer
   const [orderFilter, setOrderFilter] = useState<
@@ -256,11 +287,14 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const [systemsForm, setSystemsForm] = useState({
     workingHours: "09:00 – 22:00",
     isAcceptingOrders: true,
+    acceptsCustomAiCakes: true,
     minOrderAmount: "50000",
     prepCapacity: "15",
     phone: "",
     address: "",
     pickupAddressNote: "",
+    latitude: null as number | null,
+    longitude: null as number | null,
     selfDeliveryEnabled: true,
     customDeliveryHoursMin: "3",
     specialtiesText: "",
@@ -311,6 +345,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const logoFileRef = useRef<HTMLInputElement | null>(null);
   const bannerFileRef = useRef<HTMLInputElement | null>(null);
   const productFileRef = useRef<HTMLInputElement | null>(null);
+  const productGalleryFileRef = useRef<HTMLInputElement | null>(null);
+  const productEditorRef = useRef<HTMLFormElement | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -355,11 +391,20 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
       setSystemsForm({
         workingHours: data.restaurant.workingHours || "09:00 – 22:00",
         isAcceptingOrders: data.restaurant.isAcceptingOrders !== false,
+        acceptsCustomAiCakes: data.restaurant.acceptsCustomAiCakes !== false,
         minOrderAmount: String(data.restaurant.minOrderAmount ?? 50000),
         prepCapacity: String(data.restaurant.prepCapacity ?? 15),
         phone: data.restaurant.phone || "",
         address: data.restaurant.address || "",
         pickupAddressNote: data.restaurant.pickupAddressNote || "",
+        latitude:
+          data.restaurant.latitude !== null && data.restaurant.latitude !== undefined
+            ? Number(data.restaurant.latitude)
+            : null,
+        longitude:
+          data.restaurant.longitude !== null && data.restaurant.longitude !== undefined
+            ? Number(data.restaurant.longitude)
+            : null,
         selfDeliveryEnabled: data.restaurant.selfDeliveryEnabled !== false,
         customDeliveryHoursMin: String(data.restaurant.customDeliveryHoursMin ?? 3),
         specialtiesText: Array.isArray(data.restaurant.specialties)
@@ -390,6 +435,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     setProducts(Array.isArray(data.products) ? data.products : []);
     setCategories(Array.isArray(data.categories) ? data.categories : []);
     setQuotes(Array.isArray(data.quotes) ? data.quotes : []);
+    setReadyCakeRequests(Array.isArray(data.readyCakeRequests) ? data.readyCakeRequests : []);
     setOrders(Array.isArray(data.orders) ? data.orders : []);
     setPayouts(Array.isArray(data.payouts) ? data.payouts : []);
     setPartnerReviews(Array.isArray(data.reviews) ? data.reviews : []);
@@ -415,12 +461,12 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
 
   // Silent background auto-polling (~12s) for live incoming orders & AI cake quotes
   useEffect(() => {
-    if (!authenticated || !autoRefreshEnabled || showProductModal || selectedOrder) return;
+    if (!authenticated || !autoRefreshEnabled || showInlineProductEditor || selectedOrder) return;
     const timer = setInterval(() => {
       refreshWorkspace(true);
     }, 12000);
     return () => clearInterval(timer);
-  }, [authenticated, autoRefreshEnabled, showProductModal, selectedOrder, activeSlug]);
+  }, [authenticated, autoRefreshEnabled, showInlineProductEditor, selectedOrder, activeSlug]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1019,36 +1065,52 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     }
   };
 
-  const openNewProductModal = () => {
+  const openNewProductForm = () => {
+    setSection("products");
     setEditingProduct(null);
     setProdForm({
       name: "",
       category: categories[0]?.name || "Tortlar",
-      price: "150000",
+      partnerPrice: "150000",
+      markupType: "none",
+      markupValue: "0",
+      pricingStatus: "pending_review",
       weight: "1.0 kg",
       prepTime: "45 daqiqa",
       stock: "20",
       imageUrl: "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+      galleryImages: [],
+      galleryUrlInput: "",
       description: "",
       tagsText: "Halol, Yangi pishirilgan",
       targetGender: "unisex",
       targetRecipients: ["all"],
       isSpecialOffer: false,
+      isDraft: false,
       isActive: true,
     });
-    setShowProductModal(true);
+    setShowInlineProductEditor(true);
+    setTimeout(() => {
+      productEditorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
   };
 
-  const openEditProductModal = (p: any) => {
+  const openEditProductForm = (p: any) => {
+    setSection("products");
     setEditingProduct(p);
     setProdForm({
       name: p.name || "",
       category: p.category || "Tortlar",
-      price: String(p.price || 150000),
+      partnerPrice: String(p.partnerPrice ?? p.price ?? 150000),
+      markupType: normalizeMarkupType(p.markupType),
+      markupValue: String(p.markupValue ?? 0),
+      pricingStatus: p.pricingStatus || "approved",
       weight: p.weight || "1.0 kg",
       prepTime: p.prepTime || "45 daqiqa",
       stock: String(p.stock ?? 20),
       imageUrl: p.imageUrl || "",
+      galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
+      galleryUrlInput: "",
       description: p.description || "",
       tagsText: Array.isArray(p.tags) ? p.tags.join(", ") : "Halol, Yangi pishirilgan",
       targetGender: p.targetGender || "unisex",
@@ -1057,9 +1119,13 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
           ? p.targetRecipients
           : ["all"],
       isSpecialOffer: Boolean(p.isSpecialOffer),
-      isActive: p.isActive !== false,
+      isDraft: Boolean(p.isDraft),
+      isActive: Boolean(p.isDraft) ? false : p.isActive !== false,
     });
-    setShowProductModal(true);
+    setShowInlineProductEditor(true);
+    setTimeout(() => {
+      productEditorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
   };
 
   const updateQuickStock = async (prod: any, delta: number) => {
@@ -1111,6 +1177,62 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     }
   };
 
+  const toggleQuickCustomAiCakes = async () => {
+    if (!restaurant) return;
+    const nextVal = !(restaurant.acceptsCustomAiCakes !== false);
+    try {
+      const res = await partnerFetch("/api/partner/portal/systems", {
+        method: "PATCH",
+        body: JSON.stringify({ acceptsCustomAiCakes: nextVal }),
+      });
+      if (res.restaurant) {
+        setRestaurant(res.restaurant);
+        setSystemsForm((p) => ({ ...p, acceptsCustomAiCakes: nextVal }));
+      }
+      showToast(
+        nextVal
+          ? "AI maxsus tort buyurtmalari YOQILDI!"
+          : "AI maxsus tort buyurtmalari O'CHIRILDI (faqat tayyor katalog)"
+      );
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  };
+
+  const handleRespondReadyCakeRequest = async (
+    reqId: number,
+    action: "quote" | "reject" | "preparing" | "delivering" | "completed"
+  ) => {
+    setRespondingReadyReqId(reqId);
+    try {
+      const payload: Record<string, unknown> = {
+        action,
+        partnerNote: readyReqNotes[reqId] || undefined,
+      };
+      if (action === "quote") {
+        payload.quotedPrice = Number(readyReqPrices[reqId] || 0);
+        payload.partnerPrepTime = readyReqPreps[reqId] || "2–3 soat";
+      }
+      await partnerFetch(`/api/partner/portal/ready-cake-requests/${reqId}/respond`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      const toastMap: Record<string, string> = {
+        quote: "Narx taklifi mijozga yuborildi!",
+        reject: "Ariza rad etildi",
+        preparing: "Holat: Tayyorlanmoqda",
+        delivering: "Holat: Yetkazishga chiqdi",
+        completed: "Buyurtma yakunlandi!",
+      };
+      showToast(toastMap[action] || "Yangilandi!");
+      await refreshWorkspace(true);
+    } catch (err: any) {
+      showToast(err.message);
+    } finally {
+      setRespondingReadyReqId(null);
+    }
+  };
+
   const copyCourierDispatch = (ord: any) => {
     const itemsLine = (ord.itemsJson || [])
       .map((i: any) => `• ${i.name} × ${i.quantity}`)
@@ -1137,14 +1259,36 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const portalUrl =
     typeof window !== "undefined" ? `${window.location.origin}/${restaurant?.slug || slug}` : `/${slug}`;
 
+  const prodFormPricingPreview = useMemo(() => {
+    return computeCustomerPrice({
+      partnerPrice: Number(prodForm.partnerPrice || 0),
+      markupType: prodForm.markupType,
+      markupValue: Number(prodForm.markupValue || 0),
+    });
+  }, [prodForm.partnerPrice, prodForm.markupType, prodForm.markupValue]);
+
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
       const matchesCat = productCatFilter === "Barchasi" || p.category === productCatFilter;
       const q = productSearch.toLowerCase().trim();
       const matchesSearch = !q || String(p.name || "").toLowerCase().includes(q);
-      return matchesCat && matchesSearch;
+      if (!matchesCat || !matchesSearch) return false;
+      if (productStatusFilter === "draft") return Boolean(p.isDraft);
+      if (productStatusFilter === "active") return !p.isDraft && Boolean(p.isActive);
+      if (productStatusFilter === "pending_review") return p.pricingStatus === "pending_review";
+      return true;
     });
-  }, [products, productCatFilter, productSearch]);
+  }, [products, productCatFilter, productSearch, productStatusFilter]);
+
+  const filteredReadyRequests = useMemo(() => {
+    return readyCakeRequests.filter((r) => {
+      if (readyReqFilter === "all") return true;
+      if (readyReqFilter === "accepted") {
+        return ["accepted", "preparing", "delivering", "completed"].includes(r.status);
+      }
+      return r.status === readyReqFilter;
+    });
+  }, [readyCakeRequests, readyReqFilter]);
 
   const filteredQuotes = useMemo(() => {
     return quotes.filter((q) => {
@@ -1902,6 +2046,26 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
           e.target.value = "";
         }}
       />
+      <input
+        ref={productGalleryFileRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={async (e) => {
+          const files = Array.from(e.target.files || []).slice(0, 8);
+          for (const f of files) {
+            const url = await uploadImage(f, "product");
+            if (url) {
+              setProdForm((p) => {
+                if (p.galleryImages.includes(url) || p.galleryImages.length >= 8) return p;
+                return { ...p, galleryImages: [...p.galleryImages, url] };
+              });
+            }
+          }
+          e.target.value = "";
+        }}
+      />
 
       {sidebarOpen && (
         <div
@@ -1968,6 +2132,12 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 icon: Sparkles,
                 badge: Number(stats.pendingQuotes || 0),
               },
+              {
+                id: "readyRequests",
+                label: "Tayyor Tort Tahriri",
+                icon: Wand2,
+                badge: Number(stats.pendingReadyCakeRequests || 0),
+              },
               { id: "products", label: "Mahsulotlar", icon: Package, badge: products.length },
               { id: "finance", label: "Moliya & To'lovlar", icon: Wallet, badge: 0 },
               {
@@ -1976,7 +2146,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 icon: MessageSquare,
                 badge: partnerReviews.length,
               },
-              { id: "systems", label: "Tizimlar", icon: Settings, badge: 0 },
+              { id: "systems", label: "Tizimlar & Xarita", icon: Settings, badge: 0 },
               { id: "profile", label: "Profil & Xavfsizlik", icon: ShieldCheck, badge: 0 },
             ].map((item) => {
               const Icon = item.icon;
@@ -2123,7 +2293,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </button>
             <button
               type="button"
-              onClick={openNewProductModal}
+              onClick={openNewProductForm}
               className="min-h-[40px] px-3 sm:px-4 py-2 text-xs font-semibold text-white bg-[#4B2510] hover:bg-[#3B1B0B] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -2202,13 +2372,40 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <div className="px-3 py-1.5 rounded-lg bg-[#FAF8F5] border border-[#E6DFD6] tabular-nums">
-                      <span className="text-[#8A6D5B]">O&apos;zimiz yetkazish: </span>
-                      <span className="font-bold text-[#23140B]">
-                        {adminStandard.selfDeliveryMinHours}–{adminStandard.selfDeliveryStandardHoursMax} soat / {adminStandard.selfDeliveryMaxDays} kun
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={toggleQuickCustomAiCakes}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                        restaurant.acceptsCustomAiCakes !== false
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
+                          : "bg-stone-100 border-stone-200 text-stone-700 hover:bg-stone-200"
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        AI Maxsus Tort:{" "}
+                        {restaurant.acceptsCustomAiCakes !== false ? "YONIQ" : "O'CHIQ"}
                       </span>
-                    </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSection("systems")}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                        restaurant.latitude != null && restaurant.longitude != null
+                          ? "bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100"
+                          : "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
+                      }`}
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span>
+                        {restaurant.latitude != null && restaurant.longitude != null
+                          ? "Xarita ulangan ✓"
+                          : "Xarita belgilash"}
+                      </span>
+                    </button>
+
                     {adminStandard.pickupBonusAmount > 0 && (
                       <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold tabular-nums">
                         Olib ketish bonusi: +{adminStandard.pickupBonusAmount.toLocaleString()} so&apos;m
@@ -2668,94 +2865,572 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 </form>
               </div>
 
-              {/* Search, View Switcher & Add Button */}
-              <div className="bg-white border border-[#E6DFD6] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="relative flex-1 min-w-[220px] max-w-sm">
-                  <Search className="w-4 h-4 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    value={productSearch}
-                    onChange={(e) => setProductSearch(e.target.value)}
-                    placeholder="Mahsulot qidirish..."
-                    className="w-full pl-9 pr-3 py-2 text-xs bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="inline-flex items-center p-1 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg">
+              {/* Search, Status Filters, View Switcher & Add Button */}
+              <div className="bg-white border border-[#E6DFD6] rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="relative flex-1 min-w-[220px] max-w-sm">
+                    <Search className="w-4 h-4 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      placeholder="Mahsulot qidirish..."
+                      className="w-full pl-9 pr-3 py-2 text-xs bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="inline-flex items-center p-1 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setProductViewMode("table")}
+                        className={`p-1.5 rounded-md cursor-pointer ${
+                          productViewMode === "table" ? "bg-white text-[#4B2510] shadow-xs" : "text-[#8A6D5B]"
+                        }`}
+                        aria-label="Jadval ko'rinishi"
+                      >
+                        <List className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProductViewMode("grid")}
+                        className={`p-1.5 rounded-md cursor-pointer ${
+                          productViewMode === "grid" ? "bg-white text-[#4B2510] shadow-xs" : "text-[#8A6D5B]"
+                        }`}
+                        aria-label="Kartochka ko'rinishi"
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={() => setProductViewMode("table")}
-                      className={`p-1.5 rounded-md cursor-pointer ${
-                        productViewMode === "table" ? "bg-white text-[#4B2510] shadow-xs" : "text-[#8A6D5B]"
-                      }`}
-                      aria-label="Jadval ko'rinishi"
+                      onClick={() => {
+                        downloadProfessionalCsv({
+                          filename: `${restaurant?.slug || "hamkor"}-mahsulotlar-${new Date().toISOString().slice(0, 10)}.csv`,
+                          title: `${String(restaurant?.name || "HAMKOR").toUpperCase()} — MAHSULOTLAR KATALOGI`,
+                          organization: restaurant?.name || "SweetMarket Hamkori",
+                          filterSummary: `Kategoriya: ${productCatFilter}${
+                            productSearch.trim() ? ` | Qidiruv: "${productSearch.trim()}"` : ""
+                          }`,
+                          columns: [
+                            { header: "ID", type: "integer", value: (p) => p.id },
+                            { header: "Mahsulot nomi", type: "text", value: (p) => p.name },
+                            { header: "Kategoriya", type: "text", value: (p) => p.category },
+                            { header: "Tannarx (so'm)", type: "currency", value: (p) => Number(p.partnerPrice ?? p.price ?? 0) },
+                            { header: "Sotuv narxi (so'm)", type: "currency", value: (p) => Number(p.price || 0) },
+                            { header: "Vazni", type: "text", value: (p) => p.weight || "-" },
+                            { header: "Tayyorlash vaqti", type: "text", value: (p) => p.prepTime || "-" },
+                            { header: "Ombor (ta)", type: "integer", sum: true, value: (p) => Number(p.stock || 0) },
+                            {
+                              header: "Sotilgan (ta)",
+                              type: "integer",
+                              sum: true,
+                              value: (p) => Number(p.salesCount || 0),
+                            },
+                            { header: "Holat", type: "text", value: (p) => (p.isDraft ? "Qoralama" : p.isActive ? "Faol" : "Yashirin") },
+                          ],
+                          rows: filteredProducts,
+                        });
+                        showToast("Mahsulotlar katalogi CSV fayliga eksport qilindi!");
+                      }}
+                      className="px-3 py-2 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#4B2510] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
-                      <List className="w-3.5 h-3.5" />
+                      <Download className="w-3.5 h-3.5" />
+                      <span>CSV</span>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => setProductViewMode("grid")}
-                      className={`p-1.5 rounded-md cursor-pointer ${
-                        productViewMode === "grid" ? "bg-white text-[#4B2510] shadow-xs" : "text-[#8A6D5B]"
-                      }`}
-                      aria-label="Kartochka ko'rinishi"
+                      onClick={() =>
+                        showInlineProductEditor ? setShowInlineProductEditor(false) : openNewProductForm()
+                      }
+                      className="px-4 py-2 bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
-                      <LayoutGrid className="w-3.5 h-3.5" />
+                      {showInlineProductEditor ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                      <span>{showInlineProductEditor ? "Tahrirlagichni Yopish" : "Yangi Mahsulot Joylash"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Status Filter Pills */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {[
+                    { id: "all", label: `Barchasi (${products.length})` },
+                    {
+                      id: "active",
+                      label: `Faol (${products.filter((p) => !p.isDraft && p.isActive).length})`,
+                    },
+                    {
+                      id: "draft",
+                      label: `Qoralama (${products.filter((p) => p.isDraft).length})`,
+                    },
+                    {
+                      id: "pending_review",
+                      label: `Narx kutilmoqda (${products.filter((p) => p.pricingStatus === "pending_review").length})`,
+                    },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setProductStatusFilter(tab.id as any)}
+                      className={`px-3 py-1 rounded-md border font-semibold cursor-pointer ${
+                        productStatusFilter === tab.id
+                          ? "bg-[#4B2510] text-white border-[#4B2510]"
+                          : "bg-[#FAF8F5] text-[#5D473A] border-[#E6DFD6]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* INLINE PRODUCT EDITOR (NO POPUP) */}
+              {showInlineProductEditor && (
+                <form
+                  ref={productEditorRef}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setSavingProduct(true);
+                    try {
+                      const payload = {
+                        name: prodForm.name,
+                        category: prodForm.category,
+                        partnerPrice: Number(prodForm.partnerPrice),
+                        weight: prodForm.weight,
+                        prepTime: prodForm.prepTime,
+                        stock: Number(prodForm.stock),
+                        imageUrl: prodForm.imageUrl,
+                        galleryImages: prodForm.galleryImages,
+                        description: prodForm.description,
+                        tags: prodForm.tagsText
+                          .split(",")
+                          .map((t) => t.trim())
+                          .filter(Boolean),
+                        targetGender: prodForm.targetGender,
+                        targetRecipients: prodForm.targetRecipients,
+                        isSpecialOffer: prodForm.isSpecialOffer,
+                        isDraft: prodForm.isDraft,
+                        isActive: prodForm.isDraft ? false : prodForm.isActive,
+                      };
+                      if (editingProduct) {
+                        await partnerFetch(`/api/partner/portal/products/${editingProduct.id}`, {
+                          method: "PATCH",
+                          body: JSON.stringify(payload),
+                        });
+                        showToast(
+                          prodForm.isDraft
+                            ? "Mahsulot qoralama sifatida saqlandi!"
+                            : "Mahsulot yangilandi!"
+                        );
+                      } else {
+                        await partnerFetch("/api/partner/portal/products", {
+                          method: "POST",
+                          body: JSON.stringify(payload),
+                        });
+                        showToast(
+                          prodForm.isDraft
+                            ? "Qoralama saqlandi! Tayyor bo'lganda chop etishingiz mumkin."
+                            : "Yangi mahsulot yuborildi (Admin ustama tekshiruvidan so'ng narx yakunlanadi)!"
+                        );
+                      }
+                      setShowInlineProductEditor(false);
+                      setEditingProduct(null);
+                      await refreshWorkspace(true);
+                    } catch (err: any) {
+                      showToast(err.message);
+                    } finally {
+                      setSavingProduct(false);
+                    }
+                  }}
+                  className="bg-white border-2 border-[#C59D62] rounded-2xl p-5 sm:p-6 space-y-4 text-xs shadow-sm"
+                >
+                  <div className="flex items-center justify-between border-b border-[#F0EAE2] pb-3 gap-3">
+                    <div>
+                      <h3 className="text-base font-bold text-[#23140B]">
+                        {editingProduct
+                          ? `Mahsulotni Tahrirlash: ${editingProduct.name}`
+                          : "Yangi Mahsulot Joylash (Qoralama yoki Sotuv)"}
+                      </h3>
+                      <p className="text-[11px] text-[#6E5647]">
+                        O&apos;z tannarxingizni (foydangiz bilan) kiriting — SweetMarket admini ustama yoki tannarxda sotish rejimini belgilaydi.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowInlineProductEditor(false);
+                        setEditingProduct(null);
+                      }}
+                      className="p-2 rounded-lg bg-[#FAF8F5] text-[#6E5647] hover:bg-[#F4ECE2] cursor-pointer"
+                      aria-label="Yopish"
+                    >
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      downloadProfessionalCsv({
-                        filename: `${restaurant?.slug || "hamkor"}-mahsulotlar-${new Date().toISOString().slice(0, 10)}.csv`,
-                        title: `${String(restaurant?.name || "HAMKOR").toUpperCase()} — MAHSULOTLAR KATALOGI`,
-                        organization: restaurant?.name || "SweetMarket Hamkori",
-                        filterSummary: `Kategoriya: ${productCatFilter}${
-                          productSearch.trim() ? ` | Qidiruv: "${productSearch.trim()}"` : ""
-                        }`,
-                        columns: [
-                          { header: "ID", type: "integer", value: (p) => p.id },
-                          { header: "Mahsulot nomi", type: "text", value: (p) => p.name },
-                          { header: "Kategoriya", type: "text", value: (p) => p.category },
-                          { header: "Narx (so'm)", type: "currency", value: (p) => Number(p.price || 0) },
-                          { header: "Vazni", type: "text", value: (p) => p.weight || "-" },
-                          { header: "Tayyorlash vaqti", type: "text", value: (p) => p.prepTime || "-" },
-                          { header: "Ombor (ta)", type: "integer", sum: true, value: (p) => Number(p.stock || 0) },
-                          {
-                            header: "Sotilgan (ta)",
-                            type: "integer",
-                            sum: true,
-                            value: (p) => Number(p.salesCount || 0),
-                          },
-                          {
-                            header: "Taxminiy savdo (so'm)",
-                            type: "currency",
-                            sum: true,
-                            value: (p) => Number(p.price || 0) * Number(p.salesCount || 0),
-                          },
-                          { header: "Reyting", type: "number", value: (p) => Number(p.rating || 0) },
-                          { header: "Holat", type: "text", value: (p) => (p.isActive ? "Faol" : "Yashirin") },
-                        ],
-                        rows: filteredProducts,
-                      });
-                      showToast("Mahsulotlar katalogi CSV fayliga eksport qilindi!");
-                    }}
-                    className="px-3 py-2 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#4B2510] text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>CSV</span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">Nomi</label>
+                      <input
+                        required
+                        value={prodForm.name}
+                        onChange={(e) => setProdForm((p) => ({ ...p, name: e.target.value }))}
+                        placeholder="Masalan: Pistali Medovik"
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">Kategoriya</label>
+                      <select
+                        value={prodForm.category}
+                        onChange={(e) => setProdForm((p) => ({ ...p, category: e.target.value }))}
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                      >
+                        {(categories.length
+                          ? categories.map((c) => c.name)
+                          : ["Tortlar", "Shokolad", "Milliy", "Sovg'alar"]
+                        ).map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">
+                        O&apos;z Tannarxingiz (so&apos;m)
+                      </label>
+                      <input
+                        required
+                        type="number"
+                        min={1000}
+                        value={prodForm.partnerPrice}
+                        onChange={(e) => setProdForm((p) => ({ ...p, partnerPrice: e.target.value }))}
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#C59D62] rounded-lg font-mono font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
 
-                  <button
-                    type="button"
-                    onClick={openNewProductModal}
-                    className="px-4 py-2 bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Yangi Mahsulot Joylash</span>
-                  </button>
-                </div>
-              </div>
+                  {/* Read-only SweetMarket Pricing Preview Banner */}
+                  <div className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-[#23140B] flex items-center gap-2">
+                        <span>Katalog narxi hisob-kitobi</span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                            prodForm.pricingStatus === "pending_review"
+                              ? "bg-amber-50 text-amber-800 border-amber-200"
+                              : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          }`}
+                        >
+                          {prodForm.pricingStatus === "pending_review"
+                            ? "Admin narx tekshiruvi kutilmoqda"
+                            : "Admin tasdiqlagan"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#6E5647]">
+                        Admin rejimi:{" "}
+                        <strong>
+                          {prodForm.markupType === "fixed"
+                            ? `+${Number(prodForm.markupValue || 0).toLocaleString()} so'm ustama`
+                            : prodForm.markupType === "percent"
+                            ? `+${Number(prodForm.markupValue || 0)}% ustama`
+                            : "Ustamasiz (Tannarxda sotish)"}
+                        </strong>
+                        {" · "}Xizmat haqi va yetkazib berish alohida qo&apos;llaniladi.
+                      </p>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <div className="text-[10.5px] text-[#8A6D5B]">Mijoz ko&apos;radigan narx:</div>
+                      <div className="text-base font-black text-[#4B2510] font-mono">
+                        {prodFormPricingPreview.finalPrice.toLocaleString()} so&apos;m
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">Og&apos;irligi</label>
+                      <input
+                        value={prodForm.weight}
+                        onChange={(e) => setProdForm((p) => ({ ...p, weight: e.target.value }))}
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">Tayyorlash</label>
+                      <input
+                        value={prodForm.prepTime}
+                        onChange={(e) => setProdForm((p) => ({ ...p, prepTime: e.target.value }))}
+                        placeholder="45 daqiqa"
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">Ombor (dona)</label>
+                      <input
+                        type="number"
+                        value={prodForm.stock}
+                        onChange={(e) => setProdForm((p) => ({ ...p, stock: e.target.value }))}
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Primary Cover Photo & Multi-Photo Gallery */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] space-y-2.5">
+                      <label className="block font-bold text-[#3B1B0B]">
+                        Asosiy Fon Rasmi (Cover Photo)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {prodForm.imageUrl && (
+                          <img
+                            src={prodForm.imageUrl}
+                            alt="Asosiy rasm"
+                            referrerPolicy="no-referrer"
+                            className="w-14 h-14 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
+                          />
+                        )}
+                        <input
+                          value={prodForm.imageUrl}
+                          onChange={(e) => setProdForm((p) => ({ ...p, imageUrl: e.target.value }))}
+                          placeholder="https://... yoki fayl yuklang"
+                          className="flex-1 px-3 py-2 bg-white border border-[#E6DFD6] rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          disabled={isUploadingImage}
+                          onClick={() => productFileRef.current?.click()}
+                          className="px-3 py-2 bg-white border border-[#E6DFD6] hover:bg-[#F4ECE2] font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <span>{isUploadingImage ? "..." : "Yuklash"}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="font-bold text-[#3B1B0B]">
+                          Qo&apos;shimcha Rasmlar Galereyasi ({prodForm.galleryImages.length}/8)
+                        </label>
+                        <button
+                          type="button"
+                          disabled={isUploadingImage || prodForm.galleryImages.length >= 8}
+                          onClick={() => productGalleryFileRef.current?.click()}
+                          className="px-2.5 py-1.5 bg-[#4B2510] text-white font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <span>+ Rasmlar Yuklash</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={prodForm.galleryUrlInput}
+                          onChange={(e) =>
+                            setProdForm((p) => ({ ...p, galleryUrlInput: e.target.value }))
+                          }
+                          placeholder="Qo'shimcha rasm URL manzili (https://...)"
+                          className="flex-1 px-3 py-1.5 bg-white border border-[#E6DFD6] rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = prodForm.galleryUrlInput.trim();
+                            if (!url) return;
+                            setProdForm((p) => {
+                              if (p.galleryImages.includes(url) || p.galleryImages.length >= 8) {
+                                return { ...p, galleryUrlInput: "" };
+                              }
+                              return {
+                                ...p,
+                                galleryImages: [...p.galleryImages, url],
+                                galleryUrlInput: "",
+                              };
+                            });
+                          }}
+                          className="px-3 py-1.5 bg-white border border-[#E6DFD6] hover:bg-[#F4ECE2] font-semibold rounded-lg cursor-pointer"
+                        >
+                          Qo&apos;shish
+                        </button>
+                      </div>
+                      {prodForm.galleryImages.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {prodForm.galleryImages.map((imgUrl, idx) => (
+                            <div
+                              key={`${imgUrl}-${idx}`}
+                              className="relative w-14 h-14 rounded-lg overflow-hidden border border-[#D8C9B8] bg-white group"
+                            >
+                              <img
+                                src={imgUrl}
+                                alt={`Galereya #${idx + 1}`}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProdForm((p) => ({
+                                    ...p,
+                                    galleryImages: p.galleryImages.filter((_, i) => i !== idx),
+                                  }))
+                                }
+                                aria-label="Rasmni o'chirish"
+                                className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer shadow-xs"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">
+                        Teglar (vergul bilan)
+                      </label>
+                      <input
+                        value={prodForm.tagsText}
+                        onChange={(e) => setProdForm((p) => ({ ...p, tagsText: e.target.value }))}
+                        placeholder="Halol, Yangi pishirilgan"
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#3B1B0B] mb-1">
+                        Kimlar uchun mo&apos;ljallangan (Jins)
+                      </label>
+                      <select
+                        value={prodForm.targetGender}
+                        onChange={(e) => setProdForm((p) => ({ ...p, targetGender: e.target.value }))}
+                        className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                      >
+                        {PRODUCT_GENDER_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6]">
+                    <label className="block font-semibold text-[#3B1B0B] mb-1.5">
+                      Sovg&apos;a oluvchi (kimlarga mos)
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {GIFT_RECIPIENT_OPTIONS.map((opt) => {
+                        const selected = prodForm.targetRecipients.includes(opt.id);
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setProdForm((p) => {
+                                if (opt.id === "all") {
+                                  return { ...p, targetRecipients: ["all"] };
+                                }
+                                const withoutAll = p.targetRecipients.filter((r) => r !== "all");
+                                const exists = withoutAll.includes(opt.id);
+                                const next = exists
+                                  ? withoutAll.filter((r) => r !== opt.id)
+                                  : [...withoutAll, opt.id];
+                                return { ...p, targetRecipients: next.length > 0 ? next : ["all"] };
+                              });
+                            }}
+                            className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                              selected
+                                ? "bg-[#4B2510] text-white border-[#4B2510]"
+                                : "bg-white text-[#5D473A] border-[#E6DFD6]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-[#3B1B0B] mb-1">Tavsif</label>
+                    <textarea
+                      rows={2}
+                      value={prodForm.description}
+                      onChange={(e) => setProdForm((p) => ({ ...p, description: e.target.value }))}
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="flex flex-wrap items-center gap-5">
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-amber-800">
+                        <input
+                          type="checkbox"
+                          checked={prodForm.isDraft}
+                          onChange={(e) =>
+                            setProdForm((p) => ({
+                              ...p,
+                              isDraft: e.target.checked,
+                              isActive: e.target.checked ? false : true,
+                            }))
+                          }
+                          className="accent-amber-600"
+                        />
+                        <span>Qoralama (Draft — vitrinaga chiqmasin)</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-medium">
+                        <input
+                          type="checkbox"
+                          disabled={prodForm.isDraft}
+                          checked={!prodForm.isDraft && prodForm.isActive}
+                          onChange={(e) => setProdForm((p) => ({ ...p, isActive: e.target.checked }))}
+                          className="accent-[#4B2510]"
+                        />
+                        <span>Katalogda faol</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-medium">
+                        <input
+                          type="checkbox"
+                          checked={prodForm.isSpecialOffer}
+                          onChange={(e) =>
+                            setProdForm((p) => ({ ...p, isSpecialOffer: e.target.checked }))
+                          }
+                          className="accent-[#4B2510]"
+                        />
+                        <span>Maxsus taklif</span>
+                      </label>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowInlineProductEditor(false);
+                          setEditingProduct(null);
+                        }}
+                        className="px-4 py-2 font-semibold text-[#5D473A] bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg cursor-pointer"
+                      >
+                        Bekor qilish
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingProduct}
+                        className="px-5 py-2 font-semibold text-white bg-[#4B2510] hover:bg-[#3B1B0B] disabled:opacity-50 rounded-lg cursor-pointer"
+                      >
+                        {savingProduct
+                          ? "Saqlanmoqda..."
+                          : prodForm.isDraft
+                          ? "Qoralama Sifatida Saqlash"
+                          : "Mahsulotni Saqlash"}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
 
               {productViewMode === "table" ? (
                 <>
@@ -2767,7 +3442,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                           <tr>
                             <th className="px-4 py-3">Mahsulot</th>
                             <th className="px-4 py-3">Kategoriya</th>
-                            <th className="px-4 py-3 text-right">Narx</th>
+                            <th className="px-4 py-3 text-right">Tannarx / Sotuv</th>
                             <th className="px-4 py-3 text-center">Ombor</th>
                             <th className="px-4 py-3">Holat</th>
                             <th className="px-4 py-3 text-right">Amallar</th>
@@ -2785,12 +3460,19 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                               <tr key={p.id} className="hover:bg-[#FAF8F5]">
                                 <td className="px-4 py-3">
                                   <div className="flex items-center gap-3">
-                                    <img
-                                      src={p.imageUrl}
-                                      alt={p.name}
-                                      referrerPolicy="no-referrer"
-                                      className="w-10 h-10 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
-                                    />
+                                    <div className="relative shrink-0">
+                                      <img
+                                        src={p.imageUrl}
+                                        alt={p.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-10 h-10 rounded-lg object-cover border border-[#E6DFD6]"
+                                      />
+                                      {Array.isArray(p.galleryImages) && p.galleryImages.length > 0 && (
+                                        <span className="absolute -bottom-1 -right-1 px-1 rounded bg-[#23140B] text-white text-[9px] font-bold">
+                                          +{p.galleryImages.length}
+                                        </span>
+                                      )}
+                                    </div>
                                     <div className="min-w-0">
                                       <div className="font-semibold text-[#23140B] truncate max-w-[240px]">
                                         {p.name}
@@ -2805,8 +3487,13 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                                   </div>
                                 </td>
                                 <td className="px-4 py-3 text-[#5D473A]">{p.category}</td>
-                                <td className="px-4 py-3 text-right font-mono font-bold text-[#23140B] tabular-nums">
-                                  {Number(p.price).toLocaleString()} so&apos;m
+                                <td className="px-4 py-3 text-right font-mono tabular-nums">
+                                  <div className="font-bold text-[#23140B]">
+                                    {Number(p.price).toLocaleString()} so&apos;m
+                                  </div>
+                                  <div className="text-[10.5px] text-[#8A6D5B]">
+                                    Tannarx: {Number(p.partnerPrice ?? p.price).toLocaleString()} so&apos;m
+                                  </div>
                                 </td>
                                 <td className="px-4 py-3">
                                   <div className="inline-flex items-center justify-center gap-1 mx-auto w-full">
@@ -2831,24 +3518,46 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                                     </button>
                                   </div>
                                 </td>
-                                <td className="px-4 py-3">
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      await partnerFetch(`/api/partner/portal/products/${p.id}`, {
-                                        method: "PATCH",
-                                        body: JSON.stringify({ isActive: !p.isActive }),
-                                      });
-                                      await refreshWorkspace(true);
-                                    }}
-                                    className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
-                                      p.isActive
-                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                        : "bg-[#FAF8F5] text-[#8A6D5B] border-[#E6DFD6]"
-                                    }`}
-                                  >
-                                    {p.isActive ? "Sotuvda" : "Yashirin"}
-                                  </button>
+                                <td className="px-4 py-3 space-y-1">
+                                  {p.isDraft ? (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await partnerFetch(`/api/partner/portal/products/${p.id}`, {
+                                          method: "PATCH",
+                                          body: JSON.stringify({ isDraft: false, isActive: true }),
+                                        });
+                                        showToast("Qoralama chop etildi!");
+                                        await refreshWorkspace(true);
+                                      }}
+                                      className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-amber-50 text-amber-800 border-amber-200 cursor-pointer"
+                                    >
+                                      Qoralama (Chop etish)
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await partnerFetch(`/api/partner/portal/products/${p.id}`, {
+                                          method: "PATCH",
+                                          body: JSON.stringify({ isActive: !p.isActive }),
+                                        });
+                                        await refreshWorkspace(true);
+                                      }}
+                                      className={`px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                        p.isActive
+                                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                          : "bg-[#FAF8F5] text-[#8A6D5B] border-[#E6DFD6]"
+                                      }`}
+                                    >
+                                      {p.isActive ? "Sotuvda" : "Yashirin"}
+                                    </button>
+                                  )}
+                                  {p.pricingStatus === "pending_review" && (
+                                    <div className="text-[10px] font-semibold text-amber-700">
+                                      Narx tasdig&apos;i kutilmoqda
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
                                   {confirmDeleteId === p.id ? (
@@ -2883,7 +3592,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                                     <>
                                       <button
                                         type="button"
-                                        onClick={() => openEditProductModal(p)}
+                                        onClick={() => openEditProductForm(p)}
                                         className="p-1.5 rounded-lg border border-[#E6DFD6] text-[#5D473A] hover:bg-[#FAF6F0] cursor-pointer"
                                         aria-label="Tahrirlash"
                                       >
@@ -2921,38 +3630,54 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                           className="bg-white border border-[#E6DFD6] rounded-xl p-3.5 space-y-3 text-xs"
                         >
                           <div className="flex items-start gap-3">
-                            <img
-                              src={p.imageUrl}
-                              alt={p.name}
-                              referrerPolicy="no-referrer"
-                              className="w-16 h-16 rounded-xl object-cover border border-[#E6DFD6] shrink-0"
-                            />
+                            <div className="relative shrink-0">
+                              <img
+                                src={p.imageUrl}
+                                alt={p.name}
+                                referrerPolicy="no-referrer"
+                                className="w-16 h-16 rounded-xl object-cover border border-[#E6DFD6]"
+                              />
+                              {Array.isArray(p.galleryImages) && p.galleryImages.length > 0 && (
+                                <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded bg-[#23140B] text-white text-[9px] font-bold">
+                                  +{p.galleryImages.length}
+                                </span>
+                              )}
+                            </div>
                             <div className="min-w-0 flex-1 space-y-1">
                               <div className="flex items-start justify-between gap-2">
                                 <div className="font-bold text-[#23140B] text-sm truncate">{p.name}</div>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await partnerFetch(`/api/partner/portal/products/${p.id}`, {
-                                      method: "PATCH",
-                                      body: JSON.stringify({ isActive: !p.isActive }),
-                                    });
-                                    await refreshWorkspace(true);
-                                  }}
-                                  className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold shrink-0 cursor-pointer ${
-                                    p.isActive
-                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                      : "bg-[#FAF8F5] text-[#8A6D5B] border-[#E6DFD6]"
-                                  }`}
-                                >
-                                  {p.isActive ? "Sotuvda" : "Yashirin"}
-                                </button>
+                                {p.isDraft ? (
+                                  <span className="px-2 py-0.5 rounded border text-[10.5px] font-semibold shrink-0 bg-amber-50 text-amber-800 border-amber-200">
+                                    Qoralama
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await partnerFetch(`/api/partner/portal/products/${p.id}`, {
+                                        method: "PATCH",
+                                        body: JSON.stringify({ isActive: !p.isActive }),
+                                      });
+                                      await refreshWorkspace(true);
+                                    }}
+                                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold shrink-0 cursor-pointer ${
+                                      p.isActive
+                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                        : "bg-[#FAF8F5] text-[#8A6D5B] border-[#E6DFD6]"
+                                    }`}
+                                  >
+                                    {p.isActive ? "Sotuvda" : "Yashirin"}
+                                  </button>
+                                )}
                               </div>
                               <div className="text-[11px] text-[#8A6D5B]">
                                 {p.category} · {p.weight} · {p.prepTime}
                               </div>
                               <div className="font-mono font-bold text-[#4B2510] text-sm tabular-nums">
                                 {Number(p.price).toLocaleString()} so&apos;m
+                                <span className="text-[10.5px] text-[#8A6D5B] font-normal ml-2">
+                                  (Tannarx: {Number(p.partnerPrice ?? p.price).toLocaleString()})
+                                </span>
                               </div>
                             </div>
                           </div>
@@ -2983,7 +3708,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => openEditProductModal(p)}
+                                onClick={() => openEditProductForm(p)}
                                 className="min-h-[40px] px-3 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] font-semibold text-[#3B1B0B] cursor-pointer whitespace-nowrap"
                               >
                                 Tahrirlash
@@ -3035,13 +3760,28 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
+                          {p.isDraft && (
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold">
+                              Qoralama
+                            </span>
+                          )}
+                          {Array.isArray(p.galleryImages) && p.galleryImages.length > 0 && (
+                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-[#23140B]/85 text-white text-[10px] font-bold">
+                              +{p.galleryImages.length} rasm
+                            </span>
+                          )}
                         </div>
                         <div className="p-4 space-y-2">
                           <div className="flex items-start justify-between gap-2">
                             <h3 className="text-sm font-bold text-[#23140B]">{p.name}</h3>
-                            <span className="font-mono font-bold text-[#4B2510] tabular-nums shrink-0">
-                              {Number(p.price).toLocaleString()} so&apos;m
-                            </span>
+                            <div className="text-right shrink-0">
+                              <span className="font-mono font-bold text-[#4B2510] tabular-nums block">
+                                {Number(p.price).toLocaleString()} so&apos;m
+                              </span>
+                              <span className="text-[10px] text-[#8A6D5B] tabular-nums">
+                                Tannarx: {Number(p.partnerPrice ?? p.price).toLocaleString()}
+                              </span>
+                            </div>
                           </div>
                           <p className="text-[#6E5647]">
                             {p.category} · {p.weight} · {p.prepTime}
@@ -3069,7 +3809,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => openEditProductModal(p)}
+                            onClick={() => openEditProductForm(p)}
                             className="px-2.5 py-1.5 rounded-lg border border-[#E6DFD6] hover:bg-[#FAF6F0] font-semibold cursor-pointer"
                           >
                             Tahrirlash
@@ -4164,7 +4904,269 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </div>
           )}
 
-          {/* 5. SYSTEMS, PICKUP POINT & ADMIN DELIVERY STANDARD (TIZIMLAR) */}
+          {/* 3.5 READY-MADE CAKE CUSTOMIZATION REQUESTS (TAYYOR TORT TAHRIRI) */}
+          {section === "readyRequests" && (
+            <div className="space-y-4">
+              <div className="bg-white border border-[#E6DFD6] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    {
+                      id: "all",
+                      label: `Barchasi (${readyCakeRequests.length})`,
+                    },
+                    {
+                      id: "pending",
+                      label: `Yangi (${readyCakeRequests.filter((r) => r.status === "pending").length})`,
+                    },
+                    {
+                      id: "quoted",
+                      label: `Narx berilgan (${readyCakeRequests.filter((r) => r.status === "quoted").length})`,
+                    },
+                    {
+                      id: "accepted",
+                      label: `Tasdiqlangan / Jarayonda (${readyCakeRequests.filter((r) =>
+                        ["accepted", "preparing", "delivering", "completed"].includes(r.status)
+                      ).length})`,
+                    },
+                    {
+                      id: "rejected",
+                      label: `Rad etilgan (${readyCakeRequests.filter((r) => r.status === "rejected").length})`,
+                    },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setReadyReqFilter(tab.id as any)}
+                      className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer ${
+                        readyReqFilter === tab.id
+                          ? "bg-[#4B2510] text-white border-[#4B2510]"
+                          : "bg-[#FAF8F5] text-[#5D473A] border-[#E6DFD6]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-[11px] text-[#6E5647]">
+                  Mijozlar tayyor tortni kimga yasatish, yozuv va yetkazish so&apos;rovi yuborgan.
+                </div>
+              </div>
+
+              {filteredReadyRequests.length === 0 ? (
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-10 text-center text-xs text-[#8A6D5B]">
+                  Ushbu bo&apos;limda tayyor tort tahrirlash arizalari hozircha yo&apos;q.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                  {filteredReadyRequests.map((reqItem) => {
+                    const priceVal =
+                      readyReqPrices[reqItem.id] ??
+                      String(reqItem.quotedPrice ?? reqItem.productBasePrice ?? 150000);
+                    const prepVal =
+                      readyReqPreps[reqItem.id] ?? reqItem.partnerPrepTime ?? "2–3 soat";
+                    const noteVal = readyReqNotes[reqItem.id] ?? reqItem.partnerNote ?? "";
+                    const isBusy = respondingReadyReqId === reqItem.id;
+
+                    return (
+                      <div
+                        key={reqItem.id}
+                        className="bg-white border border-[#E6DFD6] rounded-xl p-4 space-y-3"
+                      >
+                        <div className="flex items-start gap-3">
+                          {reqItem.productImage && (
+                            <img
+                              src={reqItem.productImage}
+                              alt={reqItem.productName || "Tort"}
+                              referrerPolicy="no-referrer"
+                              className="w-16 h-16 rounded-xl object-cover border border-[#E6DFD6] shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[11px] text-[#8A6D5B]">
+                                Ariza #{reqItem.id}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10.5px] font-bold ${
+                                  reqItem.status === "pending"
+                                    ? "bg-amber-50 text-amber-800 border-amber-200"
+                                    : reqItem.status === "quoted"
+                                    ? "bg-sky-50 text-sky-800 border-sky-200"
+                                    : reqItem.status === "rejected"
+                                    ? "bg-rose-50 text-rose-700 border-rose-200"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                }`}
+                              >
+                                {reqItem.status === "pending"
+                                  ? "Yangi so'rov"
+                                  : reqItem.status === "quoted"
+                                  ? "Narx yuborilgan"
+                                  : reqItem.status === "accepted"
+                                  ? "Mijoz tasdiqlagan"
+                                  : reqItem.status === "preparing"
+                                  ? "Tayyorlanmoqda"
+                                  : reqItem.status === "delivering"
+                                  ? "Yo'lda"
+                                  : reqItem.status === "completed"
+                                  ? "Yakunlandi"
+                                  : "Rad etilgan"}
+                              </span>
+                            </div>
+                            <h4 className="font-bold text-[#23140B] text-sm truncate">
+                              {reqItem.productName || `Mahsulot #${reqItem.productId}`}
+                            </h4>
+                            <div className="text-[#4B2510] font-semibold">
+                              Kimga yasatiladi: {reqItem.recipientFor}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="p-3 rounded-lg bg-[#FAF8F5] border border-[#E6DFD6] space-y-1.5 text-[11.5px]">
+                          {reqItem.customInscription && (
+                            <div>
+                              <span className="font-semibold text-[#3B1B0B]">Tort ustiga yozuv:</span>{" "}
+                              <span className="italic">{reqItem.customInscription}</span>
+                            </div>
+                          )}
+                          {(reqItem.flavorNote || reqItem.sizeWeightNote) && (
+                            <div className="text-[#5D473A]">
+                              {reqItem.flavorNote ? `Ta'm: ${reqItem.flavorNote}` : ""}
+                              {reqItem.flavorNote && reqItem.sizeWeightNote ? " · " : ""}
+                              {reqItem.sizeWeightNote ? `Vazn/Hajm: ${reqItem.sizeWeightNote}` : ""}
+                            </div>
+                          )}
+                          <div>
+                            <span className="font-semibold text-[#3B1B0B]">Tahrir istagi:</span>{" "}
+                            {reqItem.changesRequested}
+                          </div>
+                          <div className="pt-1 border-t border-[#E6DFD6] flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              {reqItem.deliveryRequested
+                                ? `🚚 Yetkazish: ${reqItem.deliveryAddress || "-"} (${reqItem.deliveryPhone || "-"})`
+                                : "🏪 Mijoz o'zi olib ketadi"}
+                            </span>
+                            {reqItem.latitude != null && reqItem.longitude != null && (
+                              <a
+                                href={`https://www.google.com/maps?q=${reqItem.latitude},${reqItem.longitude}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-bold text-[#4B2510] hover:underline"
+                              >
+                                <Navigation className="w-3 h-3" />
+                                <span>Xarita</span>
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Partner Pricing / Status Controls */}
+                        {reqItem.status !== "rejected" && reqItem.status !== "completed" && (
+                          <div className="space-y-2 pt-1">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-[10.5px] font-semibold text-[#6E5647] mb-0.5">
+                                  Yakuniy narx (so&apos;m)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1000}
+                                  value={priceVal}
+                                  onChange={(e) =>
+                                    setReadyReqPrices((prev) => ({
+                                      ...prev,
+                                      [reqItem.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono font-bold tabular-nums"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10.5px] font-semibold text-[#6E5647] mb-0.5">
+                                  Tayyorlash vaqti
+                                </label>
+                                <input
+                                  value={prepVal}
+                                  onChange={(e) =>
+                                    setReadyReqPreps((prev) => ({
+                                      ...prev,
+                                      [reqItem.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="2–3 soat"
+                                  className="w-full px-2.5 py-1.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                                />
+                              </div>
+                            </div>
+                            <input
+                              value={noteVal}
+                              onChange={(e) =>
+                                setReadyReqNotes((prev) => ({
+                                  ...prev,
+                                  [reqItem.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Mijozga izoh (ixtiyoriy)..."
+                              className="w-full px-2.5 py-1.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                            />
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleRespondReadyCakeRequest(reqItem.id, "quote")}
+                                className="px-3 py-1.5 rounded-lg bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                Narx yuborish
+                              </button>
+                              {["accepted", "quoted", "preparing"].includes(reqItem.status) && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleRespondReadyCakeRequest(reqItem.id, "preparing")}
+                                  className="px-2.5 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-semibold cursor-pointer"
+                                >
+                                  Tayyorlanmoqda
+                                </button>
+                              )}
+                              {["accepted", "preparing"].includes(reqItem.status) && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleRespondReadyCakeRequest(reqItem.id, "delivering")}
+                                  className="px-2.5 py-1.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 font-semibold cursor-pointer"
+                                >
+                                  Yo&apos;lga chiqdi
+                                </button>
+                              )}
+                              {["preparing", "delivering"].includes(reqItem.status) && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleRespondReadyCakeRequest(reqItem.id, "completed")}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                                >
+                                  Yakunlandi ✓
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleRespondReadyCakeRequest(reqItem.id, "reject")}
+                                className="px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-semibold cursor-pointer ml-auto"
+                              >
+                                Rad etish
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 5. SYSTEMS, PICKUP POINT, AI CAKE TOGGLE & REAL MAP LOCATION (TIZIMLAR) */}
           {section === "systems" && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
               <form
@@ -4176,11 +5178,14 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                       body: JSON.stringify({
                         workingHours: systemsForm.workingHours,
                         isAcceptingOrders: systemsForm.isAcceptingOrders,
+                        acceptsCustomAiCakes: systemsForm.acceptsCustomAiCakes,
                         minOrderAmount: Number(systemsForm.minOrderAmount || 0),
                         prepCapacity: Number(systemsForm.prepCapacity || 15),
                         phone: systemsForm.phone,
                         address: systemsForm.address,
                         pickupAddressNote: systemsForm.pickupAddressNote,
+                        latitude: systemsForm.latitude,
+                        longitude: systemsForm.longitude,
                         selfDeliveryEnabled: systemsForm.selfDeliveryEnabled,
                         customDeliveryHoursMin: Number(systemsForm.customDeliveryHoursMin || 3),
                         specialties: systemsForm.specialtiesText
@@ -4189,7 +5194,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                           .filter(Boolean),
                       }),
                     });
-                    showToast("Tizim va yetkazish sozlamalari saqlandi!");
+                    showToast("Tizim, AI tort huquqi va xarita lokatsiyasi saqlandi!");
                     await refreshWorkspace(true);
                   } catch (err: any) {
                     showToast(err.message);
@@ -4198,15 +5203,15 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 className="bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-4"
               >
                 <h2 className="text-sm font-bold text-[#23140B]">
-                  Do&apos;kon Ish Rejimi, Olib Ketish va Yetkazish
+                  Do&apos;kon Ish Rejimi, AI Maxsus Tortlar va Xarita Manzili
                 </h2>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <label className="flex items-center justify-between p-3 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg cursor-pointer">
-                    <div>
+                    <div className="pr-2">
                       <div className="font-bold text-[#23140B]">Zakazlarni qabul qilish</div>
-                      <div className="text-[11px] text-[#6E5647]">
-                        Yopilganda zakaz to&apos;xtatiladi
+                      <div className="text-[10.5px] text-[#6E5647]">
+                        Yopilganda zakaz to&apos;xtaydi
                       </div>
                     </div>
                     <input
@@ -4219,11 +5224,28 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                     />
                   </label>
 
+                  <label className="flex items-center justify-between p-3 bg-emerald-50/70 border border-emerald-200 rounded-lg cursor-pointer">
+                    <div className="pr-2">
+                      <div className="font-bold text-emerald-950">AI Maxsus Tortlar</div>
+                      <div className="text-[10.5px] text-emerald-800">
+                        AI buyurtmalarni bajaramiz (On/Off)
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={systemsForm.acceptsCustomAiCakes}
+                      onChange={(e) =>
+                        setSystemsForm((p) => ({ ...p, acceptsCustomAiCakes: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-emerald-700"
+                    />
+                  </label>
+
                   <label className="flex items-center justify-between p-3 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg cursor-pointer">
-                    <div>
-                      <div className="font-bold text-[#23140B]">O&apos;zimiz yetkazib beramiz</div>
-                      <div className="text-[11px] text-[#6E5647]">
-                        Vaqtli yetkazish xizmati yoqilgan
+                    <div className="pr-2">
+                      <div className="font-bold text-[#23140B]">O&apos;zimiz yetkazamiz</div>
+                      <div className="text-[10.5px] text-[#6E5647]">
+                        Vaqtli yetkazish xizmati
                       </div>
                     </div>
                     <input
@@ -4304,16 +5326,62 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
 
                 <div>
                   <label className="block font-semibold text-[#3B1B0B] mb-1">
-                    O&apos;zim olib ketaman punkti / Mo&apos;ljal
+                    Do&apos;kon / Sex Rasmiy Manzili
+                  </label>
+                  <input
+                    value={systemsForm.address}
+                    onChange={(e) => setSystemsForm((p) => ({ ...p, address: e.target.value }))}
+                    placeholder="Masalan: Toshkent sh., Chilonzor tumani, Bunyodkor 12"
+                    className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#3B1B0B] mb-1">
+                    Manzil Izohi / Mo&apos;ljal (Olib ketish va kuryer uchun)
                   </label>
                   <input
                     value={systemsForm.pickupAddressNote}
                     onChange={(e) =>
                       setSystemsForm((p) => ({ ...p, pickupAddressNote: e.target.value }))
                     }
-                    placeholder="Masalan: Chilonzor metro yonida, 1-qavat qandolatxona"
+                    placeholder="Masalan: Chilonzor metro yonida, 1-qavat qandolatxona, ko'k eshik"
                     className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
                   />
+                </div>
+
+                <div className="space-y-2 p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-[#3B1B0B] flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#4B2510]" />
+                      <span>Haqiqiy Xarita Lokatsiyasi (Sayt orqali belgilash)</span>
+                    </span>
+                    <span className="text-[10.5px] font-mono text-[#6E5647]">
+                      {systemsForm.latitude != null && systemsForm.longitude != null
+                        ? `${systemsForm.latitude.toFixed(5)}, ${systemsForm.longitude.toFixed(5)}`
+                        : "Hali nuqta qo'yilmagan"}
+                    </span>
+                  </div>
+                  <RealInteractiveMap
+                    mode="pick"
+                    heightClass="h-[260px]"
+                    latitude={systemsForm.latitude}
+                    longitude={systemsForm.longitude}
+                    label={restaurant?.name}
+                    addressNote={systemsForm.pickupAddressNote || systemsForm.address}
+                    onSelectLocation={({ latitude, longitude, address }) =>
+                      setSystemsForm((p) => ({
+                        ...p,
+                        latitude,
+                        longitude,
+                        address: address && !p.address ? address : p.address,
+                      }))
+                    }
+                  />
+                  <p className="text-[10.5px] text-[#6E5647]">
+                    💡 Telegram Botdagi <span className="font-mono font-semibold">/partner</span> bo&apos;limidan{" "}
+                    <strong>&quot;Do&apos;kon lokatsiyasini ulash (Xarita)&quot;</strong> tugmasi orqali ham jonli GPS lokatsiyangizni yuborishingiz mumkin.
+                  </p>
                 </div>
 
                 <div>
@@ -4333,7 +5401,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                   type="submit"
                   className="px-5 py-2.5 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg cursor-pointer"
                 >
-                  Sozlamalarni Saqlash
+                  Sozlamalar va Lokatsiyani Saqlash
                 </button>
               </form>
 
@@ -5143,7 +6211,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
         {/* Compact Mobile Bottom Quick Navigation */}
         <nav
           aria-label="Hamkor mobil navigatsiyasi"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-20 h-16 bg-white border-t border-[#E6DFD6] grid grid-cols-5 px-1"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-20 h-16 bg-white border-t border-[#E6DFD6] grid grid-cols-6 px-1"
         >
           {[
             { id: "overview" as PartnerSection, label: "Asosiy", icon: LayoutDashboard, badge: 0 },
@@ -5159,8 +6227,14 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               icon: Sparkles,
               badge: Number(stats.pendingQuotes || 0),
             },
+            {
+              id: "readyRequests" as PartnerSection,
+              label: "Tahrir",
+              icon: Wand2,
+              badge: Number(stats.pendingReadyCakeRequests || 0),
+            },
             { id: "products" as PartnerSection, label: "Tovarlar", icon: Package, badge: 0 },
-            { id: "finance" as PartnerSection, label: "Moliya", icon: Wallet, badge: 0 },
+            { id: "systems" as PartnerSection, label: "Xarita", icon: MapPin, badge: 0 },
           ].map((navItem) => {
             const Icon = navItem.icon;
             const active = section === navItem.id;
@@ -5169,7 +6243,7 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 key={navItem.id}
                 type="button"
                 onClick={() => setSection(navItem.id)}
-                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-semibold cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
                   active ? "text-[#4B2510]" : "text-[#8A6D5B]"
                 }`}
               >
@@ -5489,278 +6563,6 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
         </div>
       )}
 
-      {/* ADD / EDIT PRODUCT MODAL */}
-      {showProductModal && (
-        <div className="fixed inset-0 z-50 bg-[#23140B]/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                const payload = {
-                  name: prodForm.name,
-                  category: prodForm.category,
-                  price: Number(prodForm.price),
-                  weight: prodForm.weight,
-                  prepTime: prodForm.prepTime,
-                  stock: Number(prodForm.stock),
-                  imageUrl: prodForm.imageUrl,
-                  description: prodForm.description,
-                  tags: prodForm.tagsText
-                    .split(",")
-                    .map((t) => t.trim())
-                    .filter(Boolean),
-                  targetGender: prodForm.targetGender,
-                  targetRecipients: prodForm.targetRecipients,
-                  isSpecialOffer: prodForm.isSpecialOffer,
-                  isActive: prodForm.isActive,
-                };
-                if (editingProduct) {
-                  await partnerFetch(`/api/partner/portal/products/${editingProduct.id}`, {
-                    method: "PATCH",
-                    body: JSON.stringify(payload),
-                  });
-                  showToast("Mahsulot yangilandi!");
-                } else {
-                  await partnerFetch("/api/partner/portal/products", {
-                    method: "POST",
-                    body: JSON.stringify(payload),
-                  });
-                  showToast("Yangi mahsulot katalogga joylandi!");
-                }
-                setShowProductModal(false);
-                await refreshWorkspace(true);
-              } catch (err: any) {
-                showToast(err.message);
-              }
-            }}
-            className="bg-white border border-[#E6DFD6] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto text-xs"
-          >
-            <div className="flex items-center justify-between border-b border-[#F0EAE2] pb-3">
-              <h3 className="text-base font-bold text-[#23140B]">
-                {editingProduct ? "Mahsulotni Tahrirlash" : "Yangi Mahsulot Joylash"}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowProductModal(false)}
-                className="p-1.5 rounded-lg bg-[#FAF8F5] text-[#6E5647] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1">Nomi</label>
-                <input
-                  required
-                  value={prodForm.name}
-                  onChange={(e) => setProdForm((p) => ({ ...p, name: e.target.value }))}
-                  placeholder="Masalan: Pistali Medovik"
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1">Kategoriya</label>
-                <select
-                  value={prodForm.category}
-                  onChange={(e) => setProdForm((p) => ({ ...p, category: e.target.value }))}
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-                >
-                  {(categories.length
-                    ? categories.map((c) => c.name)
-                    : ["Tortlar", "Shokolad", "Milliy", "Sovg'alar"]
-                  ).map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1">Narx (so&apos;m)</label>
-                <input
-                  required
-                  type="number"
-                  value={prodForm.price}
-                  onChange={(e) => setProdForm((p) => ({ ...p, price: e.target.value }))}
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1">Og&apos;irligi</label>
-                <input
-                  value={prodForm.weight}
-                  onChange={(e) => setProdForm((p) => ({ ...p, weight: e.target.value }))}
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1">Tayyorlash</label>
-                <input
-                  value={prodForm.prepTime}
-                  onChange={(e) => setProdForm((p) => ({ ...p, prepTime: e.target.value }))}
-                  placeholder="45 daqiqa"
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1">Ombor</label>
-                <input
-                  type="number"
-                  value={prodForm.stock}
-                  onChange={(e) => setProdForm((p) => ({ ...p, stock: e.target.value }))}
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg tabular-nums"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-[#3B1B0B] mb-1">Mahsulot Rasmi</label>
-              <div className="flex items-center gap-2">
-                {prodForm.imageUrl && (
-                  <img
-                    src={prodForm.imageUrl}
-                    alt="Preview"
-                    referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
-                  />
-                )}
-                <input
-                  value={prodForm.imageUrl}
-                  onChange={(e) => setProdForm((p) => ({ ...p, imageUrl: e.target.value }))}
-                  className="flex-1 px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-                />
-                <button
-                  type="button"
-                  disabled={isUploadingImage}
-                  onClick={() => productFileRef.current?.click()}
-                  className="px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] hover:bg-[#F4ECE2] font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer shrink-0"
-                >
-                  <ImagePlus className="w-3.5 h-3.5" />
-                  <span>{isUploadingImage ? "..." : "Yuklash"}</span>
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-[#3B1B0B] mb-1">Teglar (vergul bilan)</label>
-              <input
-                value={prodForm.tagsText}
-                onChange={(e) => setProdForm((p) => ({ ...p, tagsText: e.target.value }))}
-                placeholder="Halol, Yangi pishirilgan"
-                className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-              />
-            </div>
-
-            <div className="space-y-2.5 p-3 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6]">
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1">
-                  Kimlar uchun mo&apos;ljallangan (Jins)
-                </label>
-                <select
-                  value={prodForm.targetGender}
-                  onChange={(e) => setProdForm((p) => ({ ...p, targetGender: e.target.value }))}
-                  className="w-full px-3 py-2 bg-white border border-[#E6DFD6] rounded-lg"
-                >
-                  {PRODUCT_GENDER_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-[#3B1B0B] mb-1.5">
-                  Sovg&apos;a oluvchi (kimlarga mos)
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {GIFT_RECIPIENT_OPTIONS.map((opt) => {
-                    const selected = prodForm.targetRecipients.includes(opt.id);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setProdForm((p) => {
-                            if (opt.id === "all") {
-                              return { ...p, targetRecipients: ["all"] };
-                            }
-                            const withoutAll = p.targetRecipients.filter((r) => r !== "all");
-                            const exists = withoutAll.includes(opt.id);
-                            const next = exists
-                              ? withoutAll.filter((r) => r !== opt.id)
-                              : [...withoutAll, opt.id];
-                            return { ...p, targetRecipients: next.length > 0 ? next : ["all"] };
-                          });
-                        }}
-                        className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
-                          selected
-                            ? "bg-[#4B2510] text-white border-[#4B2510]"
-                            : "bg-white text-[#5D473A] border-[#E6DFD6]"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-[#3B1B0B] mb-1">Tavsif</label>
-              <textarea
-                rows={2}
-                value={prodForm.description}
-                onChange={(e) => setProdForm((p) => ({ ...p, description: e.target.value }))}
-                className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
-              />
-            </div>
-
-            <div className="flex items-center gap-5">
-              <label className="inline-flex items-center gap-2 cursor-pointer font-medium">
-                <input
-                  type="checkbox"
-                  checked={prodForm.isActive}
-                  onChange={(e) => setProdForm((p) => ({ ...p, isActive: e.target.checked }))}
-                  className="accent-[#4B2510]"
-                />
-                <span>Katalogda faol</span>
-              </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer font-medium">
-                <input
-                  type="checkbox"
-                  checked={prodForm.isSpecialOffer}
-                  onChange={(e) =>
-                    setProdForm((p) => ({ ...p, isSpecialOffer: e.target.checked }))
-                  }
-                  className="accent-[#4B2510]"
-                />
-                <span>Maxsus taklif</span>
-              </label>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowProductModal(false)}
-                className="px-4 py-2 font-semibold text-[#5D473A] bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg cursor-pointer"
-              >
-                Bekor qilish
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 font-semibold text-white bg-[#4B2510] hover:bg-[#3B1B0B] rounded-lg cursor-pointer"
-              >
-                Saqlash
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 }
