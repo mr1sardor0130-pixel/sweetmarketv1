@@ -82,14 +82,40 @@ function serializeJsonLdSafe(data: Record<string, any>): string {
   return JSON.stringify(data).replace(/<\/script/gi, "<\\/script");
 }
 
+function extractSafePublicOriginFromHostHeader(hostHeader?: string): string | null {
+  const cleanHost = String(hostHeader || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:(80|443)$/, "");
+  if (!cleanHost || cleanHost.includes("@") || !/^[a-z0-9.-]+(?::\d{1,5})?$/.test(cleanHost)) {
+    return null;
+  }
+  const hostname = cleanHost.split(":")[0];
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(hostname) ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)
+  ) {
+    return null;
+  }
+  return `https://${cleanHost}`;
+}
+
 export function resolveOriginFromSeoRequest(req: express.Request): string {
   const host = req.get("x-forwarded-host") || req.get("host");
+  const reqOrigin = extractSafePublicOriginFromHostHeader(host);
+  if (reqOrigin) return reqOrigin;
+
   const proto = req.get("x-forwarded-proto") || req.protocol;
-  const fromReq = resolvePublicHttpsOrigin(host, proto);
-  if (fromReq) return fromReq.replace(/\/+$/, "");
+  const fromEnvOrReq = resolvePublicHttpsOrigin(host, proto);
+  if (fromEnvOrReq) return fromEnvOrReq.replace(/\/+$/, "");
 
   const envUrl = String(process.env.APP_URL || "").trim();
-  if (/^https?:\/\//i.test(envUrl)) {
+  if (/^https?:\/\//i.test(envUrl) && envUrl !== "MY_APP_URL") {
     return envUrl.replace(/\/+$/, "");
   }
   return "https://sweetmarket.uz";
@@ -169,7 +195,7 @@ async function loadPublicSeoCatalogSnapshot() {
       db
         .select()
         .from(products)
-        .where(eq(products.isActive, true))
+        .where(and(eq(products.isActive, true), eq(products.isDraft, false)))
         .orderBy(desc(products.salesCount), desc(products.id))
         .limit(80),
       db.select().from(restaurants).where(eq(restaurants.isActive, true)).orderBy(desc(restaurants.id)).limit(60),

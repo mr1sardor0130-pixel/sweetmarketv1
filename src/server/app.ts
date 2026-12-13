@@ -119,6 +119,7 @@ import {
   upsertTelegramUser,
   verifyTelegramWebAppInitData,
 } from "../lib/telegram.ts";
+import { resolveOriginFromSeoRequest } from "../lib/serverSeo.ts";
 import { createAdminRouter } from "./adminRoutes.ts";
 import { createPartnerRouter } from "./partnerRoutes.ts";
 import { createV1ApiRouter } from "./v1ApiRoutes.ts";
@@ -333,45 +334,57 @@ export function createApiApp() {
   });
 
   // Google Search Console verification + SEO Robots & Dynamic Sitemap
-  app.get("/google5053840b9156b3d0.html", (_req, res) => {
-    res.type("text/html; charset=utf-8").send("google-site-verification: google5053840b9156b3d0.html");
-  });
+  const sendGoogleVerifyFile = (_req: express.Request, res: express.Response) => {
+    res
+      .status(200)
+      .setHeader("Cache-Control", "public, max-age=300, s-maxage=300")
+      .type("text/html; charset=utf-8")
+      .send("google-site-verification: google5053840b9156b3d0.html");
+  };
+  app.get("/google5053840b9156b3d0.html", sendGoogleVerifyFile);
+  app.get("/api/google5053840b9156b3d0.html", sendGoogleVerifyFile);
 
   const sendRobotsTxt = (req: express.Request, res: express.Response) => {
-    const origin = getOriginFromReq(req) || "https://sweetmarket.uz";
-    res.type("text/plain; charset=utf-8").send(
-      [
-        "User-agent: *",
-        "Allow: /",
-        "Allow: /katalog",
-        "Allow: /ai-tort",
-        "Allow: /restoranlar",
-        "Allow: /product/",
-        "Allow: /partner-store/",
-        "Allow: /hamkor-bolish",
-        "Allow: /become-partner",
-        "Allow: /privacy",
-        "Allow: /offer",
-        "Disallow: /admin",
-        "Disallow: /partner",
-        "Disallow: /api/",
-        "",
-        "User-agent: Googlebot",
-        "Allow: /",
-        "Disallow: /admin",
-        "Disallow: /partner",
-        "Disallow: /api/",
-        "",
-        `Sitemap: ${origin}/sitemap.xml`,
-      ].join("\n")
-    );
+    const origin = resolveOriginFromSeoRequest(req);
+    res
+      .status(200)
+      .setHeader("Cache-Control", "public, max-age=300, s-maxage=300")
+      .type("text/plain; charset=utf-8")
+      .send(
+        [
+          "User-agent: *",
+          "Allow: /",
+          "Allow: /katalog",
+          "Allow: /ai-tort",
+          "Allow: /restoranlar",
+          "Allow: /product/",
+          "Allow: /partner-store/",
+          "Allow: /hamkor-bolish",
+          "Allow: /become-partner",
+          "Allow: /privacy",
+          "Allow: /offer",
+          "Disallow: /admin",
+          "Disallow: /partner",
+          "Disallow: /api/",
+          "",
+          "User-agent: Googlebot",
+          "Allow: /",
+          "Disallow: /admin",
+          "Disallow: /partner",
+          "Disallow: /api/",
+          "",
+          `Sitemap: ${origin}/sitemap.xml`,
+        ].join("\n")
+      );
   };
 
   app.get("/robots.txt", sendRobotsTxt);
   app.get("/robot.txt", sendRobotsTxt);
+  app.get("/api/robots.txt", sendRobotsTxt);
 
   const escapeXml = (str: string) =>
     String(str || "")
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
@@ -379,40 +392,90 @@ export function createApiApp() {
       .replace(/'/g, "&apos;");
 
   const toAbsoluteMediaUrl = (origin: string, rawPath: string | null | undefined): string | null => {
-    const val = String(rawPath || "").trim();
-    if (!val) return null;
-    if (/^https?:\/\//i.test(val)) return val;
-    if (val.startsWith("/")) return `${origin}${val}`;
-    return `${origin}/${val}`;
+    const val = String(rawPath || "")
+      .replace(/[\u0000-\u001F\u007F]/g, "")
+      .trim();
+    if (!val || val.length > 1800) return null;
+    if (/^(?:data|blob|javascript|mailto):/i.test(val)) return null;
+    const candidate = /^https?:\/\//i.test(val)
+      ? val
+      : val.startsWith("//")
+      ? `https:${val}`
+      : val.startsWith("/")
+      ? `${origin}${val}`
+      : `${origin}/${val}`;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+      return parsed.toString();
+    } catch {
+      return null;
+    }
   };
 
-  app.get("/sitemap.xml", async (req, res) => {
-    const origin = getOriginFromReq(req) || "https://sweetmarket.uz";
+  const toSafeIsoDate = (rawDate: unknown, fallbackIso: string): string => {
+    if (!rawDate) return fallbackIso;
+    try {
+      const d = new Date(rawDate as any);
+      if (Number.isNaN(d.getTime())) return fallbackIso;
+      return d.toISOString().slice(0, 10);
+    } catch {
+      return fallbackIso;
+    }
+  };
+
+  const sendSitemapXml = async (req: express.Request, res: express.Response) => {
+    const origin = resolveOriginFromSeoRequest(req);
     const todayIso = new Date().toISOString().slice(0, 10);
-    const urls: Array<{
+    const urlMap = new Map<
+      string,
+      {
+        loc: string;
+        lastmod: string;
+        changefreq: string;
+        priority: string;
+        imageLoc?: string | null;
+        imageTitle?: string | null;
+      }
+    >();
+
+    const pushUrl = (entry: {
       loc: string;
       lastmod?: string;
       changefreq: string;
       priority: string;
       imageLoc?: string | null;
       imageTitle?: string | null;
-    }> = [
-      {
-        loc: `${origin}/`,
-        lastmod: todayIso,
-        changefreq: "daily",
-        priority: "1.0",
-        imageLoc: `${origin}/assets/aistudio/sweetmarket_icon_trimmed.png`,
-        imageTitle: "SweetMarket – Pishiriqchilar, Restoranlar va Tortlar Bozori",
-      },
-      { loc: `${origin}/katalog`, lastmod: todayIso, changefreq: "daily", priority: "0.9" },
-      { loc: `${origin}/ai-tort`, lastmod: todayIso, changefreq: "weekly", priority: "0.9" },
-      { loc: `${origin}/restoranlar`, lastmod: todayIso, changefreq: "daily", priority: "0.9" },
-      { loc: `${origin}/hamkor-bolish`, lastmod: todayIso, changefreq: "weekly", priority: "0.8" },
-      { loc: `${origin}/become-partner`, lastmod: todayIso, changefreq: "monthly", priority: "0.6" },
-      { loc: `${origin}/privacy`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" },
-      { loc: `${origin}/offer`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" },
-    ];
+    }) => {
+      try {
+        const normalizedLoc = new URL(entry.loc).toString();
+        if (!urlMap.has(normalizedLoc)) {
+          urlMap.set(normalizedLoc, {
+            ...entry,
+            loc: normalizedLoc,
+            lastmod: entry.lastmod || todayIso,
+          });
+        }
+      } catch {
+        // Skip invalid URL entries so XML stays 100% valid
+      }
+    };
+
+    pushUrl({
+      loc: `${origin}/`,
+      lastmod: todayIso,
+      changefreq: "daily",
+      priority: "1.0",
+      imageLoc: toAbsoluteMediaUrl(origin, "/assets/aistudio/sweetmarket_icon_trimmed.png"),
+      imageTitle: "SweetMarket – Pishiriqchilar, Restoranlar va Tortlar Bozori",
+    });
+    pushUrl({ loc: `${origin}/katalog`, lastmod: todayIso, changefreq: "daily", priority: "0.9" });
+    pushUrl({ loc: `${origin}/ai-tort`, lastmod: todayIso, changefreq: "weekly", priority: "0.9" });
+    pushUrl({ loc: `${origin}/restoranlar`, lastmod: todayIso, changefreq: "daily", priority: "0.9" });
+    pushUrl({ loc: `${origin}/hamkor-bolish`, lastmod: todayIso, changefreq: "weekly", priority: "0.8" });
+    pushUrl({ loc: `${origin}/become-partner`, lastmod: todayIso, changefreq: "monthly", priority: "0.6" });
+    pushUrl({ loc: `${origin}/privacy`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" });
+    pushUrl({ loc: `${origin}/offer`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" });
 
     try {
       const dbPromise = (async () => {
@@ -420,7 +483,7 @@ export function createApiApp() {
         if (!dbReady) return;
         const db = getDb();
         const [activeCats, activeProds, activeRests] = await Promise.all([
-          db.select({ slug: categories.slug }).from(categories).where(eq(categories.isActive, true)),
+          db.select({ slug: categories.slug }).from(categories).where(eq(categories.isActive, true)).limit(500),
           db
             .select({
               id: products.id,
@@ -429,7 +492,9 @@ export function createApiApp() {
               createdAt: products.createdAt,
             })
             .from(products)
-            .where(and(eq(products.isActive, true), eq(products.isDraft, false))),
+            .where(and(eq(products.isActive, true), eq(products.isDraft, false)))
+            .orderBy(desc(products.id))
+            .limit(5000),
           db
             .select({
               id: restaurants.id,
@@ -440,13 +505,16 @@ export function createApiApp() {
               updatedAt: restaurants.updatedAt,
             })
             .from(restaurants)
-            .where(eq(restaurants.isActive, true)),
+            .where(eq(restaurants.isActive, true))
+            .orderBy(desc(restaurants.id))
+            .limit(1000),
         ]);
 
         for (const c of activeCats) {
-          if (!c.slug) continue;
-          urls.push({
-            loc: `${origin}/katalog/${encodeURIComponent(c.slug)}`,
+          const cleanSlug = String(c.slug || "").trim();
+          if (!cleanSlug) continue;
+          pushUrl({
+            loc: `${origin}/katalog/${encodeURIComponent(cleanSlug)}`,
             lastmod: todayIso,
             changefreq: "daily",
             priority: "0.8",
@@ -454,10 +522,9 @@ export function createApiApp() {
         }
 
         for (const p of activeProds) {
-          const modDate = p.createdAt ? new Date(p.createdAt).toISOString().slice(0, 10) : todayIso;
-          urls.push({
+          pushUrl({
             loc: `${origin}/product/${p.id}`,
-            lastmod: modDate,
+            lastmod: toSafeIsoDate(p.createdAt, todayIso),
             changefreq: "weekly",
             priority: "0.8",
             imageLoc: toAbsoluteMediaUrl(origin, p.imageUrl),
@@ -466,11 +533,11 @@ export function createApiApp() {
         }
 
         for (const r of activeRests) {
-          const restIdentifier = r.slug || String(r.id);
-          const modDate = r.updatedAt ? new Date(r.updatedAt).toISOString().slice(0, 10) : todayIso;
-          urls.push({
+          const restIdentifier = String(r.slug || r.id).trim();
+          if (!restIdentifier) continue;
+          pushUrl({
             loc: `${origin}/partner-store/${encodeURIComponent(restIdentifier)}`,
-            lastmod: modDate,
+            lastmod: toSafeIsoDate(r.updatedAt, todayIso),
             changefreq: "weekly",
             priority: "0.8",
             imageLoc: toAbsoluteMediaUrl(origin, r.bannerImageUrl || r.logoUrl),
@@ -479,7 +546,7 @@ export function createApiApp() {
         }
       })();
 
-      const timeoutPromise = new Promise((resolve) => setTimeout(resolve, 2500));
+      const timeoutPromise = new Promise((resolve) => setTimeout(resolve, 4500));
       await Promise.race([dbPromise, timeoutPromise]);
     } catch (err) {
       console.error("Sitemap dynamic database fetch error:", err);
@@ -488,17 +555,18 @@ export function createApiApp() {
     const xml =
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
       `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n` +
-      urls
+      Array.from(urlMap.values())
         .map((u) => {
+          const cleanTitle = u.imageTitle ? String(u.imageTitle).trim().slice(0, 200) : "";
           const imageBlock = u.imageLoc
             ? `\n    <image:image>\n      <image:loc>${escapeXml(u.imageLoc)}</image:loc>${
-                u.imageTitle ? `\n      <image:title>${escapeXml(u.imageTitle)}</image:title>` : ""
+                cleanTitle ? `\n      <image:title>${escapeXml(cleanTitle)}</image:title>` : ""
               }\n    </image:image>`
             : "";
           return (
             `  <url>\n` +
             `    <loc>${escapeXml(u.loc)}</loc>\n` +
-            `    <lastmod>${escapeXml(u.lastmod || todayIso)}</lastmod>\n` +
+            `    <lastmod>${escapeXml(u.lastmod)}</lastmod>\n` +
             `    <changefreq>${u.changefreq}</changefreq>\n` +
             `    <priority>${u.priority}</priority>${imageBlock}\n` +
             `  </url>`
@@ -506,8 +574,17 @@ export function createApiApp() {
         })
         .join("\n") +
       `\n</urlset>`;
-    res.type("application/xml; charset=utf-8").send(xml);
-  });
+
+    res
+      .status(200)
+      .setHeader("Cache-Control", "public, max-age=300, s-maxage=300")
+      .type("application/xml; charset=utf-8")
+      .send(xml);
+  };
+
+  app.get("/sitemap.xml", sendSitemapXml);
+  app.get("/sitemap.xml/", sendSitemapXml);
+  app.get("/api/sitemap.xml", sendSitemapXml);
 
   // Health & Readiness endpoint
   app.get("/api/health", async (req, res) => {

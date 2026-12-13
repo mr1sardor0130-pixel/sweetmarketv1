@@ -33,7 +33,10 @@ export function resolveAbsoluteSeoUrl(
 ): string {
   const cleanOrigin = origin.replace(/\/+$/, "");
   const raw = String(pathOrUrl || "").trim();
-  if (!raw) return `${cleanOrigin}${DEFAULT_SEO_IMAGE_PATH}`;
+  if (!raw || raw.length > 1800) return `${cleanOrigin}${DEFAULT_SEO_IMAGE_PATH}`;
+  if (/^(?:data|blob|javascript|mailto):/i.test(raw)) {
+    return `${cleanOrigin}${DEFAULT_SEO_IMAGE_PATH}`;
+  }
   if (/^https?:\/\//i.test(raw)) return raw;
   if (raw.startsWith("//")) return `https:${raw}`;
   if (raw.startsWith("/")) return `${cleanOrigin}${raw}`;

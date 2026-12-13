@@ -2,6 +2,10 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/sitemap.xml", "destination": "/api/index" },
+    { "source": "/robots.txt", "destination": "/api/index" },
+    { "source": "/robot.txt", "destination": "/api/index" },
+    { "source": "/google5053840b9156b3d0.html", "destination": "/api/index" },
     { "source": "/((?!api/|assets/|src/assets/).*)", "destination": "/index.html" }
   ]
 }
