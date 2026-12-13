@@ -528,12 +528,24 @@ export default function AdminPanel({
         setDashboard(data);
         setSettings(data.settings);
       } else if (targetSection === "orders") {
-        const data = await apiFetch("/api/admin/orders");
+        const [data, rData] = await Promise.all([
+          apiFetch("/api/admin/orders"),
+          restaurants.length === 0
+            ? apiFetch("/api/admin/restaurants").catch(() => ({ restaurants: [] }))
+            : Promise.resolve(null),
+        ]);
         setOrders(data.orders || []);
+        if (rData?.restaurants) setRestaurants(rData.restaurants);
       } else if (targetSection === "products") {
         const data = await apiFetch("/api/admin/products");
         setProducts(data.products || []);
         setCategories(data.categories || []);
+        if (Array.isArray(data.restaurants)) {
+          setRestaurants(data.restaurants);
+        } else {
+          const rData = await apiFetch("/api/admin/restaurants").catch(() => ({ restaurants: [] }));
+          if (Array.isArray(rData?.restaurants)) setRestaurants(rData.restaurants);
+        }
       } else if (targetSection === "customers") {
         const data = await apiFetch("/api/admin/customers");
         setCustomers(data.customers || []);
@@ -861,8 +873,21 @@ export default function AdminPanel({
     }
   };
 
-  const openNewProductForm = () => {
-    const defaultRest = restaurants.find((r) => r.isActive) || restaurants[0] || null;
+  const ensureRestaurantsLoaded = async (): Promise<any[]> => {
+    if (restaurants.length > 0) return restaurants;
+    try {
+      const rData = await apiFetch("/api/admin/restaurants");
+      const list = Array.isArray(rData?.restaurants) ? rData.restaurants : [];
+      if (list.length > 0) setRestaurants(list);
+      return list;
+    } catch {
+      return restaurants;
+    }
+  };
+
+  const openNewProductForm = async () => {
+    const restList = await ensureRestaurantsLoaded();
+    const defaultRest = restList.find((r) => r.isActive) || restList[0] || null;
     setEditingProduct(null);
     setProdForm({
       name: "",
@@ -894,11 +919,12 @@ export default function AdminPanel({
     }, 60);
   };
 
-  const openEditProductForm = (prod: any) => {
+  const openEditProductForm = async (prod: any) => {
+    const restList = await ensureRestaurantsLoaded();
     setEditingProduct(prod);
     const matchedRest =
-      restaurants.find((r) => r.id === prod.restaurantId) ||
-      restaurants.find((r) => String(r.name || "").toLowerCase() === String(prod.seller || "").toLowerCase()) ||
+      restList.find((r) => r.id === prod.restaurantId) ||
+      restList.find((r) => String(r.name || "").toLowerCase() === String(prod.seller || "").toLowerCase()) ||
       null;
     const basePartnerPrice = Number(prod.partnerPrice ?? prod.price ?? 150000);
     setProdForm({
@@ -2242,13 +2268,26 @@ export default function AdminPanel({
                           }}
                           className="w-full px-3 py-2 bg-amber-50/50 border border-[#5B2E10]/30 rounded-lg font-semibold text-slate-900"
                         >
-                          <option value="">-- Hamkorni tanlang --</option>
+                          <option value="">
+                            {restaurants.length === 0
+                              ? "-- Hamkorlar topilmadi (avval Hamkor qo'shing) --"
+                              : "-- Hamkorni tanlang --"}
+                          </option>
                           {restaurants.map((r) => (
                             <option key={r.id} value={String(r.id)}>
-                              {r.name} ({r.partnerCategory || "Restoran"})
+                              {r.name} ({r.partnerCategory || "Restoran"}){r.isActive === false ? " [Nofaol]" : ""}
                             </option>
                           ))}
                         </select>
+                        {restaurants.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void ensureRestaurantsLoaded()}
+                            className="mt-1 text-[11px] font-semibold text-[#5B2E10] underline cursor-pointer"
+                          >
+                            Hamkorlar ro&apos;yxatini qayta yuklash
+                          </button>
+                        )}
                       </div>
                       <div>
                         <label className="block font-semibold text-slate-700 mb-1">Mahsulot nomi *</label>

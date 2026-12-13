@@ -1093,11 +1093,21 @@ export function createAdminRouter() {
     try {
       await ensureDatabaseReady();
       const db = getDb();
-      const [allProducts, allCategories] = await Promise.all([
+      const [allProducts, allCategories, allRestaurants] = await Promise.all([
         db.select().from(products).orderBy(products.id),
         db.select().from(categories).orderBy(categories.sortOrder, categories.id),
+        db
+          .select({
+            id: restaurants.id,
+            name: restaurants.name,
+            partnerCategory: restaurants.partnerCategory,
+            isActive: restaurants.isActive,
+            isVerified: restaurants.isVerified,
+          })
+          .from(restaurants)
+          .orderBy(restaurants.id),
       ]);
-      res.json({ products: allProducts, categories: allCategories });
+      res.json({ products: allProducts, categories: allCategories, restaurants: allRestaurants });
     } catch (error) {
       console.error("Admin products list error:", error);
       res.status(500).json({ error: "Mahsulotlarni yuklab bo'lmadi." });
