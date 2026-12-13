@@ -59,6 +59,7 @@ import { toSafeHref } from "../lib/safeUrl";
 import AiCakeStudioWizard from "./AiCakeStudioWizard";
 import BirthdayRemindersCard from "./BirthdayRemindersCard";
 import CakeDesignerPreview from "./CakeDesignerPreview";
+import ProductCard from "./ProductCard";
 import ProductDetailView, {
   BrandNavigationTarget,
   ReadyCakeRequestSubmitPayload,
@@ -673,112 +674,17 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     const isSaved = Boolean(favorites[p.id]);
     const brandTarget = resolveBrandForProduct(p);
     return (
-      <article
+      <ProductCard
         key={p.id}
-        onClick={() => onOpenProductPage(p)}
-        className="group bg-white rounded-2xl border border-[#E6DACB] overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_18px_40px_-14px_rgba(59,27,11,0.16)] flex flex-col justify-between cursor-pointer"
-      >
-        <div>
-          <div className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden">
-            <img
-              src={p.image}
-              alt={p.name}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover transition duration-500 group-hover:scale-105"
-            />
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleFavorite(p.id);
-              }}
-              aria-label="Sevimlilarga qo'shish"
-              className={`absolute top-3 right-3 w-9 h-9 rounded-xl flex items-center justify-center border transition cursor-pointer ${
-                isSaved
-                  ? "bg-[#4B2510] text-amber-200 border-[#4B2510]"
-                  : "bg-white/92 text-[#4B2510] border-[#E6DACB] hover:bg-white"
-              }`}
-            >
-              <Bookmark className={`w-4 h-4 ${isSaved ? "fill-amber-200" : ""}`} />
-            </button>
-            {p.isSpecialOffer && (
-              <span className="absolute bottom-3 left-3 bg-[#3B1B0B]/88 text-[#FAF6F0] text-[11px] font-semibold tracking-wide px-2.5 py-1 rounded-md">
-                Maxsus taklif
-              </span>
-            )}
-          </div>
-
-          <div className="p-5 pb-3">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenRestaurantPortfolio(brandTarget);
-                }}
-                className="inline-flex items-center gap-2 min-w-0 text-left hover:underline cursor-pointer group/brand"
-              >
-                {brandTarget.sellerLogoUrl ? (
-                  <img
-                    src={brandTarget.sellerLogoUrl}
-                    alt={brandTarget.sellerName}
-                    referrerPolicy="no-referrer"
-                    className="w-6 h-6 rounded-full object-cover border border-[#E6DACB] shrink-0 bg-[#FAF6F0]"
-                  />
-                ) : (
-                  <span className="w-6 h-6 rounded-full bg-[#5B2E10] text-amber-100 text-[9.5px] font-black flex items-center justify-center shrink-0">
-                    {getBrandInitials(brandTarget.sellerName)}
-                  </span>
-                )}
-                <span className="text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#6F3A17] truncate">
-                  {brandTarget.sellerName}
-                </span>
-                {brandTarget.sellerVerified && (
-                  <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
-                )}
-              </button>
-              <span className="text-[10.5px] font-semibold text-[#8A6D5B] shrink-0">
-                {p.category}
-              </span>
-            </div>
-            <h3 className="mt-2 text-[17px] font-semibold text-[#23140B] leading-snug line-clamp-1">
-              <a
-                href={`/product/${p.id}`}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
-                    e.stopPropagation();
-                    return;
-                  }
-                  e.preventDefault();
-                }}
-                className="hover:underline focus:outline-none"
-              >
-                {p.name}
-              </a>
-            </h3>
-            <p className="mt-1.5 text-[13px] text-[#6E5647] tabular-nums">
-              {p.rating} ★ · {p.weight || "1.0 kg"} · {p.prepTime || "35 daq"}
-            </p>
-          </div>
-        </div>
-
-        <div className="px-5 pb-5 pt-3 border-t border-[#F1E8DC] flex items-center justify-between gap-3">
-          <span className="text-[16px] font-bold text-[#3B1B0B] tabular-nums">
-            {formatPrice(p.price)}
-          </span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              addToCart(p.name, p.price, p.image, p.id);
-            }}
-            className="px-4 py-2 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13px] font-semibold transition cursor-pointer inline-flex items-center gap-1.5 shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Savatga</span>
-          </button>
-        </div>
-      </article>
+        product={p}
+        brand={brandTarget}
+        isFavorite={isSaved}
+        variant="default"
+        onOpenProduct={onOpenProductPage}
+        onOpenBrand={onOpenRestaurantPortfolio}
+        onToggleFavorite={toggleFavorite}
+        onAddToCart={(prod) => addToCart(prod.name, prod.price, prod.image, prod.id)}
+      />
     );
   };
 
@@ -3580,30 +3486,33 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     return (
                       <article
                         key={p.id}
-                        className="bg-white rounded-2xl border border-[#E6DACB] overflow-hidden flex flex-col justify-between"
+                        className="group bg-white rounded-[24px] border border-[#E7DAC8] hover:border-[#CFB89D] shadow-[0_10px_28px_-16px_rgba(59,27,11,0.14)] hover:shadow-[0_20px_40px_-18px_rgba(59,27,11,0.2)] transition-all overflow-hidden flex flex-col justify-between"
                       >
                         <div>
-                          <div
-                            onClick={() => onOpenProductPage(p)}
-                            className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden cursor-pointer"
-                          >
-                            <img
-                              src={p.image}
-                              alt={p.name}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleFavorite(p.id);
-                              }}
-                              aria-label="O'chirish"
-                              className="absolute top-3 right-3 w-9 h-9 rounded-xl bg-white/95 text-rose-600 flex items-center justify-center border border-[#E6DACB] cursor-pointer"
+                          <div className="p-2.5 pb-0">
+                            <div
+                              onClick={() => onOpenProductPage(p)}
+                              className="relative aspect-[4/3] rounded-[16px] bg-[#F5EDE3] overflow-hidden cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                              <img
+                                src={p.image}
+                                alt={p.name}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                              />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleFavorite(p.id);
+                                }}
+                                aria-label="O'chirish"
+                                className="absolute top-2.5 right-2.5 w-9 h-9 rounded-xl bg-white/95 text-rose-600 flex items-center justify-center border border-[#E6DACB] shadow-xs cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
                           <div className="p-5 space-y-2">
                             <button

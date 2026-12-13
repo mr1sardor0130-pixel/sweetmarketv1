@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { GIFT_GENDER_OPTIONS } from "../lib/cakeRules";
 import { toSafeTelHref } from "../lib/safeUrl";
+import ProductCard from "./ProductCard";
 import RealInteractiveMap from "./RealInteractiveMap";
 import type {
   CategoryItem,
@@ -393,91 +394,27 @@ export default function RestaurantPortfolioView({
               className={
                 isDesktop
                   ? "grid grid-cols-3 gap-6"
-                  : "grid grid-cols-2 gap-3.5"
+                  : "grid grid-cols-2 gap-3"
               }
             >
-              {filteredProducts.map((p) => {
-                const isSaved = Boolean(favorites[p.id]);
-                return (
-                  <article
-                    key={p.id}
-                    onClick={() => onSelectProduct(p)}
-                    className="bg-white rounded-2xl border border-[#E6DACB] overflow-hidden flex flex-col justify-between hover:shadow-md hover:-translate-y-0.5 transition cursor-pointer group"
-                  >
-                    <div>
-                      <div className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden">
-                        <img
-                          src={p.image}
-                          alt={p.name}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                        />
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleFavorite(p.id);
-                          }}
-                          aria-label="Sevimliga saqlash"
-                          className={`absolute top-2.5 right-2.5 w-8 h-8 rounded-xl flex items-center justify-center border transition cursor-pointer ${
-                            isSaved
-                              ? "bg-[#4B2510] text-amber-200 border-[#4B2510]"
-                              : "bg-white/92 text-[#4B2510] border-[#E6DACB]"
-                          }`}
-                        >
-                          <Bookmark className={`w-3.5 h-3.5 ${isSaved ? "fill-amber-200" : ""}`} />
-                        </button>
-                      </div>
-
-                      <div className="p-3.5 sm:p-5 space-y-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {restaurant.logoUrl ? (
-                            <img
-                              src={restaurant.logoUrl}
-                              alt={restaurant.name}
-                              referrerPolicy="no-referrer"
-                              className="w-4 h-4 rounded-full object-cover border border-[#E6DACB] shrink-0"
-                            />
-                          ) : (
-                            <span className="w-4 h-4 rounded-full bg-[#5B2E10] text-amber-100 text-[8px] font-black flex items-center justify-center shrink-0">
-                              {getInitials(restaurant.name)}
-                            </span>
-                          )}
-                          <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#8A6D5B] truncate">
-                            {p.category} · {restaurant.name}
-                          </span>
-                          {restaurant.isVerified && (
-                            <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                          )}
-                        </div>
-                        <h3 className="text-xs sm:text-[16px] font-extrabold text-[#23140B] leading-snug line-clamp-1">
-                          {p.name}
-                        </h3>
-                        <p className="text-[11px] sm:text-[12.5px] text-[#6E5647] tabular-nums">
-                          {p.rating} ★ · {p.weight || "1.0 kg"} · {p.prepTime || "35 daq"}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="px-3.5 sm:px-5 pb-3.5 sm:pb-5 pt-2.5 border-t border-[#F1E8DC] flex items-center justify-between gap-2">
-                      <span className="text-xs sm:text-[15.5px] font-black text-[#3B1B0B] tabular-nums">
-                        {p.price.toLocaleString()} so&apos;m
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onAddToCart(p);
-                        }}
-                        className="min-h-[34px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Savatga</span>
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
+              {filteredProducts.map((p) => (
+                <ProductCard
+                  key={p.id}
+                  product={p}
+                  brand={{
+                    restaurantId: restaurant.id,
+                    sellerName: restaurant.name,
+                    sellerLogoUrl: restaurant.logoUrl,
+                    sellerVerified: restaurant.isVerified,
+                  }}
+                  hideBrandRow={true}
+                  isFavorite={Boolean(favorites[p.id])}
+                  variant={isDesktop ? "default" : "compact"}
+                  onOpenProduct={onSelectProduct}
+                  onToggleFavorite={onToggleFavorite}
+                  onAddToCart={onAddToCart}
+                />
+              ))}
             </div>
           ) : (
             <div className="bg-white rounded-2xl p-8 border border-[#E6DACB] text-center space-y-2.5">

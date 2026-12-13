@@ -27,6 +27,7 @@ import {
   GIFT_GENDER_OPTIONS,
   GIFT_RECIPIENT_OPTIONS,
 } from "../lib/cakeRules";
+import ProductCard from "./ProductCard";
 import RealInteractiveMap from "./RealInteractiveMap";
 import type {
   PartnerRestaurant,
@@ -1021,69 +1022,18 @@ export default function ProductDetailView({
           </div>
 
           <div className={isDesktop ? "grid grid-cols-4 gap-5" : "grid grid-cols-2 gap-3"}>
-            {sameStoreProducts.map((other) => {
-              const otherFav = Boolean(favorites[other.id]);
-              return (
-                <article
-                  key={other.id}
-                  onClick={() => onSelectProduct(other)}
-                  className="bg-white rounded-2xl border border-[#E6DACB] overflow-hidden flex flex-col justify-between hover:shadow-md transition cursor-pointer group"
-                >
-                  <div>
-                    <div className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden">
-                      <img
-                        src={other.image}
-                        alt={other.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleFavorite(other.id);
-                        }}
-                        aria-label="Sevimliga saqlash"
-                        className={`absolute top-2 right-2 w-8 h-8 rounded-xl flex items-center justify-center border transition cursor-pointer ${
-                          otherFav
-                            ? "bg-[#4B2510] text-amber-200 border-[#4B2510]"
-                            : "bg-white/90 text-[#4B2510] border-[#E6DACB]"
-                        }`}
-                      >
-                        <Bookmark className={`w-3.5 h-3.5 ${otherFav ? "fill-amber-200" : ""}`} />
-                      </button>
-                    </div>
-                    <div className="p-3 sm:p-4 space-y-1">
-                      <p className="text-[10px] font-bold text-[#8A6D5B] uppercase truncate">
-                        {other.category}
-                      </p>
-                      <h3 className="text-xs sm:text-sm font-extrabold text-[#23140B] truncate">
-                        {other.name}
-                      </h3>
-                      <p className="text-[11px] text-[#6E5647] tabular-nums">
-                        {other.rating} ★ · {other.weight || "1.0 kg"}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="px-3 sm:px-4 pb-3 sm:pb-4 flex items-center justify-between gap-2">
-                    <span className="text-xs sm:text-sm font-black text-[#3B1B0B] tabular-nums">
-                      {other.price.toLocaleString()} so&apos;m
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAddToCart(other, 1);
-                      }}
-                      aria-label="Savatga qo'shish"
-                      className="w-8 h-8 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white flex items-center justify-center cursor-pointer transition shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
+            {sameStoreProducts.map((other) => (
+              <ProductCard
+                key={other.id}
+                product={other}
+                hideBrandRow={true}
+                isFavorite={Boolean(favorites[other.id])}
+                variant="compact"
+                onOpenProduct={onSelectProduct}
+                onToggleFavorite={onToggleFavorite}
+                onAddToCart={(prod) => onAddToCart(prod, 1)}
+              />
+            ))}
           </div>
         </div>
       )}
