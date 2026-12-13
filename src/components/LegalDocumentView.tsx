@@ -75,7 +75,7 @@ export const LegalDocumentView: React.FC<LegalDocumentViewProps> = ({
         : `Ommaviy oferta shartnomasi | ${storeName}`;
     const desc =
       activeDoc === "privacy"
-        ? `${storeName} foydalanuvchilari va hamkorlarining shaxsiy ma'lumotlarini himoyalash, AES-256 shifrlash va saqlash qoidalari.`
+        ? `${storeName} ma'lumotlarini ISO 27001 va SOC 2 standartlariga mos bulutli ma'lumotlar markazlarida AES-256 shifrlash bilan saqlash va himoyalash siyosati.`
         : `${storeName} platformasida tort va shirinlik buyurtma berish, yetkazib berish va hamkorlik shartlari bo'yicha rasmiy ommaviy oferta.`;
 
     void import("../lib/seoClient").then(({ applyPageSeo, buildLegalJsonLd }) => {

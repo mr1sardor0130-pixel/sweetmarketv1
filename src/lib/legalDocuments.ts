@@ -4,8 +4,8 @@ export const DEFAULT_PRIVACY_POLICY_TEXT = `MAXFIYLIK SIYOSATI (SHAXSIY MA'LUMOT
 
 1. UMUMIY QOIDALAR
 1.1. Ushbu Maxfiylik siyosati SweetMarket elektron savdo platformasi (keyingi o'rinlarda — "Platforma") orqali xizmat ko'rsatish jarayonida Foydalanuvchilar (Mijozlar) va Hamkorlar (Pishiriqchi, Restoran va Sexchilar)ning shaxsga doir ma'lumotlarini to'plash, saqlash, qayta ishlash va himoya qilish tartibini belgilaydi.
-1.2. Platforma O'zbekiston Respublikasining "Shaxsga doir ma'lumotlar to'g'risida"gi Qonuni (O'RQ-547), "Elektron tijorat to'g'risida"gi Qonuni hamda amaldagi me'yoriy-huquqiy hujjatlarga qat'iy rioya qiladi.
-1.3. Platformadan ro'yxatdan o'tish, Telegram orqali kirish, buyurtma berish yoki hamkorlik arizasini yuborish orqali Siz ushbu Maxfiylik siyosati shartlariga rozilik bildirasiz.
+1.2. Platforma O'zbekiston Respublikasining "Elektron tijorat to'g'risida"gi Qonuni, "Shaxsga doir ma'lumotlar to'g'risida"gi Qonuni (O'RQ-547) talablariga muvofiq ochiqlik va foydalanuvchi roziligi tamoyillariga amal qiladi.
+1.3. Platformadan ro'yxatdan o'tish, Telegram orqali kirish, buyurtma berish yoki hamkorlik arizasini yuborish orqali Siz ushbu Maxfiylik siyosati shartlariga, shu jumladan ma'lumotlaringizning xalqaro xavfsizlik standartlariga javob beruvchi bulutli ma'lumotlar markazlarida saqlanishi va qayta ishlanishiga rozilik bildirasiz.
 
 2. YIG'ILADIGAN MA'LUMOTLAR TURLARI
 2.1. Mijozlar haqida:
@@ -16,31 +16,36 @@ export const DEFAULT_PRIVACY_POLICY_TEXT = `MAXFIYLIK SIYOSATI (SHAXSIY MA'LUMOT
 - AI tort dizayneri orqali yuklangan referent rasmlar, tort parametrlari, qoralamalar va xaridlar tarixi.
 2.2. Hamkorlar (YaTT / MChJ / Qandolat sexlari) haqida:
 - Yuridik shaxs yoki YaTT nomi, STIR (INN), bank MFO, 20 xonali hisob raqami (H/R), QQS (NDS) stavkasi va fiskal terminal ma'lumotlari;
-- Mas'ul shaxs F.I.Sh., telefon raqami, manzil va kabinetga kirish autentifikatsiya ma'lumotlari.
+- Mas'ul shaxs F.I.Sh., telefon raqami, manzil, xarita koordinatalari va kabinetga kirish autentifikatsiya ma'lumotlari.
 
 3. MA'LUMOTLARNI QAYTA ISHLASH MAQSADLARI
 - Buyurtmalarni qabul qilish, hamkor qandolatxonalarga uzatish va kuryerlar orqali o'z vaqtida yetkazib berish;
-- Maxsus AI tortlar bo'yicha hamkor ustalardan narx taklifi olish va mijozga bildirishnoma yuborish;
+- Maxsus AI tortlar va tayyor tortlarni tahrirlash arizalari bo'yicha hamkor ustalardan narx taklifi olish va mijozga bildirishnoma yuborish;
 - Mijoz va hamkorlarning tug'ilgan kun eslatmalari hamda keshbek/bonus hisoblarini yuritish;
 - TolovGo, Payme, Click va Uzum to'lov tizimlari orqali xavfsiz hisob-kitob qilish va qonuniy fiskal chek shakllantirish;
-- Firibgarlikning oldini olish, OTP/TOTP himoyasi va texnik qo'llab-quvvatlash xizmatini ko'rsatish.
+- Firibgarlikning oldini olish, brute-force hujumlardan IP/sessiya himoyasi, OTP/TOTP himoyasi va texnik qo'llab-quvvatlash xizmatini ko'rsatish.
 
 4. MA'LUMOTLAR XAVFSIZLIGI VA SHIFRLASH
 4.1. Barcha hamkorlarning nozik moliyaviy va shaxsiy rekvizitlari (STIR, bank hisob raqami, MFO, mas'ul shaxs telefoni) ma'lumotlar bazasida AES-256-GCM algoritmi bilan shifrlangan holda saqlanadi.
 4.2. Kabinet parollari kuchli kriptografik xesh (scrypt) orqali saqlanadi va ochiq ko'rinishda hech kimga oshkor etilmaydi.
 4.3. Bank kartasi ma'lumotlari (karta raqami, CVV, amal qilish muddati) Platforma serverlarida saqlanmaydi — barcha to'lovlar litsenziyalangan to'lov tizimlari himoyalangan sahifalari orqali amalga oshiriladi.
-4.4. Sessiya tokenlari xavfsiz HttpOnly/HMAC imzolangan mexanizm orqali boshqariladi.
+4.4. Sessiya tokenlari xavfsiz HttpOnly/HMAC imzolangan mexanizm orqali boshqariladi va barcha tarmoq almashinuvlari HTTPS (TLS 1.3) protokoli orqali himoyalanadi.
 
-5. UCHINCHI SHAXSLARGA TAQDIM ETISH
-5.1. Foydalanuvchi ma'lumotlari uchinchi shaxslarga sotilmaydi va reklama maqsadida tarqatilmaydi.
-5.2. Ma'lumotlar faqat buyurtmani bajarish zarurati doirasida tegishli hamkor qandolatxonaga, yetkazib beruvchi kuryerga hamda to'lov operatorlariga uzatiladi.
-5.3. Qonunchilikda nazarda tutilgan hollarda vakolatli davlat organlarining qonuniy so'roviga binoan ma'lumot berilishi mumkin.
+5. BULUTLI MA'LUMOTLAR MARKAZLARI VA XALQARO SAQLASH TARTIBI
+5.1. Platforma texnik infratuzilmasi doirasida ma'lumotlar xalqaro xavfsizlik standartlariga (ISO 27001, SOC 2) javob beruvchi bulutli ma'lumotlar markazlarida shifrlangan holda qayta ishlanadi. Foydalanuvchi ushbu siyosatni qabul qilish orqali o‘z ma'lumotlarining bulutli serverlarda saqlanishiga va qayta ishlanishiga rozilik beradi.
+5.2. Platformaning ma'lumotlar bazasi (bulutli PostgreSQL klasteri), yuklangan rasm va media fayllari (shifrlangan bulutli ob'ekt xotirasi — Blob Storage) hamda hisoblash serverlari O'zbekiston Respublikasi hududidan tashqarida joylashgan, xalqaro darajada sertifikatlangan (ISO/IEC 27001, SOC 2 Type II) ma'lumotlar markazlarida joylashtirilishi mumkin.
+5.3. Xorijiy bulutli infratuzilmaga uzatiladigan va saqlanadigan barcha ma'lumotlar uzatish jarayonida (in-transit) hamda saqlash holatida (at-rest) kriptografik shifrlash bilan himoyalanadi; ularga kirish huquqi qat'iy autentifikatsiya va audit jurnallari orqali cheklanadi.
 
-6. COOKIE VA FOYDALANUVCHI HUQUQLARI
-6.1. Platforma sessiyani ushlab turish, savatchani saqlash va xavfsiz kirishni ta'minlash uchun zarur texnik cookie hamda mahalliy xotiradan (localStorage) foydalanadi.
-6.2. Foydalanuvchi o'z shaxsiy ma'lumotlarini tahrirlash, tug'ilgan kun eslatmalarini o'chirish, Telegram bog'lanishini yangilash yoki qo'llab-quvvatlash xizmati orqali ma'lumotlarini o'chirishni so'rash huquqiga ega.
+6. UCHINCHI SHAXSLARGA TAQDIM ETISH
+6.1. Foydalanuvchi ma'lumotlari uchinchi shaxslarga sotilmaydi va reklama maqsadida tarqatilmaydi.
+6.2. Ma'lumotlar faqat buyurtmani bajarish va platforma ishlashini ta'minlash zarurati doirasida tegishli hamkor qandolatxonaga, yetkazib beruvchi kuryerga, to'lov operatorlariga hamda sertifikatlangan bulutli infratuzilma provayderlariga texnik qayta ishlash uchun uzatiladi.
+6.3. Qonunchilikda nazarda tutilgan hollarda vakolatli davlat organlarining qonuniy so'roviga binoan ma'lumot berilishi mumkin.
 
-7. ALOQA VA YANGILANISHLAR
+7. COOKIE VA FOYDALANUVCHI HUQUQLARI
+7.1. Platforma sessiyani ushlab turish, savatchani saqlash va xavfsiz kirishni ta'minlash uchun zarur texnik cookie hamda mahalliy xotiradan (localStorage) foydalanadi.
+7.2. Foydalanuvchi o'z shaxsiy ma'lumotlarini tahrirlash, tug'ilgan kun eslatmalarini o'chirish, Telegram bog'lanishini yangilash yoki qo'llab-quvvatlash xizmati orqali ma'lumotlarini o'chirishni so'rash huquqiga ega.
+
+8. ALOQA VA YANGILANISHLAR
 Maxfiylik siyosati yuzasidan barcha savol va murojaatlar Platformaning "Yordam" bo'limi, rasmiy Telegram boti yoki qo'llab-quvvatlash telefoni orqali qabul qilinadi.`;
 
 export const DEFAULT_PUBLIC_OFFER_TEXT = `OMMAVIY OFERTA SHARTNOMASI
@@ -97,6 +102,9 @@ export function sanitizeLegalDocumentInput(value: unknown): string | null {
   return normalized.slice(0, MAX_LEGAL_DOCUMENT_CHARS);
 }
 
+const MANDATORY_CLOUD_INFRA_CLAUSE =
+  `Platforma texnik infratuzilmasi doirasida ma'lumotlar xalqaro xavfsizlik standartlariga (ISO 27001, SOC 2) javob beruvchi bulutli ma'lumotlar markazlarida shifrlangan holda qayta ishlanadi. Foydalanuvchi ushbu siyosatni qabul qilish orqali o‘z ma'lumotlarining bulutli serverlarda saqlanishiga va qayta ishlanishiga rozilik beradi.`;
+
 export function resolveLegalDocuments(settings?: {
   storeName?: string | null;
   supportPhone?: string | null;
@@ -106,10 +114,14 @@ export function resolveLegalDocuments(settings?: {
   legalUpdatedAt?: string | Date | null;
   updatedAt?: string | Date | null;
 } | null): LegalDocumentsPayload {
-  const customPrivacy =
+  const rawCustomPrivacy =
     typeof settings?.privacyPolicyText === "string" && settings.privacyPolicyText.trim().length > 0
       ? settings.privacyPolicyText.trim()
       : null;
+  const customPrivacy =
+    rawCustomPrivacy && !/ISO\s*27001/i.test(rawCustomPrivacy)
+      ? `${rawCustomPrivacy}\n\n5. BULUTLI MA'LUMOTLAR MARKAZLARI VA XALQARO SAQLASH TARTIBI\n5.1. ${MANDATORY_CLOUD_INFRA_CLAUSE}`
+      : rawCustomPrivacy;
   const customOffer =
     typeof settings?.publicOfferText === "string" && settings.publicOfferText.trim().length > 0
       ? settings.publicOfferText.trim()

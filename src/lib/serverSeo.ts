@@ -319,7 +319,7 @@ export async function resolveRouteSeoMetadata(
   if (lowerPath === "/privacy" || lowerPath === "/maxfiylik") {
     const title = clampSeoText(`Maxfiylik siyosati | ${storeName}`, 60);
     const description = clampSeoText(
-      `${storeName} foydalanuvchilari va hamkorlarining shaxsiy ma'lumotlarini himoyalash, AES-256 shifrlash va saqlash qoidalari.`,
+      `${storeName} foydalanuvchilari va hamkorlarining shaxsiy ma'lumotlarini ISO 27001 va SOC 2 standartidagi bulutli markazlarda AES-256 shifrlash bilan saqlash qoidalari.`,
       160
     );
     return {
