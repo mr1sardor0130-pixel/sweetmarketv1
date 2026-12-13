@@ -375,6 +375,14 @@ export default function App() {
   const [giftChatMessages, setGiftChatMessages] = useState<GiftChatMessage[]>([]);
   const [desktopCartSignal, setDesktopCartSignal] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState<boolean>(false);
+  const [gmpQuotaDismissed, setGmpQuotaDismissed] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener("gmp-quota-exceeded", onQuotaExceeded);
+    return () => window.removeEventListener("gmp-quota-exceeded", onQuotaExceeded);
+  }, []);
 
   // Auth & Profile state (session token in React memory + HttpOnly signed sw_session cookie)
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -3600,6 +3608,32 @@ export default function App() {
     }
   }, [isDesktop, activeTab]);
 
+  const gmpQuotaBanner =
+    gmpQuotaExceeded && !gmpQuotaDismissed ? (
+      <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm flex items-center justify-center gap-3">
+        <span>
+          Google Maps Platform quota reached. If you are the app owner, visit{" "}
+          <a
+            href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline font-semibold text-amber-950 hover:text-amber-800"
+          >
+            maps developer site
+          </a>{" "}
+          for instructions to update your account.
+        </span>
+        <button
+          type="button"
+          onClick={() => setGmpQuotaDismissed(true)}
+          aria-label="Yopish"
+          className="p-1 rounded-md hover:bg-amber-200/60 text-amber-900 shrink-0 cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    ) : null;
+
   if (lockdownIncident) {
     return (
       <SecurityLockdownScreen
@@ -3610,35 +3644,54 @@ export default function App() {
   }
 
   if (isAdminMode) {
-    return <AdminPanel onExitAdmin={exitAdminPanel} initialStorefrontToken={authToken} />;
+    return (
+      <>
+        {gmpQuotaBanner}
+        <AdminPanel onExitAdmin={exitAdminPanel} initialStorefrontToken={authToken} />
+      </>
+    );
   }
 
   if (isPartnerApplyRoute) {
-    return <PartnerApplyPage onBackToMarket={exitSubPage} />;
+    return (
+      <>
+        {gmpQuotaBanner}
+        <PartnerApplyPage onBackToMarket={exitSubPage} />
+      </>
+    );
   }
 
   if (legalRoute) {
     return (
-      <LegalDocumentView
-        initialDoc={legalRoute}
-        storeSettings={storeSettings}
-        onBack={exitSubPage}
-        onDocChange={(doc) => {
-          setLegalRoute(doc);
-          if (typeof window !== "undefined") {
-            window.history.replaceState(null, "", doc === "privacy" ? "/privacy" : "/offer");
-          }
-        }}
-      />
+      <>
+        {gmpQuotaBanner}
+        <LegalDocumentView
+          initialDoc={legalRoute}
+          storeSettings={storeSettings}
+          onBack={exitSubPage}
+          onDocChange={(doc) => {
+            setLegalRoute(doc);
+            if (typeof window !== "undefined") {
+              window.history.replaceState(null, "", doc === "privacy" ? "/privacy" : "/offer");
+            }
+          }}
+        />
+      </>
     );
   }
 
   if (partnerSlug) {
-    return <PartnerPortal slug={partnerSlug} onExitPortal={exitPartnerPortal} />;
+    return (
+      <>
+        {gmpQuotaBanner}
+        <PartnerPortal slug={partnerSlug} onExitPortal={exitPartnerPortal} />
+      </>
+    );
   }
 
   return (
     <>
+      {gmpQuotaBanner}
       {/* Shared Global Toast Notification */}
       {toast && (
         <div className="fixed top-5 left-1/2 -translate-x-1/2 z-[60] bg-[#5B2E10] text-white px-5 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center space-x-2 border border-white/20 backdrop-blur-md">
