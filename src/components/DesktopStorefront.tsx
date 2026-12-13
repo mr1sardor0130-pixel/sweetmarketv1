@@ -3486,112 +3486,129 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     return (
                       <article
                         key={p.id}
-                        className="group bg-white rounded-[24px] border border-[#E7DAC8] hover:border-[#CFB89D] shadow-[0_10px_28px_-16px_rgba(59,27,11,0.14)] hover:shadow-[0_20px_40px_-18px_rgba(59,27,11,0.2)] transition-all overflow-hidden flex flex-col justify-between"
+                        onClick={() => onOpenProductPage(p)}
+                        className="group relative min-h-[348px] rounded-[26px] p-5 bg-[#3D1C07] border-2 border-amber-200/45 ring-1 ring-white/20 shadow-[0_16px_36px_-12px_rgba(61,28,7,0.45)] hover:-translate-y-1 hover:border-amber-200/70 transition-all overflow-hidden flex flex-col justify-between cursor-pointer"
                       >
-                        <div>
-                          <div className="p-2.5 pb-0">
-                            <div
-                              onClick={() => onOpenProductPage(p)}
-                              className="relative aspect-[4/3] rounded-[16px] bg-[#F5EDE3] overflow-hidden cursor-pointer"
-                            >
-                              <img
-                                src={p.image}
-                                alt={p.name}
-                                loading="lazy"
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
-                              />
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleFavorite(p.id);
-                                }}
-                                aria-label="O'chirish"
-                                className="absolute top-2.5 right-2.5 w-9 h-9 rounded-xl bg-white/95 text-rose-600 flex items-center justify-center border border-[#E6DACB] shadow-xs cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
+                        <img
+                          src={p.image}
+                          alt={p.name}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover scale-[1.03] group-hover:scale-110 transition-transform duration-500 ease-out pointer-events-none"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-[#3D1C07]/45 to-[#1F0B02]/95 pointer-events-none" />
+                        <div className="absolute inset-x-4 top-1.5 h-2 rounded-full bg-gradient-to-b from-white/35 to-transparent pointer-events-none" />
+
+                        <div className="relative z-10 flex items-center justify-between gap-2">
+                          <div className="bg-white/88 backdrop-blur-md px-2.5 py-1 rounded-full inline-flex items-center gap-1 shadow-xs">
+                            <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                            <span className="text-[11.5px] font-bold text-[#23140B] tabular-nums">{p.rating}</span>
                           </div>
-                          <div className="p-5 space-y-2">
-                            <button
-                              type="button"
-                              onClick={() => onOpenRestaurantPortfolio(favBrand)}
-                              className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6F3A17] hover:underline min-w-0 cursor-pointer"
-                            >
-                              {favBrand.sellerLogoUrl ? (
-                                <img
-                                  src={favBrand.sellerLogoUrl}
-                                  alt={favBrand.sellerName}
-                                  referrerPolicy="no-referrer"
-                                  className="w-5 h-5 rounded-full object-cover border border-[#E6DACB] shrink-0"
-                                />
-                              ) : (
-                                <span className="w-5 h-5 rounded-full bg-[#5B2E10] text-amber-100 text-[8.5px] font-black flex items-center justify-center shrink-0">
-                                  {getBrandInitials(favBrand.sellerName)}
-                                </span>
-                              )}
-                              <span className="truncate">{favBrand.sellerName}</span>
-                              {favBrand.sellerVerified && (
-                                <BadgeCheck className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-label="Tasdiqlangan brend" />
-                              )}
-                            </button>
-                            <h3
-                              onClick={() => onOpenProductPage(p)}
-                              className="font-semibold text-[16px] text-[#23140B] hover:underline cursor-pointer"
-                            >
-                              {p.name}
-                            </h3>
-                            <p className="text-[12.5px] text-[#6E5647]">
-                              {p.rating} ★ · {p.weight || "1.0 kg"} · {p.prepTime || "35 daq"}
-                            </p>
-                            <div className="pt-2 flex items-center justify-between text-[12px]">
-                              <span className="font-semibold text-[#4B2510] inline-flex items-center gap-1">
-                                <Tag className="w-3.5 h-3.5" />
-                                {activeOccasion}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setExpandedFavId(isExpanded ? null : p.id)}
-                                className="font-bold text-[#6E5647] hover:text-[#23140B] cursor-pointer"
-                              >
-                                {isExpanded ? "Yopish" : "Vaziyatni o'zgartirish"}
-                              </button>
-                            </div>
-                            {isExpanded && (
-                              <div className="pt-2 flex flex-wrap gap-1.5">
-                                {["Tug'ilgan kun", "VIP sovg'a", "Mehmondorchilik", "Oila uchun"].map(
-                                  (occ) => (
-                                    <button
-                                      key={occ}
-                                      type="button"
-                                      onClick={() => updateFavoriteOccasion(p.id, occ)}
-                                      className={`px-2.5 py-1 rounded-lg text-[11.5px] font-semibold cursor-pointer ${
-                                        activeOccasion === occ
-                                          ? "bg-[#4B2510] text-white"
-                                          : "bg-[#FAF6F0] text-[#3B1B0B] border border-[#E0D2C1]"
-                                      }`}
-                                    >
-                                      {occ}
-                                    </button>
-                                  )
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                        <div className="px-5 pb-5 pt-3 border-t border-[#F1E8DC] flex items-center justify-between">
-                          <span className="font-bold text-[15px] text-[#3B1B0B] tabular-nums">
-                            {formatPrice(p.price)}
-                          </span>
                           <button
                             type="button"
-                            onClick={() => addToCart(p.name, p.price, p.image, p.id)}
-                            className="px-4 py-2 rounded-xl bg-[#4B2510] text-white text-[13px] font-semibold cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavorite(p.id);
+                            }}
+                            aria-label="O'chirish"
+                            className="w-9 h-9 rounded-full bg-white/90 hover:bg-white text-rose-600 flex items-center justify-center shadow-xs cursor-pointer"
                           >
-                            Savatga
+                            <Trash2 className="w-4 h-4" />
                           </button>
+                        </div>
+
+                        <div className="relative z-10 pt-14 space-y-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenRestaurantPortfolio(favBrand);
+                            }}
+                            className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-amber-200 hover:underline min-w-0 cursor-pointer"
+                          >
+                            {favBrand.sellerLogoUrl ? (
+                              <img
+                                src={favBrand.sellerLogoUrl}
+                                alt={favBrand.sellerName}
+                                referrerPolicy="no-referrer"
+                                className="w-5 h-5 rounded-full object-cover border border-amber-200/75 shrink-0 bg-white"
+                              />
+                            ) : (
+                              <span className="w-5 h-5 rounded-full bg-amber-200 text-[#4D2409] text-[8.5px] font-black flex items-center justify-center shrink-0">
+                                {getBrandInitials(favBrand.sellerName)}
+                              </span>
+                            )}
+                            <span className="truncate">{favBrand.sellerName}</span>
+                            {favBrand.sellerVerified && (
+                              <BadgeCheck className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-label="Tasdiqlangan brend" />
+                            )}
+                          </button>
+
+                          <h3 className="font-extrabold text-[17px] text-white leading-snug line-clamp-1">
+                            {p.name}
+                          </h3>
+
+                          <p className="text-[12px] text-amber-100/80 tabular-nums">
+                            {p.weight || "1.0 kg"} · {p.prepTime || "35 daq"}
+                          </p>
+
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="pt-1 flex items-center justify-between text-[12px]"
+                          >
+                            <span className="font-semibold text-amber-200 inline-flex items-center gap-1">
+                              <Tag className="w-3.5 h-3.5" />
+                              {activeOccasion}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedFavId(isExpanded ? null : p.id)}
+                              className="font-bold text-white/85 hover:text-white underline underline-offset-2 cursor-pointer"
+                            >
+                              {isExpanded ? "Yopish" : "Vaziyatni o'zgartirish"}
+                            </button>
+                          </div>
+
+                          {isExpanded && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="pt-1.5 flex flex-wrap gap-1.5"
+                            >
+                              {["Tug'ilgan kun", "VIP sovg'a", "Mehmondorchilik", "Oila uchun"].map(
+                                (occ) => (
+                                  <button
+                                    key={occ}
+                                    type="button"
+                                    onClick={() => updateFavoriteOccasion(p.id, occ)}
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                                      activeOccasion === occ
+                                        ? "bg-amber-300 text-[#4D2409]"
+                                        : "bg-white/15 text-white border border-white/25 hover:bg-white/25"
+                                    }`}
+                                  >
+                                    {occ}
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          )}
+
+                          <div className="pt-2.5 border-t border-white/15 flex items-center justify-between gap-2">
+                            <span className="font-black text-[16.5px] text-amber-200 tabular-nums">
+                              {formatPrice(p.price)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addToCart(p.name, p.price, p.image, p.id);
+                              }}
+                              className="px-3.5 py-2 rounded-xl bg-white hover:bg-amber-50 text-[#4B2510] text-[12.5px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Savatga</span>
+                            </button>
+                          </div>
                         </div>
                       </article>
                     );

@@ -64,7 +64,6 @@ import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView"
 import OnboardingModal from "./components/OnboardingModal";
 import PartnerApplyPage from "./components/PartnerApplyPage";
 import PartnerPortal from "./components/PartnerPortal";
-import ProductCard from "./components/ProductCard";
 import ProductDetailView, {
   BrandNavigationTarget,
   ReadyCakeRequestSubmitPayload,
@@ -4993,20 +4992,96 @@ export default function App() {
                     ))}
                   </div>
                 ) : filteredProducts.length > 0 ? (
-                  <div className="grid grid-cols-2 gap-3">
-                    {filteredProducts.map((p) => (
-                      <ProductCard
+                  <div className="grid grid-cols-2 gap-3.5">
+                    {filteredProducts.map((p, idx) => {
+                      const brandTarget = resolveBrandForProduct(p);
+                      return (
+                      <article
                         key={p.id}
-                        product={p}
-                        brand={resolveBrandForProduct(p)}
-                        isFavorite={Boolean(favorites[p.id])}
-                        variant="compact"
-                        onOpenProduct={openProductPage}
-                        onOpenBrand={openRestaurantPortfolio}
-                        onToggleFavorite={toggleFavorite}
-                        onAddToCart={(prod) => addToCart(prod.name, prod.price, prod.image, prod.id)}
-                      />
-                    ))}
+                        onClick={() => openProductPage(p)}
+                        style={{ animationDelay: `${idx * 420}ms` }}
+                        className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[202px] relative overflow-hidden shadow-[0_12px_24px_-6px_rgba(77,36,9,0.4)] border-2 border-amber-200/50 ring-1 ring-white/25 flex flex-col justify-between group cursor-pointer"
+                      >
+                        <img
+                          src={p.image}
+                          alt={p.name}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover scale-105 group-hover:scale-115 transition duration-500 pointer-events-none"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-[#3D1C07]/45 to-[#240F03]/92 pointer-events-none"></div>
+                        <div className="absolute inset-x-3 top-1 h-2 rounded-full bg-gradient-to-b from-white/35 to-transparent pointer-events-none"></div>
+                        <div
+                          style={{ animationDelay: `${idx * 600}ms` }}
+                          className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none"
+                        ></div>
+
+                        <div className="relative z-10 flex items-center justify-between">
+                          <div className="bg-white/85 backdrop-blur-md px-2 py-0.5 rounded-full flex items-center space-x-1 shadow-xs">
+                            <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
+                            <span className="text-[11px] font-bold text-gray-900 tabular-nums">{p.rating}</span>
+                          </div>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavorite(p.id);
+                            }}
+                            aria-label="Sevimlilarga qo'shish"
+                            className={`w-7 h-7 rounded-full backdrop-blur-md flex items-center justify-center shadow-xs cursor-pointer transition-colors ${
+                              favorites[p.id]
+                                ? "bg-amber-300 text-[#4D2409]"
+                                : "bg-white/85 text-gray-600 hover:text-[#6F3A17]"
+                            }`}
+                          >
+                            <Bookmark className={`w-3.5 h-3.5 ${favorites[p.id] ? "fill-[#4D2409]" : ""}`} />
+                          </button>
+                        </div>
+
+                        <div className="relative z-10 pt-8">
+                          <h3 className="font-extrabold text-white text-[13.5px] leading-tight truncate drop-shadow-xs">{p.name}</h3>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openRestaurantPortfolio(brandTarget);
+                            }}
+                            className="mt-1 inline-flex items-center gap-1.5 max-w-full text-left hover:underline cursor-pointer group/brand"
+                          >
+                            {brandTarget.sellerLogoUrl ? (
+                              <img
+                                src={brandTarget.sellerLogoUrl}
+                                alt={brandTarget.sellerName}
+                                referrerPolicy="no-referrer"
+                                className="w-4 h-4 rounded-full object-cover border border-amber-200/70 shrink-0 bg-white"
+                              />
+                            ) : (
+                              <span className="w-4 h-4 rounded-full bg-amber-200 text-[#4D2409] text-[8px] font-black flex items-center justify-center shrink-0">
+                                {getBrandInitials(brandTarget.sellerName)}
+                              </span>
+                            )}
+                            <span className="text-[10.5px] text-amber-200/95 font-semibold truncate">
+                              {brandTarget.sellerName}
+                            </span>
+                            {brandTarget.sellerVerified && (
+                              <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />
+                            )}
+                          </button>
+                          <div className="flex items-center justify-between mt-2">
+                            <span className="font-black text-amber-200 text-[13px] tabular-nums drop-shadow-xs">{p.price.toLocaleString()} so&apos;m</span>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addToCart(p.name, p.price, p.image, p.id);
+                              }}
+                              aria-label="Savatga qo'shish"
+                              className="w-7 h-7 rounded-full bg-white text-[#5B2E10] flex items-center justify-center hover:bg-amber-50 active:scale-85 transition cursor-pointer shadow-sm"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="bg-white rounded-[26px] p-6 border border-[#EADBC9] text-center space-y-2.5">
@@ -5125,20 +5200,88 @@ export default function App() {
               </div>
 
               {filteredProducts.length > 0 ? (
-                <div className="grid grid-cols-2 gap-3 pt-1">
-                  {filteredProducts.map((p) => (
-                    <ProductCard
+                <div className="grid grid-cols-2 gap-3.5 pt-1">
+                  {filteredProducts.map((p, idx) => {
+                    const brandTarget = resolveBrandForProduct(p);
+                    return (
+                    <div
                       key={p.id}
-                      product={p}
-                      brand={resolveBrandForProduct(p)}
-                      isFavorite={Boolean(favorites[p.id])}
-                      variant="compact"
-                      onOpenProduct={openProductPage}
-                      onOpenBrand={openRestaurantPortfolio}
-                      onToggleFavorite={toggleFavorite}
-                      onAddToCart={(prod) => addToCart(prod.name, prod.price, prod.image, prod.id)}
-                    />
-                  ))}
+                      onClick={() => openProductPage(p)}
+                      style={{ animationDelay: `${idx * 380}ms` }}
+                      className="animate-droplet-live bg-[#3D1C07] p-3 min-h-[190px] relative overflow-hidden border-2 border-amber-200/50 shadow-[0_10px_22px_-6px_rgba(77,36,9,0.38)] flex flex-col justify-between group cursor-pointer"
+                    >
+                      <img
+                        src={p.image}
+                        alt={p.name}
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 w-full h-full object-cover scale-105 group-hover:scale-115 transition duration-500 pointer-events-none"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-[#3D1C07]/55 to-[#240F03]/92 pointer-events-none"></div>
+                      <div className="absolute inset-x-3 top-1 h-2 rounded-full bg-gradient-to-b from-white/35 to-transparent pointer-events-none"></div>
+                      <div className="animate-droplet-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none"></div>
+
+                      <div className="relative z-10 flex justify-between items-center">
+                        <span className="text-[10px] font-bold bg-white/85 text-[#5B2E10] px-2 py-0.5 rounded-full shadow-xs">{p.category}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFavorite(p.id);
+                          }}
+                          aria-label="Sevimlilarga qo'shish"
+                          className={`w-7 h-7 rounded-full backdrop-blur-md flex items-center justify-center shadow-xs cursor-pointer transition-colors ${
+                            favorites[p.id]
+                              ? "bg-amber-300 text-[#4D2409]"
+                              : "bg-white/85 text-gray-600 hover:text-[#6F3A17]"
+                          }`}
+                        >
+                          <Bookmark className={`w-3.5 h-3.5 ${favorites[p.id] ? "fill-[#4D2409]" : ""}`} />
+                        </button>
+                      </div>
+
+                      <div className="relative z-10 pt-8">
+                        <h4 className="font-extrabold text-xs truncate text-white">{p.name}</h4>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openRestaurantPortfolio(brandTarget);
+                          }}
+                          className="mt-1 inline-flex items-center gap-1.5 max-w-full text-left hover:underline cursor-pointer"
+                        >
+                          {brandTarget.sellerLogoUrl ? (
+                            <img
+                              src={brandTarget.sellerLogoUrl}
+                              alt={brandTarget.sellerName}
+                              referrerPolicy="no-referrer"
+                              className="w-4 h-4 rounded-full object-cover border border-amber-200/70 shrink-0 bg-white"
+                            />
+                          ) : (
+                            <span className="w-4 h-4 rounded-full bg-amber-200 text-[#4D2409] text-[8px] font-black flex items-center justify-center shrink-0">
+                              {getBrandInitials(brandTarget.sellerName)}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-amber-200/95 font-semibold truncate">
+                            {brandTarget.sellerName}
+                          </span>
+                          {brandTarget.sellerVerified && (
+                            <BadgeCheck className="w-3 h-3 text-sky-300 shrink-0" />
+                          )}
+                        </button>
+                        <p className="text-xs font-black text-amber-200 mt-1 tabular-nums">{p.price.toLocaleString()} so&apos;m</p>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addToCart(p.name, p.price, p.image, p.id);
+                          }}
+                          className="w-full mt-2 py-1.5 bg-white hover:bg-amber-50 text-[#5B2E10] text-xs font-extrabold rounded-xl transition cursor-pointer shadow-sm"
+                        >
+                          Savatga qo&apos;shish
+                        </button>
+                      </div>
+                    </div>
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="bg-white rounded-3xl p-6 text-center border border-[#EFEAE2] shadow-xs">
