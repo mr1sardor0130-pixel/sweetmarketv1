@@ -54,6 +54,12 @@ import {
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured } from "../lib/blob.ts";
 import { detectImageProvider, notifyCustomerAiCakeQuoted } from "../lib/aiCakeService.ts";
+import {
+  analyzeProductPhotoOrCaptionWithAi,
+  parseBulkTelegramOrCsvText,
+  parseUzbekExplicitPrice,
+  polishProductPhotoStudio,
+} from "../lib/productAiBatchService.ts";
 import { decryptField, encryptField, isEncryptedField } from "../lib/cryptoField.ts";
 import { awardOrderCompletionRewards } from "../lib/orderService.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
@@ -1251,6 +1257,276 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Admin create product error:", error);
       res.status(500).json({ error: "Mahsulot yaratib bo'lmadi." });
+    }
+  });
+
+  // AI Photo + Caption Auto-Fill for Admin Product Creation
+  router.post("/products/ai-analyze", async (req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const catRows = await db.select().from(categories).orderBy(categories.sortOrder, categories.id);
+      const categoryNames = catRows.map((c) => c.name).filter(Boolean);
+
+      const imageUrl = typeof req.body?.imageUrl === "string" ? req.body.imageUrl.trim().slice(0, 800) : null;
+      const imageBase64 =
+        typeof req.body?.imageBase64 === "string" && req.body.imageBase64.length <= 9_000_000
+          ? req.body.imageBase64
+          : null;
+      const mimeType = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().slice(0, 60) : null;
+      const caption = typeof req.body?.caption === "string" ? req.body.caption.trim().slice(0, 600) : "";
+
+      const analysis = await analyzeProductPhotoOrCaptionWithAi({
+        imageUrl,
+        imageBase64,
+        mimeType,
+        caption,
+        categoryNames: categoryNames.length > 0 ? categoryNames : undefined,
+      });
+
+      res.json({ analysis });
+    } catch (error: any) {
+      console.error("Admin AI product analyze error:", error);
+      res.status(500).json({ error: error?.message || "AI tahlilida xatolik yuz berdi." });
+    }
+  });
+
+  // AI Studio Background Enhancement for Product Cover Photos
+  router.post("/products/ai-polish-photo", async (req: AuthenticatedRequest, res) => {
+    try {
+      const imageUrl = typeof req.body?.imageUrl === "string" ? req.body.imageUrl.trim().slice(0, 800) : null;
+      const imageBase64 =
+        typeof req.body?.imageBase64 === "string" && req.body.imageBase64.length <= 9_000_000
+          ? req.body.imageBase64
+          : null;
+      const mimeType = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().slice(0, 60) : null;
+      const productNameHint =
+        typeof req.body?.productNameHint === "string" ? req.body.productNameHint.trim().slice(0, 120) : null;
+
+      const result = await polishProductPhotoStudio({
+        imageUrl,
+        imageBase64,
+        mimeType,
+        productNameHint,
+        userId: req.auth?.userId ?? null,
+      });
+
+      await logAudit(
+        "Admin",
+        "product_photo_studio_polished",
+        "media_files",
+        null,
+        `${result.providerUsed} (${result.modelUsed})`
+      );
+
+      res.json(result);
+    } catch (error: any) {
+      console.error("Admin AI studio polish error:", error);
+      res.status(400).json({ error: error?.message || "Rasm fonini yaxshilab bo'lmadi." });
+    }
+  });
+
+  // Parse pasted Telegram/WhatsApp messages or plain multi-line product lists
+  router.post("/products/parse-batch-text", async (req, res) => {
+    try {
+      const rawText = typeof req.body?.rawText === "string" ? req.body.rawText : "";
+      if (!rawText.trim()) {
+        return res.status(400).json({ error: "Tahlil qilish uchun matn kiriting." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const catRows = await db.select().from(categories).orderBy(categories.sortOrder, categories.id);
+      const categoryNames = catRows.map((c) => c.name).filter(Boolean);
+
+      const parsed = await parseBulkTelegramOrCsvText({
+        rawText,
+        categoryNames: categoryNames.length > 0 ? categoryNames : undefined,
+      });
+      res.json(parsed);
+    } catch (error: any) {
+      console.error("Admin parse batch text error:", error);
+      res.status(500).json({ error: "Matnni tahlil qilib bo'lmadi." });
+    }
+  });
+
+  // Bulk Import Products (Multi-Photo, Telegram Text Import, CSV/Excel)
+  router.post("/products/bulk-import", async (req, res) => {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const itemsRaw = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (itemsRaw.length === 0) {
+        return res.status(400).json({ error: "Import uchun kamida 1 ta mahsulot yuboring." });
+      }
+      if (itemsRaw.length > 80) {
+        return res.status(400).json({ error: "Bir martada maksimal 80 ta mahsulot import qilish mumkin." });
+      }
+
+      const defaultRestId =
+        req.body?.defaultRestaurantId != null && String(req.body.defaultRestaurantId).trim() !== ""
+          ? Number(req.body.defaultRestaurantId)
+          : null;
+      const defaultMarkupType = normalizeMarkupType(req.body?.defaultMarkupType ?? "none");
+      const defaultMarkupValNum = Number(req.body?.defaultMarkupValue ?? 0);
+      const defaultIsDraft = Boolean(req.body?.defaultIsDraft);
+
+      const allRests = await db.select().from(restaurants);
+      const restById = new Map(allRests.map((r) => [r.id, r]));
+      const restByName = new Map(allRests.map((r) => [r.name.trim().toLowerCase(), r]));
+
+      const created: Array<typeof products.$inferSelect> = [];
+      const rowErrors: Array<{ index: number; name?: string; error: string }> = [];
+
+      for (let i = 0; i < itemsRaw.length; i++) {
+        const row = itemsRaw[i] || {};
+        const name = String(row.name || "").trim().slice(0, 120);
+        if (!name) {
+          rowErrors.push({ index: i, error: `${i + 1}-qator: Mahsulot nomi bo'sh.` });
+          continue;
+        }
+
+        let resolvedRest =
+          row.restaurantId != null && Number.isInteger(Number(row.restaurantId))
+            ? restById.get(Number(row.restaurantId)) || null
+            : null;
+        if (!resolvedRest && typeof row.seller === "string" && row.seller.trim()) {
+          resolvedRest = restByName.get(row.seller.trim().toLowerCase()) || null;
+        }
+        if (!resolvedRest && defaultRestId && Number.isInteger(defaultRestId)) {
+          resolvedRest = restById.get(defaultRestId) || null;
+        }
+        if (!resolvedRest) {
+          rowErrors.push({
+            index: i,
+            name,
+            error: `${i + 1}-qator ("${name}"): Hamkor restoran/pishiriqchi tanlanmagan.`,
+          });
+          continue;
+        }
+
+        const rawPriceInput = row.partnerPrice ?? row.price;
+        let parsedPartnerPrice: number | null = null;
+        if (typeof rawPriceInput === "string" && /[^\d]/.test(rawPriceInput.trim())) {
+          parsedPartnerPrice = parseUzbekExplicitPrice(rawPriceInput);
+        } else {
+          const check = parseStrictInt(rawPriceInput, {
+            min: 1000,
+            max: MAX_MONEY_UZS,
+            fieldLabel: "Tannarx",
+          });
+          if (check.ok) parsedPartnerPrice = check.value;
+        }
+
+        if (!parsedPartnerPrice || parsedPartnerPrice < 1000 || parsedPartnerPrice > MAX_MONEY_UZS) {
+          rowErrors.push({
+            index: i,
+            name,
+            error: `${i + 1}-qator ("${name}"): Tannarx noto'g'ri (kamida 1,000 so'm bo'lishi kerak).`,
+          });
+          continue;
+        }
+
+        const mType = normalizeMarkupType(row.markupType ?? defaultMarkupType);
+        const mValRaw = row.markupValue !== undefined ? Number(row.markupValue) : defaultMarkupValNum;
+        const mValCheck = parseStrictInt(Number.isFinite(mValRaw) ? mValRaw : 0, {
+          min: 0,
+          max: mType === "percent" ? 500 : MAX_MONEY_UZS,
+          fieldLabel: "Ustama",
+        });
+        const mVal = mValCheck.ok ? mValCheck.value : 0;
+
+        const pricing = computeCustomerPrice({
+          partnerPrice: parsedPartnerPrice,
+          markupType: mType,
+          markupValue: mVal,
+        });
+
+        const stockCheck = parseStrictInt(row.stock ?? 20, {
+          min: 0,
+          max: 100_000,
+          fieldLabel: "Ombor",
+        });
+        const stock = stockCheck.ok ? stockCheck.value : 20;
+
+        const rawImg = String(
+          row.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg"
+        )
+          .trim()
+          .slice(0, 600);
+        const imageUrl = isSafeProductImageRef(rawImg)
+          ? rawImg
+          : "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+        const galleryImages = sanitizeGalleryImages(row.galleryImages, imageUrl);
+
+        const isDraft = row.isDraft !== undefined ? Boolean(row.isDraft) : defaultIsDraft;
+        const isActive = isDraft ? false : row.isActive !== false;
+        const category = String(row.category || "Tortlar").trim().slice(0, 60) || "Tortlar";
+        const weight = String(row.weight || "1.0 kg").trim().slice(0, 40) || "1.0 kg";
+        const prepTime = String(row.prepTime || "45 daqiqa").trim().slice(0, 40) || "45 daqiqa";
+        const description =
+          typeof row.description === "string" ? row.description.trim().slice(0, 500) : "";
+        const tags = Array.isArray(row.tags)
+          ? row.tags.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 6)
+          : ["Halol", "Yangi pishirilgan"];
+        const targetGender = normalizeTargetGender(row.targetGender);
+        const targetRecipients = normalizeTargetRecipients(row.targetRecipients);
+        const slug = `${slugify(name)}-${resolvedRest.id}-${Date.now().toString().slice(-4)}-${i}`;
+
+        const inserted = await db
+          .insert(products)
+          .values({
+            slug,
+            name,
+            category,
+            price: pricing.finalPrice,
+            partnerPrice: pricing.partnerPrice,
+            markupType: pricing.markupType,
+            markupValue: pricing.markupValue,
+            pricingStatus: "approved",
+            rating: String(resolvedRest.rating || "4.9").slice(0, 10),
+            imageUrl,
+            galleryImages,
+            seller: resolvedRest.name,
+            restaurantId: resolvedRest.id,
+            description: description || null,
+            weight,
+            prepTime,
+            tags,
+            targetGender,
+            targetRecipients,
+            stock,
+            isActive,
+            isDraft,
+            isSpecialOffer: Boolean(row.isSpecialOffer),
+          })
+          .returning();
+
+        if (inserted[0]) created.push(inserted[0]);
+      }
+
+      if (created.length === 0) {
+        return res.status(400).json({
+          error: rowErrors[0]?.error || "Hech qaysi mahsulotni saqlab bo'lmadi.",
+          errors: rowErrors,
+        });
+      }
+
+      await logAudit(
+        "Admin",
+        "products_bulk_imported",
+        "products",
+        created[0].id,
+        `${created.length} ta mahsulot ommaviy qo'shildi${rowErrors.length ? ` (${rowErrors.length} ta xato)` : ""}`
+      );
+
+      res.json({
+        createdCount: created.length,
+        created,
+        errors: rowErrors,
+      });
+    } catch (error) {
+      console.error("Admin bulk import error:", error);
+      res.status(500).json({ error: "Ommaviy import qilishda xatolik yuz berdi." });
     }
   });
 

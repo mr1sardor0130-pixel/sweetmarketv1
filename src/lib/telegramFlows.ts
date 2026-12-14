@@ -27,6 +27,13 @@ import { getEnvAdminTelegramIds, isEnvAdminTelegramId } from "./auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
 import { normalizeOnlinePaymentMethod } from "./cakeRules.ts";
 import { createAuthoritativeOrderForUser, validatePromoPreview } from "./orderService.ts";
+import { computeCustomerPrice, isSafeProductImageRef, sanitizeGalleryImages } from "./pricing.ts";
+import {
+  analyzeProductPhotoOrCaptionWithAi,
+  parseUzbekExplicitPrice,
+  parseUzbekProductCaption,
+  polishProductPhotoStudio,
+} from "./productAiBatchService.ts";
 import { MAX_MONEY_UZS } from "./security.ts";
 import {
   canTelegramUserAccessRestaurant,
@@ -215,7 +222,8 @@ async function logBotAudit(
 }
 
 export async function downloadAndPersistTelegramPhoto(
-  fileId: string
+  fileId: string,
+  purpose: "chat" | "product" = "chat"
 ): Promise<string | null> {
   const token = getTelegramBotToken();
   if (!token || !fileId) return null;
@@ -239,8 +247,8 @@ export async function downloadAndPersistTelegramPhoto(
         const uploaded = await uploadImageToBlob({
           dataBase64: buf.toString("base64"),
           contentType: ext,
-          originalName: `tg-chat-${Date.now()}.jpg`,
-          purpose: "chat",
+          originalName: `tg-${purpose}-${Date.now()}.jpg`,
+          purpose,
         });
         return uploaded.url;
       }
@@ -302,6 +310,9 @@ export async function sendMainHub(params: {
       { text: "💬 Operator Chati", callback_data: "nav:chat" },
       ...(showPartner ? [{ text: "🏪 Restoran Kabineti", callback_data: "nav:partner" }] : []),
     ],
+    ...(showPartner
+      ? [[{ text: "➕ Mahsulot qo'shish (Do'konga)", callback_data: "ptr:add_prod:start" }]]
+      : []),
   ];
   if (publicOrigin) {
     keyboard.push([{ text: "🍰 SweetMarket Mini App", web_app: { url: publicOrigin } }]);
@@ -1364,6 +1375,19 @@ export async function showPartnerCabinet(params: {
     captionOrText: caption,
     replyMarkup: {
       inline_keyboard: [
+        [
+          {
+            text: primaryRest
+              ? `➕ Mahsulot qo'shish (${primaryRest.name.slice(0, 18)})`
+              : "➕ Mahsulot qo'shish",
+            callback_data: primaryRest
+              ? `ptr:add_prod:rest:${primaryRest.id}`
+              : "ptr:add_prod:start",
+          },
+        ],
+        ...(accessibleRestaurants.length > 1
+          ? [[{ text: "🏬 Boshqa do'konga mahsulot qo'shish", callback_data: "ptr:add_prod:start" }]]
+          : []),
         [{ text: `🎂 AI Tort Arizalari (${pendingQuotes.length})`, callback_data: "ptr:quotes:0" }],
         [{ text: `📦 Faol Buyurtmalar (${activeOrders.length})`, callback_data: "ptr:orders:0" }],
         ...(primaryRest
@@ -1939,6 +1963,469 @@ export async function deliverAdminChatReplyToCustomer(params: {
     .where(eq(supportThreads.id, thread.id));
 
   return { message: inserted[0], telegramDelivered: Boolean(sentToTg) };
+}
+
+// ---------------------------------------------------------------------------
+// 7b. BOT FAST PRODUCT CREATION WIZARD (ADMIN / AUTHORIZED PARTNER)
+// ---------------------------------------------------------------------------
+function slugifyProductForBot(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .replace(/['’`]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 55) || `item-${Date.now()}`
+  );
+}
+
+function extractTelegramPhotoFileId(message: any): string | null {
+  if (Array.isArray(message?.photo) && message.photo.length > 0) {
+    return String(message.photo[message.photo.length - 1].file_id || "") || null;
+  }
+  if (
+    message?.document?.file_id &&
+    typeof message.document.mime_type === "string" &&
+    message.document.mime_type.startsWith("image/")
+  ) {
+    return String(message.document.file_id);
+  }
+  return null;
+}
+
+async function showBotAddProductShopPicker(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  tgId: string;
+  user: any;
+  page?: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, tgId, user, publicOrigin } = params;
+  const { isAdmin, owned, all } = await getPartnerRestaurantsForTgUser(tgId, user.id);
+  if (!isAdmin && !owned.length) {
+    await sendTelegramMessage(
+      chatId,
+      "⛔ Mahsulot qo'shish faqat administrator va tasdiqlangan hamkorlar uchun."
+    );
+    return;
+  }
+
+  const accessible = (isAdmin ? all : owned).filter((r) => r.isActive);
+  if (!accessible.length) {
+    await sendTelegramMessage(
+      chatId,
+      "⚠️ Faol do'kon / restoran topilmadi. Avval Admin paneldan kamida bitta hamkor qo'shing."
+    );
+    return;
+  }
+
+  const perPage = 8;
+  const totalPages = Math.max(1, Math.ceil(accessible.length / perPage));
+  const page = Math.max(0, Math.min(totalPages - 1, Number(params.page || 0)));
+  const slice = accessible.slice(page * perPage, (page + 1) * perPage);
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [];
+  for (let i = 0; i < slice.length; i += 2) {
+    const row: Array<Record<string, unknown>> = [
+      {
+        text: `🏪 ${slice[i].name.slice(0, 22)}`,
+        callback_data: `ptr:add_prod:rest:${slice[i].id}`,
+      },
+    ];
+    if (slice[i + 1]) {
+      row.push({
+        text: `🏪 ${slice[i + 1].name.slice(0, 22)}`,
+        callback_data: `ptr:add_prod:rest:${slice[i + 1].id}`,
+      });
+    }
+    keyboard.push(row);
+  }
+
+  if (totalPages > 1) {
+    const navRow: Array<Record<string, unknown>> = [];
+    if (page > 0) navRow.push({ text: "◀️ Oldingi", callback_data: `ptr:add_prod:page:${page - 1}` });
+    navRow.push({ text: `${page + 1}/${totalPages}`, callback_data: "noop" });
+    if (page + 1 < totalPages) {
+      navRow.push({ text: "Keyingi ▶️", callback_data: `ptr:add_prod:page:${page + 1}` });
+    }
+    keyboard.push(navRow);
+  }
+
+  keyboard.push([
+    { text: "🏪 Kabinet", callback_data: "nav:partner" },
+    { text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" },
+  ]);
+
+  const caption = [
+    `➕ <b>Mahsulot Qo'shish (1/5)</b>`,
+    ``,
+    `Qaysi <b>Restoran / Pishiriqchi / Sex</b> nomidan mahsulot joylaysiz?`,
+    isAdmin
+      ? `✅ <i>Admin rejimi: mahsulot kiritilgach darhol avtomatik tasdiqlanib katalogga chiqadi.</i>`
+      : `ℹ️ <i>Hamkor rejimi: narx tasdiqlangach katalogda ko'rinadi.</i>`,
+  ].join("\n");
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(
+      "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+      publicOrigin
+    ),
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+async function startBotAddProductForRestaurant(params: {
+  chatId: string | number;
+  tgId: string;
+  user: any;
+  restaurantId: number;
+}) {
+  const { chatId, tgId, user, restaurantId } = params;
+  const db = getDb();
+  const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restaurantId)).limit(1);
+  const rest = rRows[0];
+  if (!rest || !canTelegramUserAccessRestaurant(rest, tgId, user)) {
+    await sendTelegramMessage(chatId, "⛔ Tanlangan do'konga mahsulot qo'shish huquqi yo'q.");
+    return;
+  }
+
+  await setBotState(tgId, "adm_add_prod_cover", {
+    restaurantId: rest.id,
+    restaurantName: rest.name,
+    galleryImages: [],
+  });
+
+  await sendTelegramMessage(
+    chatId,
+    [
+      `📸 <b>${escapeTelegramHtml(rest.name)}</b> — Asosiy Rasm (2/5)`,
+      ``,
+      `Mahsulotning <b>ASOSIY RASMINI</b> yuboring (foto yoki fayl ko'rinishida).`,
+      ``,
+      `💡 <i>Agar rasm tagiga narx va izoh yozilgan bo'lsa (masalan: <code>115 ming 19 smlik Banan va snikrs</code>), bot narx, o'lcham va nomni o'zi ajratib oladi!</i>`,
+    ].join("\n"),
+    {
+      reply_markup: {
+        inline_keyboard: [[{ text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" }]],
+      },
+    }
+  );
+}
+
+async function sendBotAddProductCoverPreview(params: {
+  chatId: string | number;
+  draft: Record<string, any>;
+  publicOrigin: string | null;
+  statusNote?: string;
+}) {
+  const { chatId, draft, publicOrigin, statusNote } = params;
+  const galleryCount = Array.isArray(draft.galleryImages) ? draft.galleryImages.length : 0;
+  const lines = [
+    `✅ <b>Asosiy rasm qabul qilindi!</b> (${escapeTelegramHtml(draft.restaurantName || "Do'kon")})`,
+    statusNote ? `✨ <i>${escapeTelegramHtml(statusNote)}</i>` : "",
+    draft.captionPrice
+      ? `💰 <b>Izohdan aniqlangan tannarx:</b> ${Number(draft.captionPrice).toLocaleString()} so'm`
+      : "",
+    draft.name ? `🎂 <b>Aniqlangan nom:</b> ${escapeTelegramHtml(draft.name)}` : "",
+    draft.weight && draft.weight !== "1.0 kg"
+      ? `📏 <b>O'lcham:</b> ${escapeTelegramHtml(draft.weight)}`
+      : "",
+    galleryCount > 0 ? `🖼 <b>Qo'shimcha rasmlar:</b> ${galleryCount} ta` : "",
+    ``,
+    `Orqa fon xira yoki uy sharoitida bo'lsa <b>AI Fonni Yaxshilash</b> tugmasini bosing, yoki keyingisiga o'ting:`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [
+    [{ text: "✨ AI Fonni Yaxshilash (Studio)", callback_data: "ptr:add_prod:polish" }],
+    [
+      {
+        text: `➕ Qo'shimcha rasm${galleryCount > 0 ? ` (${galleryCount})` : " (Ixtiyoriy)"}`,
+        callback_data: "ptr:add_prod:gallery",
+      },
+      { text: "➡️ Keyingi: Narx", callback_data: "ptr:add_prod:to_price" },
+    ],
+    [{ text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" }],
+  ];
+
+  await sendTelegramPhoto(
+    chatId,
+    resolveTelegramPhotoUrl(draft.imageUrl, publicOrigin),
+    lines,
+    { reply_markup: { inline_keyboard: keyboard } }
+  );
+}
+
+async function promptBotAddProductPriceStep(params: {
+  chatId: string | number;
+  tgId: string;
+  draft: Record<string, any>;
+}) {
+  const { chatId, tgId, draft } = params;
+  let nextDraft = { ...draft };
+
+  // Auto-analyze photo/caption with Gemini if name or category isn't finalized yet
+  if (!nextDraft.aiAnalyzed) {
+    try {
+      const db = getDb();
+      const catRows = await db.select().from(categories).orderBy(categories.sortOrder, categories.id);
+      const categoryNames = catRows.map((c) => c.name).filter(Boolean);
+      const analysis = await analyzeProductPhotoOrCaptionWithAi({
+        imageUrl: nextDraft.imageUrl,
+        caption: nextDraft.rawCaption || "",
+        categoryNames: categoryNames.length > 0 ? categoryNames : undefined,
+      });
+
+      nextDraft = {
+        ...nextDraft,
+        aiAnalyzed: true,
+        name: nextDraft.name || analysis.name,
+        category: nextDraft.category || analysis.category,
+        weight:
+          nextDraft.weight && nextDraft.weight !== "1.0 kg" ? nextDraft.weight : analysis.weight,
+        prepTime: analysis.prepTime || "45 daqiqa",
+        tags: analysis.tags,
+        targetGender: analysis.targetGender,
+        targetRecipients: analysis.targetRecipients,
+        captionPrice: nextDraft.captionPrice ?? analysis.partnerPrice ?? null,
+      };
+    } catch {
+      // Keep caption-parsed fallback gracefully
+    }
+  }
+
+  await setBotState(tgId, "adm_add_prod_price", nextDraft);
+
+  const detectedPrice = Number(nextDraft.captionPrice || 0);
+  const inlineRows: Array<Array<Record<string, unknown>>> = [];
+  if (detectedPrice >= 1000) {
+    inlineRows.push([
+      {
+        text: `✅ Tannarx: ${detectedPrice.toLocaleString()} so'm — Tasdiqlash`,
+        callback_data: `ptr:add_prod:use_price:${detectedPrice}`,
+      },
+    ]);
+  }
+  inlineRows.push([{ text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" }]);
+
+  await sendTelegramMessage(
+    chatId,
+    [
+      `💰 <b>Narx va Nom (4/5)</b> — ${escapeTelegramHtml(nextDraft.restaurantName || "")}`,
+      ``,
+      `🎂 <b>Taklif qilingan nom:</b> ${escapeTelegramHtml(nextDraft.name || "Yangi Shirinlik")}`,
+      `📏 <b>O'lcham / Vazn:</b> ${escapeTelegramHtml(nextDraft.weight || "1.0 kg")}`,
+      `🗂 <b>Kategoriya:</b> ${escapeTelegramHtml(nextDraft.category || "Tortlar")}`,
+      detectedPrice >= 1000
+        ? `💵 <b>Aniqlangan tannarx:</b> <b>${detectedPrice.toLocaleString()} so'm</b>`
+        : ``,
+      ``,
+      detectedPrice >= 1000
+        ? `Yuqoridagi tugma bilan narxni tasdiqlang, yoki boshqa narx/nom kiriting:`
+        : `Hamkor <b>tannarxini</b> yozing (masalan: <code>115 ming</code> yoki <code>115000</code>):`,
+      `<i>Nom va o'lchamni ham o'zgartirish uchun: <code>115 ming | Malina banan tort | 19 sm</code></i>`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    { reply_markup: { inline_keyboard: inlineRows } }
+  );
+}
+
+async function promptBotAddProductMarkupStep(params: {
+  chatId: string | number;
+  tgId: string;
+  draft: Record<string, any>;
+  partnerPrice: number;
+}) {
+  const { chatId, tgId, draft, partnerPrice } = params;
+  const nextDraft: Record<string, any> = { ...draft, partnerPrice };
+  await setBotState(tgId, "adm_add_prod_markup", nextDraft);
+
+  const p10 = computeCustomerPrice({ partnerPrice, markupType: "percent", markupValue: 10 }).finalPrice;
+  const p15 = computeCustomerPrice({ partnerPrice, markupType: "percent", markupValue: 15 }).finalPrice;
+  const p20 = computeCustomerPrice({ partnerPrice, markupType: "percent", markupValue: 20 }).finalPrice;
+  const p25 = computeCustomerPrice({ partnerPrice, markupType: "percent", markupValue: 25 }).finalPrice;
+
+  await sendTelegramMessage(
+    chatId,
+    [
+      `📈 <b>SweetMarket Ustamasi (5/5)</b>`,
+      ``,
+      `🏪 <b>Do'kon:</b> ${escapeTelegramHtml(nextDraft.restaurantName || "")}`,
+      `🎂 <b>Mahsulot:</b> ${escapeTelegramHtml(nextDraft.name || "Yangi Shirinlik")} (${escapeTelegramHtml(
+        nextDraft.weight || "1.0 kg"
+      )})`,
+      `💵 <b>Hamkor tannarxi:</b> <b>${partnerPrice.toLocaleString()} so'm</b>`,
+      ``,
+      `Ustama foizini tanlang (yoki raqam yozing, masalan <code>18%</code> yoxud <code>25 ming</code>):`,
+    ].join("\n"),
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: `0% (${partnerPrice.toLocaleString()})`, callback_data: "ptr:add_prod:save:percent:0" },
+            { text: `+10% (${p10.toLocaleString()})`, callback_data: "ptr:add_prod:save:percent:10" },
+          ],
+          [
+            { text: `+15% (${p15.toLocaleString()})`, callback_data: "ptr:add_prod:save:percent:15" },
+            { text: `+20% (${p20.toLocaleString()})`, callback_data: "ptr:add_prod:save:percent:20" },
+          ],
+          [
+            { text: `+25% (${p25.toLocaleString()})`, callback_data: "ptr:add_prod:save:percent:25" },
+            { text: "+25,000 so'm", callback_data: "ptr:add_prod:save:fixed:25000" },
+          ],
+          [{ text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" }],
+        ],
+      },
+    }
+  );
+}
+
+async function finalizeBotAddProductSave(params: {
+  chatId: string | number;
+  tgUser: TgFromUser;
+  user: any;
+  draft: Record<string, any>;
+  markupType: "none" | "percent" | "fixed";
+  markupValue: number;
+  publicOrigin: string | null;
+}) {
+  const { chatId, tgUser, user, draft, publicOrigin } = params;
+  const db = getDb();
+  const restId = Number(draft.restaurantId || 0);
+  const rRows = await db.select().from(restaurants).where(eq(restaurants.id, restId)).limit(1);
+  const rest = rRows[0];
+  if (!rest || !canTelegramUserAccessRestaurant(rest, tgUser.id, user)) {
+    await clearBotState(tgUser.id);
+    await sendTelegramMessage(chatId, "⛔ Do'kon topilmadi yoki ruxsat yo'q.");
+    return;
+  }
+
+  const isAdmin = await isTelegramUserAdmin(tgUser.id);
+  const partnerPrice = Math.max(1000, Math.min(MAX_MONEY_UZS, Math.round(Number(draft.partnerPrice || 0))));
+  const effectiveType = params.markupValue <= 0 ? "none" : params.markupType;
+  const pricing = computeCustomerPrice({
+    partnerPrice,
+    markupType: effectiveType,
+    markupValue: Math.max(0, Math.round(params.markupValue)),
+  });
+
+  const name = String(draft.name || "Yangi Shirinlik").trim().slice(0, 120);
+  const rawImg = String(
+    draft.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg"
+  ).trim();
+  const imageUrl = isSafeProductImageRef(rawImg)
+    ? rawImg
+    : "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+  const galleryImages = sanitizeGalleryImages(draft.galleryImages || [], imageUrl);
+  const weight = String(draft.weight || "1.0 kg").trim().slice(0, 40);
+  const prepTime = String(draft.prepTime || "45 daqiqa").trim().slice(0, 40);
+  const category = String(draft.category || "Tortlar").trim().slice(0, 60);
+  const tags =
+    Array.isArray(draft.tags) && draft.tags.length > 0
+      ? draft.tags.slice(0, 6)
+      : ["Halol", "Yangi pishirilgan"];
+  const slug = `${slugifyProductForBot(name)}-${rest.id}-${Date.now().toString().slice(-4)}`;
+
+  const autoApprove = isAdmin;
+
+  const inserted = await db
+    .insert(products)
+    .values({
+      slug,
+      name,
+      category,
+      price: pricing.finalPrice,
+      partnerPrice: pricing.partnerPrice,
+      markupType: pricing.markupType,
+      markupValue: pricing.markupValue,
+      pricingStatus: autoApprove ? "approved" : "pending_review",
+      rating: String(rest.rating || "4.9").slice(0, 10),
+      imageUrl,
+      galleryImages,
+      seller: rest.name,
+      restaurantId: rest.id,
+      description: draft.notes ? String(draft.notes).slice(0, 400) : null,
+      weight,
+      prepTime,
+      tags,
+      targetGender: draft.targetGender || "unisex",
+      targetRecipients: Array.isArray(draft.targetRecipients) ? draft.targetRecipients : ["all"],
+      stock: 20,
+      isActive: autoApprove,
+      isDraft: !autoApprove,
+      isSpecialOffer: false,
+    })
+    .returning();
+
+  const created = inserted[0];
+  await clearBotState(tgUser.id);
+  await logBotAudit(
+    tgUser.firstName,
+    "telegram_bot_product_created",
+    "products",
+    created.id,
+    `${name} → ${rest.name} (tannarx: ${pricing.partnerPrice}, mijoz: ${pricing.finalPrice}, ${
+      autoApprove ? "avto-tasdiq" : "kutilmoqda"
+    })`
+  );
+
+  const productLink = publicOrigin ? `${publicOrigin.replace(/\/+$/, "")}/product/${created.id}` : null;
+
+  await sendTelegramPhoto(
+    chatId,
+    resolveTelegramPhotoUrl(created.imageUrl, publicOrigin),
+    [
+      autoApprove
+        ? `🎉 <b>Mahsulot muvaffaqiyatli qo'shildi va TASDIQLANDI!</b>`
+        : `✅ <b>Mahsulot adminga tasdiqlash uchun yuborildi!</b>`,
+      ``,
+      `🏪 <b>Do'kon:</b> ${escapeTelegramHtml(rest.name)}`,
+      `🎂 <b>Nomi:</b> ${escapeTelegramHtml(created.name)}`,
+      `📏 <b>O'lcham:</b> ${escapeTelegramHtml(created.weight)} · 🗂 ${escapeTelegramHtml(created.category)}`,
+      `💵 <b>Hamkor tannarxi:</b> ${pricing.partnerPrice.toLocaleString()} so'm`,
+      `📈 <b>Ustama:</b> ${
+        pricing.markupType === "percent"
+          ? `+${pricing.markupValue}%`
+          : pricing.markupType === "fixed"
+          ? `+${pricing.markupValue.toLocaleString()} so'm`
+          : "0%"
+      }`,
+      `💰 <b>Mijoz narxi:</b> <b>${pricing.finalPrice.toLocaleString()} so'm</b>`,
+      galleryImages.length > 0 ? `🖼 <b>Qo'shimcha rasmlar:</b> ${galleryImages.length} ta` : ``,
+      `📝 <i>Izohni xohlagan paytda Admin paneldan yoki quyidagi tugma orqali tahrirlashingiz mumkin.</i>`,
+      productLink ? `🔗 <a href="${productLink}">Saytda ko'rish</a>` : ``,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: `➕ Yana qo'shish (${rest.name.slice(0, 18)})`,
+              callback_data: `ptr:add_prod:rest:${rest.id}`,
+            },
+          ],
+          [
+            { text: "✏️ Izoh / Nomni tahrirlash", callback_data: `ptr:add_prod:edit_note:${created.id}` },
+            { text: "🏬 Boshqa do'kon", callback_data: "ptr:add_prod:start" },
+          ],
+          [
+            { text: "🏪 Kabinet", callback_data: `ptr:cabinet:${rest.id}` },
+            { text: "🏠 Bosh menyu", callback_data: "hub:home" },
+          ],
+        ],
+      },
+    }
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2753,6 +3240,193 @@ export async function handleBotCallbackQuery(params: {
     return { handled: true, action: "ptr_auth_link_sent" };
   }
 
+  // Bot Fast Product Creation Wizard callbacks
+  if (data === "ptr:add_prod:start" || data.startsWith("ptr:add_prod:page:")) {
+    await answerCallbackQuerySafe(cq.id);
+    const page = data.startsWith("ptr:add_prod:page:") ? Number(data.split(":")[3] || 0) : 0;
+    await clearBotState(tgUser.id);
+    await showBotAddProductShopPicker({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      tgId: tgUser.id,
+      user,
+      page,
+      publicOrigin,
+    });
+    return { handled: true, action: "ptr_add_prod_start" };
+  }
+
+  if (data === "ptr:add_prod:cancel") {
+    await answerCallbackQuerySafe(cq.id, "Bekor qilindi");
+    await clearBotState(tgUser.id);
+    await showPartnerCabinet({
+      chatId,
+      tgId: tgUser.id,
+      user,
+      publicOrigin,
+    });
+    return { handled: true, action: "ptr_add_prod_cancel" };
+  }
+
+  if (data.startsWith("ptr:add_prod:rest:")) {
+    const restId = Number(data.split(":")[3] || 0);
+    await answerCallbackQuerySafe(cq.id);
+    if (!Number.isInteger(restId) || restId <= 0) {
+      await sendTelegramMessage(chatId, "⚠️ Noto'g'ri do'kon tanlandi.");
+      return { handled: true, action: "ptr_add_prod_rest_invalid" };
+    }
+    await startBotAddProductForRestaurant({
+      chatId,
+      tgId: tgUser.id,
+      user,
+      restaurantId: restId,
+    });
+    return { handled: true, action: "ptr_add_prod_rest_selected" };
+  }
+
+  if (data === "ptr:add_prod:polish") {
+    const state = await getBotState(tgUser.id);
+    const draft = state.draftJson || {};
+    if (!draft.imageUrl) {
+      await answerCallbackQuerySafe(cq.id, "Avval asosiy rasm yuboring", true);
+      return { handled: true, action: "ptr_add_prod_polish_no_img" };
+    }
+    await answerCallbackQuerySafe(cq.id, "✨ AI studiya fonini yasamoqda (5–15 sek)...");
+    try {
+      const polished = await polishProductPhotoStudio({
+        imageUrl: draft.originalImageUrl || draft.imageUrl,
+        productNameHint: draft.name || draft.rawCaption || null,
+        userId: user.id,
+      });
+      const nextDraft = {
+        ...draft,
+        imageUrl: polished.imageUrl,
+        originalImageUrl: draft.originalImageUrl || draft.imageUrl,
+      };
+      await setBotState(tgUser.id, "adm_add_prod_cover_confirm", nextDraft);
+      await sendBotAddProductCoverPreview({
+        chatId,
+        draft: nextDraft,
+        publicOrigin,
+        statusNote: `AI Studio fon yaratildi (${polished.providerUsed})`,
+      });
+    } catch (err: any) {
+      await sendTelegramMessage(
+        chatId,
+        `⚠️ <b>AI fonni yaxshilab bo'lmadi:</b> ${escapeTelegramHtml(err?.message || "Xatolik")}\n\nAsl rasm bilan davom etishingiz mumkin.`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: "➕ Qo'shimcha rasm", callback_data: "ptr:add_prod:gallery" },
+                { text: "➡️ Narxga o'tish", callback_data: "ptr:add_prod:to_price" },
+              ],
+            ],
+          },
+        }
+      );
+    }
+    return { handled: true, action: "ptr_add_prod_polished" };
+  }
+
+  if (data === "ptr:add_prod:gallery") {
+    const state = await getBotState(tgUser.id);
+    const draft = state.draftJson || {};
+    if (!draft.imageUrl) {
+      await answerCallbackQuerySafe(cq.id, "Avval asosiy rasm yuboring", true);
+      return { handled: true, action: "ptr_add_prod_gallery_no_img" };
+    }
+    await answerCallbackQuerySafe(cq.id);
+    await setBotState(tgUser.id, "adm_add_prod_gallery", draft);
+    await sendTelegramMessage(
+      chatId,
+      `🖼 <b>Qo'shimcha rasmlar (ixtiyoriy, 0/8)</b>\n\nQo'shimcha rasmlarni yuboring (1 tadan yoki albom qilib). Tayyor bo'lgach pastdagi tugmani bosing:`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "✅ Rasmlar tayyor → Narxga o'tish", callback_data: "ptr:add_prod:to_price" }],
+            [{ text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" }],
+          ],
+        },
+      }
+    );
+    return { handled: true, action: "ptr_add_prod_gallery_prompt" };
+  }
+
+  if (data === "ptr:add_prod:to_price") {
+    const state = await getBotState(tgUser.id);
+    const draft = state.draftJson || {};
+    if (!draft.imageUrl) {
+      await answerCallbackQuerySafe(cq.id, "Avval asosiy rasm yuboring", true);
+      return { handled: true, action: "ptr_add_prod_to_price_no_img" };
+    }
+    await answerCallbackQuerySafe(cq.id, "🤖 Mahsulot tahlil qilinmoqda...");
+    await promptBotAddProductPriceStep({ chatId, tgId: tgUser.id, draft });
+    return { handled: true, action: "ptr_add_prod_to_price" };
+  }
+
+  if (data.startsWith("ptr:add_prod:use_price:")) {
+    const priceVal = Number(data.split(":")[3] || 0);
+    const state = await getBotState(tgUser.id);
+    const draft = state.draftJson || {};
+    if (!Number.isFinite(priceVal) || priceVal < 1000) {
+      await answerCallbackQuerySafe(cq.id, "Noto'g'ri narx", true);
+      return { handled: true, action: "ptr_add_prod_use_price_invalid" };
+    }
+    await answerCallbackQuerySafe(cq.id);
+    await promptBotAddProductMarkupStep({
+      chatId,
+      tgId: tgUser.id,
+      draft,
+      partnerPrice: Math.round(priceVal),
+    });
+    return { handled: true, action: "ptr_add_prod_use_price" };
+  }
+
+  if (data.startsWith("ptr:add_prod:save:")) {
+    const [, , , mTypeRaw, mValRaw] = data.split(":");
+    const state = await getBotState(tgUser.id);
+    const draft = state.draftJson || {};
+    if (!draft.restaurantId || !draft.partnerPrice) {
+      await answerCallbackQuerySafe(cq.id, "Sessiya eskirgan. Qaytadan boshlang.", true);
+      return { handled: true, action: "ptr_add_prod_save_expired" };
+    }
+    const markupType = mTypeRaw === "fixed" ? "fixed" : mTypeRaw === "percent" ? "percent" : "none";
+    const markupValue = Math.max(0, Math.round(Number(mValRaw || 0)));
+    await answerCallbackQuerySafe(cq.id, "💾 Saqlanmoqda...");
+    await finalizeBotAddProductSave({
+      chatId,
+      tgUser,
+      user,
+      draft,
+      markupType,
+      markupValue,
+      publicOrigin,
+    });
+    return { handled: true, action: "ptr_add_prod_saved" };
+  }
+
+  if (data.startsWith("ptr:add_prod:edit_note:")) {
+    const prodId = Number(data.split(":")[3] || 0);
+    if (!Number.isInteger(prodId) || prodId <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Noto'g'ri mahsulot", true);
+      return { handled: true, action: "ptr_add_prod_edit_invalid" };
+    }
+    await answerCallbackQuerySafe(cq.id);
+    await setBotState(tgUser.id, "adm_add_prod_edit_note", { productId: prodId });
+    await sendTelegramMessage(
+      chatId,
+      `✏️ <b>Mahsulot #${prodId} izohi yoki nomini tahrirlash:</b>\n\nYangi izoh yozing (yoki <code>Nom | Izoh</code> shaklida yuboring):`,
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" }]],
+        },
+      }
+    );
+    return { handled: true, action: "ptr_add_prod_edit_note_prompt" };
+  }
+
   if (data.startsWith("ptr:quotes:")) {
     await answerCallbackQuerySafe(cq.id);
     const idx = Number(data.split(":")[2] || 0);
@@ -3047,6 +3721,17 @@ export async function handleConversationalStateOrCommand(params: {
       await showPartnerCabinet({ chatId, tgId: tgUser.id, user, publicOrigin });
       return { handled: true, action: "cmd_partner" };
     }
+    if (cmd === "/add_product" || cmd === "/mahsulot") {
+      await clearBotState(tgUser.id);
+      await showBotAddProductShopPicker({
+        chatId,
+        tgId: tgUser.id,
+        user,
+        page: 0,
+        publicOrigin,
+      });
+      return { handled: true, action: "cmd_add_product" };
+    }
     if (cmd === "/narx") {
       const parts = text.replace(/^\/narx(@\S+)?\s*/i, "").trim().split(/\s+/);
       const cakeId = Number(parts[0]);
@@ -3340,6 +4025,232 @@ export async function handleConversationalStateOrCommand(params: {
     const draft = { ...state.draftJson, customPrompt: text.slice(0, 280) };
     await generateBotAiCake({ chatId, tgId: tgUser.id, user, draft, publicOrigin });
     return { handled: true, action: "ai_prompt_generated" };
+  }
+
+  // 5. Guided Bot Fast Product Creation Wizard states
+  if (state.mode === "adm_add_prod_cover" || state.mode === "adm_add_prod_cover_confirm") {
+    const fileId = extractTelegramPhotoFileId(message);
+    if (fileId) {
+      const persistedUrl = await downloadAndPersistTelegramPhoto(fileId, "product");
+      if (!persistedUrl) {
+        await sendTelegramMessage(chatId, "⚠️ Rasmni yuklab bo'lmadi, qayta urinib ko'ring.");
+        return { handled: true, action: "adm_add_prod_cover_err" };
+      }
+      const caption = typeof message.caption === "string" ? message.caption.trim() : "";
+      const parsed = parseUzbekProductCaption(caption);
+      const nextDraft = {
+        ...state.draftJson,
+        imageUrl: persistedUrl,
+        originalImageUrl: persistedUrl,
+        rawCaption: caption,
+        name: parsed.name || state.draftJson?.name || "",
+        captionPrice: parsed.partnerPrice ?? state.draftJson?.captionPrice ?? null,
+        weight: parsed.weight || "1.0 kg",
+        category: parsed.category || "Tortlar",
+        notes: parsed.notes || "",
+        aiAnalyzed: false,
+      };
+      await setBotState(tgUser.id, "adm_add_prod_cover_confirm", nextDraft);
+      await sendBotAddProductCoverPreview({ chatId, draft: nextDraft, publicOrigin });
+      return { handled: true, action: "adm_add_prod_cover_saved" };
+    }
+    await sendTelegramMessage(
+      chatId,
+      "📸 Iltimos, mahsulotning <b>asosiy rasmini</b> yuboring (foto yoki rasm-fayl).",
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" }]],
+        },
+      }
+    );
+    return { handled: true, action: "adm_add_prod_cover_need_photo" };
+  }
+
+  if (state.mode === "adm_add_prod_gallery") {
+    const fileId = extractTelegramPhotoFileId(message);
+    if (fileId) {
+      const draft = state.draftJson || {};
+      const existing: string[] = Array.isArray(draft.galleryImages) ? draft.galleryImages : [];
+      if (existing.length >= 8) {
+        await sendTelegramMessage(
+          chatId,
+          "ℹ️ Maksimal 8 ta qo'shimcha rasm yuklandi. Endi narx bosqichiga o'ting:",
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: "➡️ Keyingi: Narxga o'tish", callback_data: "ptr:add_prod:to_price" }],
+              ],
+            },
+          }
+        );
+        return { handled: true, action: "adm_add_prod_gallery_full" };
+      }
+      const persistedUrl = await downloadAndPersistTelegramPhoto(fileId, "product");
+      if (persistedUrl && !existing.includes(persistedUrl)) {
+        const nextGallery = [...existing, persistedUrl];
+        await setBotState(tgUser.id, "adm_add_prod_gallery", {
+          ...draft,
+          galleryImages: nextGallery,
+        });
+        await sendTelegramMessage(
+          chatId,
+          `✅ Qo'shimcha rasm saqlandi (<b>${nextGallery.length}/8</b>). Yana rasm yuboring yoki keyingi bosqichga o'ting:`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: "✅ Rasmlar tayyor → Narxga o'tish", callback_data: "ptr:add_prod:to_price" }],
+                [{ text: "❌ Bekor qilish", callback_data: "ptr:add_prod:cancel" }],
+              ],
+            },
+          }
+        );
+      }
+      return { handled: true, action: "adm_add_prod_gallery_added" };
+    }
+    if (text) {
+      await sendTelegramMessage(chatId, "🖼 Qo'shimcha rasm yuboring yoki tugmani bosing:", {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "✅ Rasmlar tayyor → Narxga o'tish", callback_data: "ptr:add_prod:to_price" }],
+          ],
+        },
+      });
+      return { handled: true, action: "adm_add_prod_gallery_hint" };
+    }
+  }
+
+  if (state.mode === "adm_add_prod_price" && text) {
+    const draft = { ...(state.draftJson || {}) };
+    let nextPrice: number | null = null;
+    if (text.includes("|")) {
+      const parts = text.split("|").map((s) => s.trim());
+      nextPrice = parseUzbekExplicitPrice(parts[0] || "");
+      if (parts[1]) draft.name = parts[1].slice(0, 120);
+      if (parts[2]) draft.weight = parts[2].slice(0, 40);
+    } else {
+      const parsedCap = parseUzbekProductCaption(text);
+      nextPrice = parsedCap.partnerPrice ?? parseUzbekExplicitPrice(text);
+      if (parsedCap.name && parsedCap.name.length >= 3) {
+        draft.name = parsedCap.name;
+      }
+      if (parsedCap.weight && parsedCap.weight !== "1.0 kg") {
+        draft.weight = parsedCap.weight;
+      }
+      if (parsedCap.notes) {
+        draft.notes = parsedCap.notes;
+      }
+    }
+
+    if (!nextPrice || nextPrice < 1000 || nextPrice > MAX_MONEY_UZS) {
+      await sendTelegramMessage(
+        chatId,
+        "⚠️ Narxni tushunib bo'lmadi. Namuna: <code>115 ming</code>, <code>150000</code> yoki <code>115 ming | Malina tort | 19 sm</code>"
+      );
+      return { handled: true, action: "adm_add_prod_price_retry" };
+    }
+
+    await promptBotAddProductMarkupStep({
+      chatId,
+      tgId: tgUser.id,
+      draft,
+      partnerPrice: nextPrice,
+    });
+    return { handled: true, action: "adm_add_prod_price_ok" };
+  }
+
+  if (state.mode === "adm_add_prod_markup" && text) {
+    const cleaned = text.trim().toLowerCase();
+    let markupType: "none" | "percent" | "fixed" = "none";
+    let markupValue = 0;
+
+    if (cleaned.includes("%")) {
+      const pct = Number(cleaned.replace(/[^\d.]/g, ""));
+      if (!Number.isFinite(pct) || pct < 0 || pct > 500) {
+        await sendTelegramMessage(chatId, "⚠️ Foiz 0 dan 500 gacha bo'lishi kerak (masalan: <code>15%</code>).");
+        return { handled: true, action: "adm_add_prod_markup_retry" };
+      }
+      markupType = pct === 0 ? "none" : "percent";
+      markupValue = Math.round(pct);
+    } else if (/ming|k\b|so'm|som/i.test(cleaned)) {
+      const fixedVal = parseUzbekExplicitPrice(cleaned);
+      if (fixedVal === null || fixedVal < 0 || fixedVal > MAX_MONEY_UZS) {
+        await sendTelegramMessage(chatId, "⚠️ Ustama summasini to'g'ri kiriting (masalan: <code>25 ming</code>).");
+        return { handled: true, action: "adm_add_prod_markup_retry" };
+      }
+      markupType = fixedVal === 0 ? "none" : "fixed";
+      markupValue = fixedVal;
+    } else {
+      const num = Number(cleaned.replace(/[^\d]/g, ""));
+      if (!Number.isFinite(num) || num < 0) {
+        await sendTelegramMessage(
+          chatId,
+          "⚠️ Ustama qiymatini yozing (masalan: <code>15%</code> yoki <code>25000</code>) yoki tugmani bosing."
+        );
+        return { handled: true, action: "adm_add_prod_markup_retry" };
+      }
+      if (num === 0) {
+        markupType = "none";
+        markupValue = 0;
+      } else if (num <= 200) {
+        markupType = "percent";
+        markupValue = num;
+      } else {
+        markupType = "fixed";
+        markupValue = Math.min(MAX_MONEY_UZS, num);
+      }
+    }
+
+    await finalizeBotAddProductSave({
+      chatId,
+      tgUser,
+      user,
+      draft: state.draftJson || {},
+      markupType,
+      markupValue,
+      publicOrigin,
+    });
+    return { handled: true, action: "adm_add_prod_markup_saved" };
+  }
+
+  if (state.mode === "adm_add_prod_edit_note" && text) {
+    const productId = Number(state.draftJson?.productId || 0);
+    await clearBotState(tgUser.id);
+    if (productId > 0) {
+      const db = getDb();
+      const rows = await db.select().from(products).where(eq(products.id, productId)).limit(1);
+      if (rows[0]) {
+        const patch: Record<string, unknown> = {};
+        if (text.includes("|")) {
+          const [n, d] = text.split("|").map((x) => x.trim());
+          if (n) patch.name = n.slice(0, 120);
+          if (d !== undefined) patch.description = d.slice(0, 500) || null;
+        } else {
+          patch.description = text.trim().slice(0, 500);
+        }
+        await db.update(products).set(patch).where(eq(products.id, productId));
+        await logBotAudit(tgUser.firstName, "telegram_bot_product_note_updated", "products", productId, text.slice(0, 100));
+        await sendTelegramMessage(
+          chatId,
+          `✅ Mahsulot #${productId} muvaffaqiyatli yangilandi!`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  {
+                    text: `➕ Yana qo'shish`,
+                    callback_data: rows[0].restaurantId
+                      ? `ptr:add_prod:rest:${rows[0].restaurantId}`
+                      : "ptr:add_prod:start",
+                  },
+                  { text: "🏠 Bosh menyu", callback_data: "hub:home" },
+                ],
+              ],
+            },
+          }
+        );
+        return { handled: true, action: "adm_add_prod_note_updated" };
+      }
+    }
   }
 
   if (state.mode === "live_chat") {

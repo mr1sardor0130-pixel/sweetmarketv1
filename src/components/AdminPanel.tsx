@@ -31,6 +31,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Link2,
+  Loader2,
   Lock,
   LogOut,
   MapPin,
@@ -59,8 +60,10 @@ import {
   UserCheck,
   Users,
   Wallet,
+  Wand2,
   X,
 } from "lucide-react";
+import { AdminBatchImporterPanel, AdminQuickAddBar } from "./AdminProductSpeedTools";
 import {
   MARKUP_TYPE_OPTIONS,
   ProductMarkupType,
@@ -316,6 +319,8 @@ export default function AdminPanel({
   const [productStatusFilter, setProductStatusFilter] = useState<"all" | "active" | "draft" | "pending_review">("all");
   const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<number | null>(null);
   const [showInlineProductEditor, setShowInlineProductEditor] = useState(false);
+  const [showBatchImporterPanel, setShowBatchImporterPanel] = useState(false);
+  const [isAiProductBusy, setIsAiProductBusy] = useState(false);
   const [editingProduct, setEditingProduct] = useState<any | null>(null);
   const productEditorRef = useRef<HTMLFormElement | null>(null);
   const productGalleryFileRef = useRef<HTMLInputElement | null>(null);
@@ -960,6 +965,109 @@ export default function AdminPanel({
     }, 60);
   };
 
+  const duplicateProduct = async (prod: any) => {
+    const restList = await ensureRestaurantsLoaded();
+    setEditingProduct(null);
+    const matchedRest =
+      restList.find((r) => r.id === prod.restaurantId) ||
+      restList.find((r) => String(r.name || "").toLowerCase() === String(prod.seller || "").toLowerCase()) ||
+      null;
+    const basePartnerPrice = Number(prod.partnerPrice ?? prod.price ?? 150000);
+    setProdForm({
+      name: `${prod.name || "Mahsulot"} (nusxa)`,
+      category: prod.category || "Tortlar",
+      restaurantId: prod.restaurantId ? String(prod.restaurantId) : matchedRest ? String(matchedRest.id) : "",
+      partnerPrice: String(basePartnerPrice),
+      markupType: normalizeMarkupType(prod.markupType),
+      markupValue: String(prod.markupValue ?? 0),
+      pricingStatus: "approved",
+      weight: prod.weight || "1.0 kg",
+      prepTime: prod.prepTime || "45 daqiqa",
+      seller: matchedRest?.name || prod.seller || "",
+      stock: String(prod.stock ?? 20),
+      rating: String(prod.rating || "4.9"),
+      imageUrl: prod.imageUrl || "/src/assets/images/product_cake_birthday_1796101392891.jpg",
+      galleryImages: Array.isArray(prod.galleryImages) ? prod.galleryImages : [],
+      galleryUrlInput: "",
+      description: prod.description || "",
+      tagsText: Array.isArray(prod.tags) ? prod.tags.join(", ") : "",
+      targetGender: prod.targetGender || "unisex",
+      targetRecipients:
+        Array.isArray(prod.targetRecipients) && prod.targetRecipients.length > 0
+          ? prod.targetRecipients
+          : ["all"],
+      isSpecialOffer: Boolean(prod.isSpecialOffer),
+      isDraft: false,
+      isActive: true,
+    });
+    setShowInlineProductEditor(true);
+    showToast("Mahsulot nusxalandi — kerakli maydonlarni o'zgartirib saqlang!");
+    window.setTimeout(() => {
+      productEditorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
+  };
+
+  const handleAiFillEditorFromPhoto = async () => {
+    setIsAiProductBusy(true);
+    try {
+      const res = await apiFetch("/api/admin/products/ai-analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          imageUrl: prodForm.imageUrl,
+          caption: [prodForm.name, prodForm.weight, prodForm.description].filter(Boolean).join(" "),
+        }),
+      });
+      const a = res?.analysis;
+      if (a) {
+        setProdForm((p) => ({
+          ...p,
+          name: a.name || p.name,
+          category: a.category || p.category,
+          weight: a.weight || p.weight,
+          prepTime: a.prepTime || p.prepTime,
+          description: a.description || p.description,
+          tagsText: Array.isArray(a.tags) && a.tags.length > 0 ? a.tags.join(", ") : p.tagsText,
+          targetGender: a.targetGender || p.targetGender,
+          targetRecipients:
+            Array.isArray(a.targetRecipients) && a.targetRecipients.length > 0
+              ? a.targetRecipients
+              : p.targetRecipients,
+          partnerPrice: a.partnerPrice ? String(a.partnerPrice) : p.partnerPrice,
+        }));
+        showToast("AI mahsulot kartochkasini to'ldirdi!");
+      }
+    } catch (err: any) {
+      showToast(err?.message || "AI tahlilida xato");
+    } finally {
+      setIsAiProductBusy(false);
+    }
+  };
+
+  const handleAiPolishEditorPhoto = async () => {
+    if (!prodForm.imageUrl) {
+      showToast("Avval asosiy rasmni yuklang");
+      return;
+    }
+    setIsAiProductBusy(true);
+    try {
+      const res = await apiFetch("/api/admin/products/ai-polish-photo", {
+        method: "POST",
+        body: JSON.stringify({
+          imageUrl: prodForm.imageUrl,
+          productNameHint: prodForm.name,
+        }),
+      });
+      if (res?.imageUrl) {
+        setProdForm((p) => ({ ...p, imageUrl: res.imageUrl }));
+        showToast(`AI Studio fon yaratildi (${res.providerUsed})!`);
+      }
+    } catch (err: any) {
+      showToast(err?.message || "AI fonni yaxshilab bo'lmadi");
+    } finally {
+      setIsAiProductBusy(false);
+    }
+  };
+
   const saveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prodForm.restaurantId) {
@@ -1527,14 +1635,31 @@ export default function AdminPanel({
               <span className="hidden sm:inline">Yangilash</span>
             </button>
             {section === "products" && (
-              <button
-                type="button"
-                onClick={openNewProductForm}
-                className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Yangi Mahsulot</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await ensureRestaurantsLoaded();
+                    setShowBatchImporterPanel((v) => !v);
+                  }}
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap border ${
+                    showBatchImporterPanel
+                      ? "bg-amber-100 text-[#5B2E10] border-amber-300"
+                      : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#5B2E10]" />
+                  <span>Ommaviy Import</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openNewProductForm}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Yangi Mahsulot</span>
+                </button>
+              </div>
             )}
             {section === "api_system" && (
               <button
@@ -2214,6 +2339,28 @@ export default function AdminPanel({
                 </form>
               </div>
 
+              {/* 1-Line Quick Add Bar & Batch Importer */}
+              {showBatchImporterPanel && (
+                <AdminBatchImporterPanel
+                  restaurants={restaurants}
+                  categories={categories}
+                  apiFetch={apiFetch}
+                  uploadBlobFile={uploadBlobFile}
+                  onProductsCreated={() => void loadAllAdminData("products")}
+                  showToast={showToast}
+                  onClose={() => setShowBatchImporterPanel(false)}
+                />
+              )}
+
+              <AdminQuickAddBar
+                restaurants={restaurants}
+                categories={categories}
+                apiFetch={apiFetch}
+                uploadBlobFile={uploadBlobFile}
+                onProductsCreated={() => void loadAllAdminData("products")}
+                showToast={showToast}
+              />
+
               {/* Inline Product Create/Edit Editor (No Popups) */}
               {showInlineProductEditor && (() => {
                 const livePricing = computeCustomerPrice({
@@ -2470,6 +2617,34 @@ export default function AdminPanel({
                               >
                                 <ImagePlus className="w-3.5 h-3.5" />
                                 <span>{isUploadingBlob ? "..." : "Yuklash"}</span>
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isAiProductBusy}
+                                onClick={() => void handleAiFillEditorFromPhoto()}
+                                className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#5B2E10] font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {isAiProductBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="w-3.5 h-3.5" />
+                                )}
+                                <span>AI Rasmdan To&apos;ldirish</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isAiProductBusy}
+                                onClick={() => void handleAiPolishEditorPhoto()}
+                                className="px-2.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {isAiProductBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Wand2 className="w-3.5 h-3.5 text-amber-700" />
+                                )}
+                                <span>AI Studio Fon</span>
                               </button>
                             </div>
                           </div>
@@ -2900,6 +3075,15 @@ export default function AdminPanel({
                               </span>
                             ) : (
                               <>
+                                <button
+                                  type="button"
+                                  onClick={() => duplicateProduct(p)}
+                                  title="Mahsulotdan nusxa olish"
+                                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-[#5B2E10] hover:bg-amber-50 cursor-pointer"
+                                  aria-label="Nusxa olish"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => openEditProductForm(p)}
