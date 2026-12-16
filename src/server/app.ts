@@ -93,6 +93,7 @@ import {
   enforceAuthIpLockdown,
   recordFailedAuthAttempt,
 } from "../lib/intrusionDefense.ts";
+import { extractCoordsFromAddress, isValidLatLng } from "../lib/locationGeo.ts";
 import { getAllValidAuthPayloads } from "../lib/auth.ts";
 import { resolveLegalDocuments } from "../lib/legalDocuments.ts";
 import {
@@ -1926,6 +1927,12 @@ export function createApiApp() {
         promoToken: typeof req.body?.promoToken === "string" ? req.body.promoToken : null,
         deliveryAddress:
           typeof req.body?.deliveryAddress === "string" ? req.body.deliveryAddress : null,
+        deliveryLatitude: isValidLatLng(req.body?.deliveryLatitude, req.body?.deliveryLongitude)
+          ? Number(req.body.deliveryLatitude)
+          : null,
+        deliveryLongitude: isValidLatLng(req.body?.deliveryLatitude, req.body?.deliveryLongitude)
+          ? Number(req.body.deliveryLongitude)
+          : null,
         phone: typeof req.body?.phone === "string" ? req.body.phone : null,
         paymentMethod:
           typeof req.body?.paymentMethod === "string" ? req.body.paymentMethod : null,
@@ -2138,10 +2145,23 @@ export function createApiApp() {
       const userId = req.auth!.userId;
 
       const patchData: Record<string, unknown> = { updatedAt: new Date() };
+      if (isValidLatLng(req.body?.latitude, req.body?.longitude)) {
+        patchData.latitude = Number(req.body.latitude);
+        patchData.longitude = Number(req.body.longitude);
+        patchData.locationUpdatedAt = new Date();
+      }
       if (typeof req.body?.address === "string") {
         const cleanAddr = req.body.address.trim().slice(0, 200);
         if (cleanAddr.length > 0) {
           patchData.address = cleanAddr;
+          if (!isValidLatLng(req.body?.latitude, req.body?.longitude)) {
+            const extracted = extractCoordsFromAddress(cleanAddr);
+            if (extracted) {
+              patchData.latitude = extracted.latitude;
+              patchData.longitude = extracted.longitude;
+              patchData.locationUpdatedAt = new Date();
+            }
+          }
         }
       }
       if (typeof req.body?.phone === "string") {

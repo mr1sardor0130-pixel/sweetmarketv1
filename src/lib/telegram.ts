@@ -8,6 +8,7 @@ import {
   getBotState,
   handleBotCallbackQuery,
   handleConversationalStateOrCommand,
+  promptCustomerLocationFromBot,
   sendMainHub,
   setBotState,
   showCheckoutAddressStep,
@@ -152,6 +153,7 @@ export async function ensureTelegramWebhook(publicHttpsOrigin: string, force = f
       { command: "cart", description: "Savatcha va buyurtma berish" },
       { command: "ai_tort", description: "AI Tort dizayneri va arizalar" },
       { command: "orders", description: "Buyurtmalarim holati" },
+      { command: "manzil", description: "Manzil va xarita (GPS yuborish)" },
       { command: "chat", description: "Operator bilan jonli chat" },
       { command: "partner", description: "Restoran hamkor kabineti" },
       { command: "phone", description: "Telefon raqamni ulash" },
@@ -601,6 +603,11 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
         { reply_markup: webAppMarkup }
       );
       return { handled: true, action: "auth_expired" };
+    }
+
+    if (arg === "address" || arg === "loc" || arg === "manzil") {
+      await promptCustomerLocationFromBot({ chatId, user, tgId: tgUser.id, publicOrigin });
+      return { handled: true, action: "start_address" };
     }
 
     if (arg === "partner") {

@@ -26,6 +26,13 @@ import { normalizeDeliverySpeed } from "./aiCakeMatcher.ts";
 import { getEnvAdminTelegramIds, isEnvAdminTelegramId } from "./auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
 import { normalizeOnlinePaymentMethod } from "./cakeRules.ts";
+import {
+  buildGoogleMapsUrl,
+  buildYandexMapsUrl,
+  extractCoordsFromAddress,
+  isValidLatLng,
+  reverseGeocodeUzbekCoords,
+} from "./locationGeo.ts";
 import { createAuthoritativeOrderForUser, validatePromoPreview } from "./orderService.ts";
 import { computeCustomerPrice, isSafeProductImageRef, sanitizeGalleryImages } from "./pricing.ts";
 import {
@@ -286,6 +293,10 @@ export async function sendMainHub(params: {
   const cartCount = cartRows.reduce((s, c) => s + Number(c.quantity || 0), 0);
   const showPartner = restAccess.isAdmin || restAccess.owned.length > 0;
 
+  const savedCoords = isValidLatLng(user.latitude, user.longitude)
+    ? { latitude: Number(user.latitude), longitude: Number(user.longitude) }
+    : extractCoordsFromAddress(user.address);
+
   const caption = [
     `🎂 <b>SweetMarket</b> — Premium Qandolat &amp; AI Tort Studiyasi`,
     ``,
@@ -293,8 +304,11 @@ export async function sendMainHub(params: {
     `🪙 <b>Bonus balansingiz:</b> ${Number(user.bonusCoins || 0).toLocaleString()} so'm`,
     `🛒 <b>Savatcha:</b> ${cartCount} ta mahsulot`,
     user.phone ? `📱 <b>Telefon:</b> ${escapeTelegramHtml(user.phone)}` : `📱 Telefon ulash: /phone`,
+    `📍 <b>Manzil:</b> ${escapeTelegramHtml(user.address || "Kiritilmagan")}${
+      savedCoords ? " ✅ <i>(GPS xarita ulangan)</i>" : ""
+    }`,
     ``,
-    `Quyidagi xizmatlardan birini tanlang yoki Mini App ni oching:`,
+    `💡 Istalgan payt bot chatiga <b>📎 Lokatsiya</b> yuborib manzilingizni va xaritani avtomatik yangilashingiz mumkin.`,
   ].join("\n");
 
   const keyboard: Array<Array<Record<string, unknown>>> = [
@@ -307,9 +321,10 @@ export async function sendMainHub(params: {
       { text: "📦 Buyurtmalar", callback_data: "nav:orders" },
     ],
     [
+      { text: "📍 Manzil / Xarita", callback_data: "nav:address" },
       { text: "💬 Operator Chati", callback_data: "nav:chat" },
-      ...(showPartner ? [{ text: "🏪 Restoran Kabineti", callback_data: "nav:partner" }] : []),
     ],
+    ...(showPartner ? [[{ text: "🏪 Restoran Kabineti", callback_data: "nav:partner" }]] : []),
     ...(showPartner
       ? [[{ text: "➕ Mahsulot qo'shish (Do'konga)", callback_data: "ptr:add_prod:start" }]]
       : []),
@@ -330,6 +345,251 @@ export async function sendMainHub(params: {
     captionOrText: caption,
     replyMarkup: { inline_keyboard: keyboard },
     hasPhotoInOriginal,
+  });
+}
+
+function getCoordsFromUserRecord(user: any): { latitude: number; longitude: number } | null {
+  if (isValidLatLng(user?.latitude, user?.longitude)) {
+    return { latitude: Number(user.latitude), longitude: Number(user.longitude) };
+  }
+  return extractCoordsFromAddress(user?.address);
+}
+
+export async function showCustomerAddressCard(params: {
+  chatId: string | number;
+  messageId?: number;
+  hasPhotoInOriginal?: boolean;
+  user: any;
+  publicOrigin: string | null;
+}) {
+  const { chatId, messageId, hasPhotoInOriginal, user, publicOrigin } = params;
+  const db = getDb();
+  const [freshUsers, openOrders] = await Promise.all([
+    db.select().from(users).where(eq(users.id, user.id)).limit(1),
+    db
+      .select()
+      .from(orders)
+      .where(eq(orders.userId, user.id))
+      .orderBy(desc(orders.createdAt))
+      .limit(10),
+  ]);
+  const freshUser = freshUsers[0] || user;
+  const coords = getCoordsFromUserRecord(freshUser);
+  const activeDeliveryOrder = openOrders.find(
+    (o) => ["pending", "preparing", "delivering"].includes(o.status) && o.deliverySpeed !== "pickup"
+  );
+
+  const caption = [
+    `📍 <b>Mening Yetkazish Manzil va Xaritam</b>`,
+    ``,
+    `🏠 <b>Saqlangan manzil:</b> ${escapeTelegramHtml(freshUser.address || "Belgilanmagan")}`,
+    coords
+      ? `🛰 <b>GPS nuqta:</b> <code>${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}</code>\n🗺 <a href="${buildGoogleMapsUrl(coords.latitude, coords.longitude)}">Google Maps da ochish</a> · <a href="${buildYandexMapsUrl(coords.latitude, coords.longitude)}">Yandex Maps da ochish</a>`
+      : `⚠️ <i>Aniq GPS xarita nuqtasi hali belgilanmagan.</i>`,
+    ``,
+    `Bot chatiga <b>📎 Lokatsiya (Location)</b> yuborsangiz, tizim ko'changiz va tumaningizni avtomatik aniqlab xaritaga muhrlaydi.`,
+  ].join("\n");
+
+  const keyboard: Array<Array<Record<string, unknown>>> = [
+    [{ text: "📍 Yangi GPS Lokatsiya yuborish", callback_data: "addr:prompt_gps" }],
+    [{ text: "✍️ Manzil / Mo'ljalni matn bilan kiritish", callback_data: "addr:prompt_text" }],
+  ];
+  if (coords) {
+    keyboard.push([
+      { text: "🗺 Google Maps", url: buildGoogleMapsUrl(coords.latitude, coords.longitude) },
+      { text: "📍 Yandex Maps", url: buildYandexMapsUrl(coords.latitude, coords.longitude) },
+    ]);
+  }
+  if (activeDeliveryOrder) {
+    keyboard.push([
+      {
+        text: `📦 Faol buyurtmaga qo'llash (${activeDeliveryOrder.orderNumber})`,
+        callback_data: `addr:apply_order:${activeDeliveryOrder.id}`,
+      },
+    ]);
+  }
+  keyboard.push([{ text: "🏠 Bosh menyu", callback_data: "hub:home" }]);
+
+  await editTelegramMessageCard({
+    chatId,
+    messageId,
+    photoUrl: resolveTelegramPhotoUrl(
+      "/src/assets/images/hero_sweets_market_1796101392976.jpg",
+      publicOrigin
+    ),
+    captionOrText: caption,
+    replyMarkup: { inline_keyboard: keyboard },
+    hasPhotoInOriginal,
+  });
+}
+
+export async function promptCustomerLocationFromBot(params: {
+  chatId: string | number;
+  user: any;
+  tgId: string;
+  applyToOrderId?: number | null;
+  publicOrigin?: string | null;
+}) {
+  const { chatId, tgId, applyToOrderId } = params;
+  await setBotState(tgId, "customer_set_location", {
+    applyToOrderId: applyToOrderId || null,
+  });
+
+  await sendTelegramMessage(
+    chatId,
+    `📍 <b>Yetkazib berish nuqtasini Telegram orqali yuboring</b>\n\n` +
+      `Pastdagi <b>"📍 Lokatsiyani yuborish (GPS)"</b> tugmasini bosing yoki chatdagi <b>📎 (qog'oz qisqich) → Location</b> orqali xaritadan uy/ofisingizni belgilab yuboring.\n\n` +
+      `✨ <i>Manzil nomi avtomatik aniqlanadi va kuryer xaritangizga to'g'ridan-to'g'ri keladi!</i>`,
+    {
+      reply_markup: {
+        keyboard: [
+          [{ text: "📍 Lokatsiyani yuborish (GPS)", request_location: true }],
+          [{ text: "⬅️ Bekor qilish" }],
+        ],
+        resize_keyboard: true,
+        one_time_keyboard: true,
+      },
+    }
+  );
+}
+
+async function applyCustomerLocationEverywhere(params: {
+  chatId: string | number;
+  lat: number;
+  lon: number;
+  user: any;
+  tgUser: TgFromUser;
+  applyToOrderId?: number | null;
+  publicOrigin: string | null;
+}) {
+  const { chatId, lat, lon, user, tgUser, applyToOrderId, publicOrigin } = params;
+  const db = getDb();
+  const geo = await reverseGeocodeUzbekCoords(lat, lon);
+  const now = new Date();
+
+  await db
+    .update(users)
+    .set({
+      address: geo.formattedAddress,
+      latitude: lat,
+      longitude: lon,
+      locationUpdatedAt: now,
+      updatedAt: now,
+    })
+    .where(eq(users.id, user.id));
+
+  user.address = geo.formattedAddress;
+  user.latitude = lat;
+  user.longitude = lon;
+
+  const googleUrl = buildGoogleMapsUrl(lat, lon);
+  const yandexUrl = buildYandexMapsUrl(lat, lon);
+
+  // If location was requested specifically for an active order, update that order & notify staff!
+  let updatedOrderNum: string | null = null;
+  if (applyToOrderId && applyToOrderId > 0) {
+    const oRows = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, applyToOrderId), eq(orders.userId, user.id)))
+      .limit(1);
+    const ord = oRows[0];
+    if (ord && !["completed", "cancelled"].includes(ord.status) && ord.deliverySpeed !== "pickup") {
+      await db
+        .update(orders)
+        .set({
+          deliveryAddress: geo.formattedAddress,
+          deliveryLatitude: lat,
+          deliveryLongitude: lon,
+          updatedAt: now,
+        })
+        .where(eq(orders.id, ord.id));
+      updatedOrderNum = ord.orderNumber;
+      await logBotAudit(
+        user.firstName || "Mijoz",
+        "customer_order_location_updated_telegram",
+        "orders",
+        ord.id,
+        `${ord.orderNumber}: ${geo.formattedAddress}`
+      );
+      // Notify partner and admins
+      const adminIds = getEnvAdminTelegramIds();
+      const restRows = ord.restaurantId
+        ? await db.select().from(restaurants).where(eq(restaurants.id, ord.restaurantId)).limit(1)
+        : [];
+      const staffTargets = new Set<string>(
+        [restRows[0]?.ownerTelegramId ? String(restRows[0].ownerTelegramId).trim() : null, ...adminIds].filter(
+          (x): x is string => Boolean(x)
+        )
+      );
+      for (const staffChat of staffTargets) {
+        await sendTelegramMessage(
+          staffChat,
+          `📍 <b>Buyurtma ${escapeTelegramHtml(ord.orderNumber)} manzili yangilandi!</b>\n👤 Mijoz: ${escapeTelegramHtml(user.firstName)} (${escapeTelegramHtml(ord.phone || user.phone || "-")})\n🏠 Manzil: ${escapeTelegramHtml(geo.formattedAddress)}\n🗺 <a href="${googleUrl}">Google Maps</a> · <a href="${yandexUrl}">Yandex Maps</a>`
+        ).catch(() => {});
+      }
+    }
+  }
+
+  // Check if customer has any other pending/active orders they might want to sync
+  const userOrders = await db
+    .select()
+    .from(orders)
+    .where(eq(orders.userId, user.id))
+    .orderBy(desc(orders.createdAt))
+    .limit(8);
+  const openDeliveryOrder = !updatedOrderNum
+    ? userOrders.find(
+        (o) => ["pending", "preparing", "delivering"].includes(o.status) && o.deliverySpeed !== "pickup"
+      )
+    : null;
+
+  await setBotState(tgUser.id, "customer_set_address_note", {
+    latitude: lat,
+    longitude: lon,
+    baseAddress: geo.formattedAddress,
+  });
+
+  await logBotAudit(
+    user.firstName || tgUser.firstName,
+    "customer_location_updated_telegram",
+    "users",
+    user.id,
+    `${geo.district} (${lat.toFixed(5)}, ${lon.toFixed(5)})`
+  );
+
+  const inlineRows: Array<Array<Record<string, unknown>>> = [
+    [
+      { text: "🗺 Google Maps", url: googleUrl },
+      { text: "📍 Yandex Maps", url: yandexUrl },
+    ],
+  ];
+  if (openDeliveryOrder) {
+    inlineRows.push([
+      {
+        text: `📦 Buyurtma ${openDeliveryOrder.orderNumber} ga ham qo'llash`,
+        callback_data: `addr:apply_order:${openDeliveryOrder.id}`,
+      },
+    ]);
+  }
+  inlineRows.push([
+    { text: "🛒 Savatcha / Buyurtma", callback_data: "nav:cart" },
+    { text: "⏭ Tayyor (Bosh menyu)", callback_data: "addr:skip_note" },
+  ]);
+
+  await sendTelegramMessage(
+    chatId,
+    `✅ <b>Joylashuv va Xarita muvaffaqiyatli saqlandi!</b>${
+      updatedOrderNum
+        ? `\n📦 <b>Buyurtma ${escapeTelegramHtml(updatedOrderNum)} manzili ham yangilandi va kuryer/restoranga yuborildi!</b>`
+        : ""
+    }\n\n📍 <b>Aniqlangan manzil:</b>\n<i>${escapeTelegramHtml(geo.formattedAddress)}</i>\n\n🗺 <a href="${googleUrl}">Google Maps</a> · <a href="${yandexUrl}">Yandex Maps</a>\n\n📝 <i>Xohlasangiz hozir shu yerga qo'shimcha ma'lumot yozing (masalan: "14-uy, 2-pod'ezd, 5-qavat, domofon 18") — saytdagi va botdagi manzilingizga avtomatik qo'shiladi.</i>`,
+    {
+      reply_markup: { remove_keyboard: true },
+    }
+  );
+  await sendTelegramMessage(chatId, "👇 Xarita havolalari va tezkor amallar:", {
+    reply_markup: { inline_keyboard: inlineRows },
   });
 }
 
@@ -605,8 +865,11 @@ export async function showCheckoutAddressStep(
   tgId: string,
   deliveryPhoneOverride?: string | null
 ) {
+  const existingCoords = getCoordsFromUserRecord(user);
   await setBotState(tgId, "checkout_address", {
     address: user.address,
+    deliveryLatitude: existingCoords?.latitude ?? null,
+    deliveryLongitude: existingCoords?.longitude ?? null,
     phone: deliveryPhoneOverride || user.phone,
     deliverySpeed: "medium",
     useBonus: false,
@@ -614,9 +877,13 @@ export async function showCheckoutAddressStep(
     paymentMethod: normalizeOnlinePaymentMethod(user.preferredPayment),
   });
 
+  const existingMapLine = existingCoords
+    ? `\n🗺 <a href="${buildGoogleMapsUrl(existingCoords.latitude, existingCoords.longitude)}">Saqlangan xarita nuqtasi (Google Maps)</a>`
+    : "";
+
   await sendTelegramMessage(
     chatId,
-    `📍 <b>1-qadam: Yetkazib berish manzili</b>\n\nSaqlangan manzil:\n<i>${escapeTelegramHtml(user.address)}</i>\n\nShu manzildan foydalanasizmi yoki yangi manzil yuborasizmi? (Lokatsiya tugmasini bosishingiz yoki ko'cha/uy manzilini yozishingiz mumkin)`,
+    `📍 <b>1-qadam: Yetkazib berish manzili</b>\n\nSaqlangan manzil:\n<i>${escapeTelegramHtml(user.address)}</i>${existingMapLine}\n\nShu manzildan foydalanasizmi yoki yangi manzil yuborasizmi? (Lokatsiya tugmasini bosishingiz yoki ko'cha/uy manzilini yozishingiz mumkin)`,
     {
       reply_markup: {
         inline_keyboard: [
@@ -1205,6 +1472,13 @@ export async function showOrdersCard(params: {
     (it) => `• ${escapeTelegramHtml(it.name)} × ${it.quantity} — ${(it.unitPrice * it.quantity).toLocaleString()} so'm`
   );
 
+  const ordCoords =
+    ord.deliverySpeed !== "pickup"
+      ? isValidLatLng(ord.deliveryLatitude, ord.deliveryLongitude)
+        ? { latitude: Number(ord.deliveryLatitude), longitude: Number(ord.deliveryLongitude) }
+        : extractCoordsFromAddress(ord.deliveryAddress)
+      : null;
+
   const caption = [
     `📦 <b>Buyurtma ${escapeTelegramHtml(ord.orderNumber)}</b> (${idx + 1}/${total})`,
     `📊 <b>Holat:</b> ${ORDER_STATUS_UZ[ord.status] || ord.status}`,
@@ -1214,7 +1488,12 @@ export async function showOrdersCard(params: {
     `💰 <b>Jami:</b> <b>${Number(ord.totalAmount).toLocaleString()} so'm</b>`,
     `💳 <b>To'lov:</b> ${escapeTelegramHtml(ord.paymentMethod)}`,
     `📍 <b>Manzil:</b> ${escapeTelegramHtml(ord.deliveryAddress)}`,
-  ].join("\n");
+    ordCoords
+      ? `🗺 <a href="${buildGoogleMapsUrl(ordCoords.latitude, ordCoords.longitude)}">Google Maps</a> · <a href="${buildYandexMapsUrl(ordCoords.latitude, ordCoords.longitude)}">Yandex Maps</a>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const keyboard: Array<Array<Record<string, unknown>>> = [];
   if (total > 1) {
@@ -1574,6 +1853,13 @@ async function showPartnerOrdersCard(params: {
   const items = Array.isArray(ord.itemsJson) ? ord.itemsJson : [];
   const itemLines = items.map((i) => `• ${escapeTelegramHtml(i.name)} × ${i.quantity}`);
 
+  const ordCoords =
+    ord.deliverySpeed !== "pickup"
+      ? isValidLatLng(ord.deliveryLatitude, ord.deliveryLongitude)
+        ? { latitude: Number(ord.deliveryLatitude), longitude: Number(ord.deliveryLongitude) }
+        : extractCoordsFromAddress(ord.deliveryAddress)
+      : null;
+
   const caption = [
     `📦 <b>Buyurtma ${escapeTelegramHtml(ord.orderNumber)}</b> (${idx + 1}/${total})`,
     `📊 <b>Holat:</b> ${ORDER_STATUS_UZ[ord.status] || ord.status}`,
@@ -1583,7 +1869,12 @@ async function showPartnerOrdersCard(params: {
     `💰 <b>Jami:</b> ${Number(ord.totalAmount).toLocaleString()} so'm`,
     `📱 <b>Mijoz tel:</b> ${escapeTelegramHtml(ord.phone || "Kiritilmagan")}`,
     `📍 <b>Manzil:</b> ${escapeTelegramHtml(ord.deliveryAddress)}`,
-  ].join("\n");
+    ordCoords
+      ? `🗺 <a href="${buildGoogleMapsUrl(ordCoords.latitude, ordCoords.longitude)}">Google Maps</a> · <a href="${buildYandexMapsUrl(ordCoords.latitude, ordCoords.longitude)}">Yandex Maps</a>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const keyboard: Array<Array<Record<string, unknown>>> = [];
   if (total > 1) {
@@ -1597,6 +1888,12 @@ async function showPartnerOrdersCard(params: {
     { text: "👨‍🍳 Tayyorlanmoqda", callback_data: `partner_order_status:${ord.id}:preparing` },
     { text: "🚚 Yo'lda", callback_data: `partner_order_status:${ord.id}:delivering` },
   ]);
+  if (ordCoords) {
+    keyboard.push([
+      { text: "🗺 Google Maps", url: buildGoogleMapsUrl(ordCoords.latitude, ordCoords.longitude) },
+      { text: "📍 Yandex Maps", url: buildYandexMapsUrl(ordCoords.latitude, ordCoords.longitude) },
+    ]);
+  }
   keyboard.push([
     { text: "✅ Yetkazildi", callback_data: `partner_order_status:${ord.id}:completed` },
     { text: "⬅️ Kabinet", callback_data: "nav:partner" },
@@ -1745,10 +2042,41 @@ async function handleCustomerLiveChatMessage(params: {
     photoUrl = await downloadAndPersistTelegramPhoto(largestFileId);
   }
   const captionText = typeof message.caption === "string" ? message.caption.trim() : "";
-  const bodyText = (text || captionText).slice(0, 2000);
+
+  let sharedLocLat: number | null = null;
+  let sharedLocLon: number | null = null;
+  let locationMsgLine = "";
+  if (
+    message.location &&
+    isValidLatLng(message.location.latitude, message.location.longitude)
+  ) {
+    sharedLocLat = Number(message.location.latitude);
+    sharedLocLon = Number(message.location.longitude);
+    const geo = await reverseGeocodeUzbekCoords(sharedLocLat, sharedLocLon);
+    const now = new Date();
+    await db
+      .update(users)
+      .set({
+        address: geo.formattedAddress,
+        latitude: sharedLocLat,
+        longitude: sharedLocLon,
+        locationUpdatedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(users.id, user.id));
+    user.address = geo.formattedAddress;
+    user.latitude = sharedLocLat;
+    user.longitude = sharedLocLon;
+    locationMsgLine = `📍 Lokatsiya: ${geo.formattedAddress}\nGoogle Maps: ${buildGoogleMapsUrl(
+      sharedLocLat,
+      sharedLocLon
+    )}\nYandex Maps: ${buildYandexMapsUrl(sharedLocLat, sharedLocLon)}`;
+  }
+
+  const bodyText = (text || captionText || locationMsgLine).slice(0, 2000);
 
   if (!bodyText && !photoUrl) {
-    await sendTelegramMessage(chatId, "Iltimos, matn yoki rasm yuboring.");
+    await sendTelegramMessage(chatId, "Iltimos, matn, rasm yoki 📎 Lokatsiya yuboring.");
     return;
   }
 
@@ -1761,7 +2089,9 @@ async function handleCustomerLiveChatMessage(params: {
 
   const customerDisplayName =
     [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || tgUser.firstName;
-  const preview = bodyText
+  const preview = sharedLocLat != null
+    ? "📍 GPS Lokatsiya yuborildi"
+    : bodyText
     ? bodyText.slice(0, 120)
     : photoUrl
     ? "📷 Rasm yuborildi"
@@ -1849,6 +2179,13 @@ async function handleCustomerLiveChatMessage(params: {
       }
     } else {
       sent = await sendTelegramMessage(adminTgId, header, { reply_markup: relayMarkup });
+      if (sharedLocLat != null && sharedLocLon != null) {
+        await callTelegramBotApi("sendLocation", {
+          chat_id: adminTgId,
+          latitude: sharedLocLat,
+          longitude: sharedLocLon,
+        }).catch(() => null);
+      }
     }
     if (sent?.message_id) {
       relayMeta.push({ adminChatId: adminTgId, messageId: Number(sent.message_id) });
@@ -1865,7 +2202,12 @@ async function handleCustomerLiveChatMessage(params: {
     adminRelayMessageIdsJson: relayMeta,
   });
 
-  if (isFreshThread) {
+  if (sharedLocLat != null && sharedLocLon != null) {
+    await sendTelegramMessage(
+      chatId,
+      `📍 Lokatsiyangiz saqlandi va operatorga (Admin CRM ga) yuborildi:\n<i>${escapeTelegramHtml(user.address)}</i>`
+    );
+  } else if (isFreshThread) {
     await sendTelegramMessage(
       chatId,
       "✅ Xabaringiz operatorga va Admin CRM tizimiga yetkazildi. Javob shu chatga keladi.",
@@ -2506,6 +2848,125 @@ export async function handleBotCallbackQuery(params: {
     return { handled: true, action: "nav_chat" };
   }
 
+  if (data === "nav:address") {
+    await answerCallbackQuerySafe(cq.id);
+    await clearBotState(tgUser.id);
+    await showCustomerAddressCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      user,
+      publicOrigin,
+    });
+    return { handled: true, action: "nav_address" };
+  }
+
+  if (data === "addr:prompt_gps") {
+    await answerCallbackQuerySafe(cq.id);
+    await promptCustomerLocationFromBot({ chatId, user, tgId: tgUser.id, publicOrigin });
+    return { handled: true, action: "addr_prompt_gps" };
+  }
+
+  if (data === "addr:prompt_text") {
+    await answerCallbackQuerySafe(cq.id);
+    await setBotState(tgUser.id, "customer_set_address_text", {});
+    await sendTelegramMessage(
+      chatId,
+      `✍️ <b>To'liq manzilingizni yozib yuboring:</b>\n\nMasalan: <i>"Chilonzor tumani, 9-kvartal, 14-uy, 2-pod'ezd, 18-xonadon (Korzinka ro'parasi)"</i>`,
+      {
+        reply_markup: {
+          keyboard: [[{ text: "⬅️ Bekor qilish" }]],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      }
+    );
+    return { handled: true, action: "addr_prompt_text" };
+  }
+
+  if (data === "addr:skip_note") {
+    await answerCallbackQuerySafe(cq.id, "Manzil saqlandi!");
+    await clearBotState(tgUser.id);
+    await showCustomerAddressCard({
+      chatId,
+      messageId,
+      hasPhotoInOriginal,
+      user,
+      publicOrigin,
+    });
+    return { handled: true, action: "addr_skip_note" };
+  }
+
+  if (data.startsWith("addr:apply_order:")) {
+    const orderId = Number(data.split(":")[2] || 0);
+    const db = getDb();
+    const [freshUserRows, ordRows] = await Promise.all([
+      db.select().from(users).where(eq(users.id, user.id)).limit(1),
+      orderId > 0
+        ? db
+            .select()
+            .from(orders)
+            .where(and(eq(orders.id, orderId), eq(orders.userId, user.id)))
+            .limit(1)
+        : Promise.resolve([]),
+    ]);
+    const freshUser = freshUserRows[0] || user;
+    const ord = ordRows[0];
+    if (!ord || ["completed", "cancelled"].includes(ord.status) || ord.deliverySpeed === "pickup") {
+      await answerCallbackQuerySafe(cq.id, "Bu buyurtma manzilini o'zgartirib bo'lmaydi.", true);
+      return { handled: true, action: "addr_apply_order_invalid" };
+    }
+    const coords = getCoordsFromUserRecord(freshUser);
+    await db
+      .update(orders)
+      .set({
+        deliveryAddress: freshUser.address,
+        deliveryLatitude: coords?.latitude ?? null,
+        deliveryLongitude: coords?.longitude ?? null,
+        updatedAt: new Date(),
+      })
+      .where(eq(orders.id, ord.id));
+
+    await logBotAudit(
+      freshUser.firstName || "Mijoz",
+      "customer_order_location_synced_telegram",
+      "orders",
+      ord.id,
+      `${ord.orderNumber}: ${freshUser.address}`
+    );
+
+    const mapsLine = coords
+      ? `\n🗺 <a href="${buildGoogleMapsUrl(coords.latitude, coords.longitude)}">Google Maps</a> · <a href="${buildYandexMapsUrl(coords.latitude, coords.longitude)}">Yandex Maps</a>`
+      : "";
+    const adminIds = getEnvAdminTelegramIds();
+    const restRows = ord.restaurantId
+      ? await db.select().from(restaurants).where(eq(restaurants.id, ord.restaurantId)).limit(1)
+      : [];
+    const targets = new Set<string>(
+      [restRows[0]?.ownerTelegramId ? String(restRows[0].ownerTelegramId).trim() : null, ...adminIds].filter(
+        (x): x is string => Boolean(x)
+      )
+    );
+    for (const tId of targets) {
+      await sendTelegramMessage(
+        tId,
+        `📍 <b>Buyurtma ${escapeTelegramHtml(ord.orderNumber)} manzili yangilandi!</b>\n👤 Mijoz: ${escapeTelegramHtml(freshUser.firstName)}\n🏠 Manzil: ${escapeTelegramHtml(freshUser.address)}${mapsLine}`
+      ).catch(() => {});
+    }
+
+    await answerCallbackQuerySafe(cq.id, `✅ ${ord.orderNumber} manzili yangilandi!`);
+    await sendTelegramMessage(
+      chatId,
+      `✅ <b>Buyurtma ${escapeTelegramHtml(ord.orderNumber)} yetkazish manzili yangilandi!</b>\n📍 ${escapeTelegramHtml(freshUser.address)}${mapsLine}`,
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: "🏠 Bosh menyu", callback_data: "hub:home" }]],
+        },
+      }
+    );
+    return { handled: true, action: "addr_apply_order_ok" };
+  }
+
   // Product Carousel & Cart Actions
   if (data.startsWith("prod:")) {
     await answerCallbackQuerySafe(cq.id);
@@ -2777,7 +3238,13 @@ export async function handleBotCallbackQuery(params: {
   if (data === "co:addr_keep") {
     await answerCallbackQuerySafe(cq.id);
     const state = await getBotState(tgUser.id);
-    const draft = { ...state.draftJson, address: user.address };
+    const userCoords = getCoordsFromUserRecord(user);
+    const draft = {
+      ...state.draftJson,
+      address: user.address,
+      deliveryLatitude: state.draftJson?.deliveryLatitude ?? userCoords?.latitude ?? null,
+      deliveryLongitude: state.draftJson?.deliveryLongitude ?? userCoords?.longitude ?? null,
+    };
     await showCheckoutSpeedStep(chatId, user, tgUser.id, draft);
     return { handled: true, action: "co_addr_keep" };
   }
@@ -2884,6 +3351,8 @@ export async function handleBotCallbackQuery(params: {
         useBonus: Boolean(draft.useBonus),
         promoCode: draft.promoCode || null,
         deliveryAddress: draft.address || user.address,
+        deliveryLatitude: draft.deliveryLatitude ?? user.latitude ?? null,
+        deliveryLongitude: draft.deliveryLongitude ?? user.longitude ?? null,
         phone: draft.phone || user.phone,
         paymentMethod: draft.paymentMethod || user.preferredPayment || "Payme",
         notifyTelegram: true,
@@ -3712,6 +4181,11 @@ export async function handleConversationalStateOrCommand(params: {
       await showOrdersCard({ chatId, userId: user.id, index: 0, publicOrigin });
       return { handled: true, action: "cmd_orders" };
     }
+    if (cmd === "/manzil" || cmd === "/address" || cmd === "/lokatsiya") {
+      await clearBotState(tgUser.id);
+      await showCustomerAddressCard({ chatId, user, publicOrigin });
+      return { handled: true, action: "cmd_manzil" };
+    }
     if (cmd === "/chat") {
       await enterCustomerLiveChat(chatId, user, tgUser.id);
       return { handled: true, action: "cmd_chat" };
@@ -3884,16 +4358,67 @@ export async function handleConversationalStateOrCommand(params: {
     }
   }
 
-  if (message.location && state.mode === "checkout_address") {
-    const lat = Number(message.location.latitude).toFixed(5);
-    const lon = Number(message.location.longitude).toFixed(5);
-    const locAddr = `Telegram GPS (${lat}, ${lon})`;
-    const draft = { ...state.draftJson, address: locAddr };
-    await sendTelegramMessage(chatId, `📍 Lokatsiya qabul qilindi: ${locAddr}`, {
-      reply_markup: { remove_keyboard: true },
+  if (message.location) {
+    const lat = Number(message.location.latitude);
+    const lon = Number(message.location.longitude);
+    if (!isValidLatLng(lat, lon)) {
+      await sendTelegramMessage(chatId, "⚠️ Yuborilgan lokatsiya koordinatalari noto'g'ri, qayta urinib ko'ring.");
+      return { handled: true, action: "location_invalid" };
+    }
+
+    if (state.mode === "live_chat") {
+      await handleCustomerLiveChatMessage({ chatId, message, user, tgUser, text });
+      return { handled: true, action: "live_chat_location" };
+    }
+
+    if (state.mode === "checkout_address") {
+      const geo = await reverseGeocodeUzbekCoords(lat, lon);
+      const db = getDb();
+      const now = new Date();
+      await db
+        .update(users)
+        .set({
+          address: geo.formattedAddress,
+          latitude: lat,
+          longitude: lon,
+          locationUpdatedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(users.id, user.id));
+      user.address = geo.formattedAddress;
+      user.latitude = lat;
+      user.longitude = lon;
+
+      const draft = {
+        ...state.draftJson,
+        address: geo.formattedAddress,
+        deliveryLatitude: lat,
+        deliveryLongitude: lon,
+      };
+      await sendTelegramMessage(
+        chatId,
+        `📍 <b>Lokatsiya aniqlandi va saqlandi!</b>\n🏠 <i>${escapeTelegramHtml(geo.formattedAddress)}</i>\n🗺 <a href="${buildGoogleMapsUrl(lat, lon)}">Google Maps</a> · <a href="${buildYandexMapsUrl(lat, lon)}">Yandex Maps</a>`,
+        { reply_markup: { remove_keyboard: true } }
+      );
+      await showCheckoutSpeedStep(chatId, user, tgUser.id, draft);
+      return { handled: true, action: "co_location" };
+    }
+
+    // Any other state (idle, customer_set_location, etc.): update user profile + offer active order sync
+    const applyOrderId =
+      state.mode === "customer_set_location" && state.draftJson?.applyToOrderId
+        ? Number(state.draftJson.applyToOrderId)
+        : null;
+    await applyCustomerLocationEverywhere({
+      chatId,
+      lat,
+      lon,
+      user,
+      tgUser,
+      applyToOrderId: applyOrderId,
+      publicOrigin,
     });
-    await showCheckoutSpeedStep(chatId, user, tgUser.id, draft);
-    return { handled: true, action: "co_location" };
+    return { handled: true, action: "customer_location_saved" };
   }
 
   // 4. Active conversational modes
@@ -3971,9 +4496,86 @@ export async function handleConversationalStateOrCommand(params: {
     return { handled: true, action: "co_phone_invalid" };
   }
 
+  if (state.mode === "customer_set_address_note" && text) {
+    await clearBotState(tgUser.id);
+    if (text === "⏭ O'tkazib yuborish") {
+      await showCustomerAddressCard({ chatId, user, publicOrigin });
+      return { handled: true, action: "customer_note_skipped" };
+    }
+    const cleanNote = text.trim().slice(0, 90);
+    const lat = Number(state.draftJson?.latitude || user.latitude || 0);
+    const lon = Number(state.draftJson?.longitude || user.longitude || 0);
+    const baseRaw = String(state.draftJson?.baseAddress || user.address || "")
+      .replace(/\s*\[-?\d{1,3}\.\d+,\s*-?\d{1,3}\.\d+\]\s*$/, "")
+      .trim();
+    const coordSuffix = isValidLatLng(lat, lon)
+      ? ` [${lat.toFixed(5)}, ${lon.toFixed(5)}]`
+      : "";
+    const combinedAddr = `${baseRaw}, ${cleanNote}${coordSuffix}`.slice(0, 200);
+    const db = getDb();
+    await db
+      .update(users)
+      .set({ address: combinedAddr, updatedAt: new Date() })
+      .where(eq(users.id, user.id));
+    user.address = combinedAddr;
+    await sendTelegramMessage(
+      chatId,
+      `✅ <b>Manzil to'ldirildi:</b>\n📍 <i>${escapeTelegramHtml(combinedAddr)}</i>`,
+      {
+        reply_markup: { remove_keyboard: true },
+      }
+    );
+    await showCustomerAddressCard({ chatId, user, publicOrigin });
+    return { handled: true, action: "customer_note_saved" };
+  }
+
+  if (state.mode === "customer_set_address_text" && text) {
+    const cleanAddr = text.trim().slice(0, 200);
+    const extracted = extractCoordsFromAddress(cleanAddr);
+    const db = getDb();
+    await db
+      .update(users)
+      .set({
+        address: cleanAddr,
+        latitude: extracted?.latitude ?? null,
+        longitude: extracted?.longitude ?? null,
+        locationUpdatedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, user.id));
+    user.address = cleanAddr;
+    user.latitude = extracted?.latitude ?? null;
+    user.longitude = extracted?.longitude ?? null;
+    await clearBotState(tgUser.id);
+    await sendTelegramMessage(
+      chatId,
+      `✅ Manzil yangilandi: <i>${escapeTelegramHtml(cleanAddr)}</i>`,
+      { reply_markup: { remove_keyboard: true } }
+    );
+    await showCustomerAddressCard({ chatId, user, publicOrigin });
+    return { handled: true, action: "customer_address_text_saved" };
+  }
+
   if (state.mode === "checkout_address" && text) {
     const addr = text.trim().slice(0, 200);
-    const draft = { ...state.draftJson, address: addr };
+    const extracted = extractCoordsFromAddress(addr);
+    const db = getDb();
+    await db
+      .update(users)
+      .set({
+        address: addr,
+        latitude: extracted?.latitude ?? null,
+        longitude: extracted?.longitude ?? null,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, user.id));
+    user.address = addr;
+    const draft = {
+      ...state.draftJson,
+      address: addr,
+      deliveryLatitude: extracted?.latitude ?? null,
+      deliveryLongitude: extracted?.longitude ?? null,
+    };
     await sendTelegramMessage(chatId, `📍 Manzil saqlandi: <i>${escapeTelegramHtml(addr)}</i>`, {
       reply_markup: { remove_keyboard: true },
     });

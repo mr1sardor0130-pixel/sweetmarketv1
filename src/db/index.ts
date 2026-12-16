@@ -126,6 +126,9 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE`;
     await sql`ALTER TABLE users ALTER COLUMN bonus_coins SET DEFAULT 0`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_bonus_claimed BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS location_updated_at TIMESTAMP`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS admin_credentials (
@@ -392,6 +395,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS attachments_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS cashback_awarded INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS rewards_credited BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_latitude DOUBLE PRECISION`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_longitude DOUBLE PRECISION`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
 
     await sql`
@@ -431,6 +436,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS delivery_latitude DOUBLE PRECISION`;
+    await sql`ALTER TABLE checkout_sessions ADD COLUMN IF NOT EXISTS delivery_longitude DOUBLE PRECISION`;
     await sql`CREATE INDEX IF NOT EXISTS idx_checkout_sessions_tolovgo_id ON checkout_sessions (tolovgo_order_id)`;
     await sql`CREATE INDEX IF NOT EXISTS idx_checkout_sessions_user_status ON checkout_sessions (user_id, status)`;
 

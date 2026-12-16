@@ -405,6 +405,8 @@ export default function App() {
   const [userPhone, setUserPhone] = useState<string>("Kiritilmagan");
   const [deliveryPhone, setDeliveryPhone] = useState<string>("");
   const [userAddress, setUserAddress] = useState<string>("Toshkent sh., Amir Temur ko'chasi 15-uy");
+  const [userLatitude, setUserLatitude] = useState<number | null>(null);
+  const [userLongitude, setUserLongitude] = useState<number | null>(null);
   const [userBirthDate, setUserBirthDate] = useState<string>("");
   const [favoriteFlavor, setFavoriteFlavor] = useState<string>("Belgiya shokoladi");
   const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(false);
@@ -963,6 +965,12 @@ export default function App() {
       setUserPhone("Kiritilmagan");
     }
     if (user.address) setUserAddress(user.address);
+    if (typeof user.latitude === "number" && Number.isFinite(user.latitude)) {
+      setUserLatitude(user.latitude);
+    }
+    if (typeof user.longitude === "number" && Number.isFinite(user.longitude)) {
+      setUserLongitude(user.longitude);
+    }
     if (user.birthDate) setUserBirthDate(user.birthDate);
     if (user.favoriteFlavor) setFavoriteFlavor(user.favoriteFlavor);
     if (typeof user.onboardingCompleted === "boolean") {
@@ -3307,6 +3315,8 @@ export default function App() {
         credentials: "include",
         body: JSON.stringify({
           deliveryAddress: userAddress,
+          deliveryLatitude: userLatitude,
+          deliveryLongitude: userLongitude,
           phone: activePhone,
           paymentMethod: normalizeOnlinePaymentMethod(paymentMethod),
           deliverySpeed,
@@ -3748,10 +3758,20 @@ export default function App() {
       <DeliveryAddressMapModal
         isOpen={showAddressModal}
         initialAddress={userAddress}
+        initialLatitude={userLatitude}
+        initialLongitude={userLongitude}
+        botUsername={botUsername}
         onClose={() => setShowAddressModal(false)}
-        onSave={async (formattedAddress) => {
+        onSave={async (formattedAddress, coords) => {
           setUserAddress(formattedAddress);
-          await patchProfileFields({ address: formattedAddress });
+          if (coords) {
+            setUserLatitude(coords.latitude);
+            setUserLongitude(coords.longitude);
+          }
+          await patchProfileFields({
+            address: formattedAddress,
+            ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
+          });
           showToastMsg("Manzil va xarita nuqtasi saqlandi!");
         }}
       />

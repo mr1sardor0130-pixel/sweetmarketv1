@@ -3213,6 +3213,27 @@ export default function AdminPanel({
                             <div className="text-[11px] text-slate-400 truncate max-w-[220px]">
                               {c.address}
                             </div>
+                            {c.latitude != null && c.longitude != null && (
+                              <div className="mt-1 flex items-center gap-2 text-[10px] font-semibold">
+                                <a
+                                  href={`https://www.google.com/maps?q=${Number(c.latitude).toFixed(6)},${Number(c.longitude).toFixed(6)}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-emerald-700 hover:underline inline-flex items-center gap-0.5"
+                                >
+                                  <MapPin className="w-2.5 h-2.5" />
+                                  <span>Google Maps</span>
+                                </a>
+                                <a
+                                  href={`https://yandex.com/maps/?pt=${Number(c.longitude).toFixed(6)},${Number(c.latitude).toFixed(6)}&z=16&l=map`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-amber-700 hover:underline"
+                                >
+                                  Yandex
+                                </a>
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             <div className="text-slate-700">
@@ -3252,6 +3273,27 @@ export default function AdminPanel({
                             {Number(c.bonusCoins || 0).toLocaleString()}
                           </td>
                           <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                            {c.telegramId && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const resp = await apiFetch(
+                                      `/api/admin/customers/${c.id}/request-location-bot`,
+                                      { method: "POST" }
+                                    );
+                                    showToast(resp.message || "Botdan lokatsiya so'raldi!");
+                                  } catch (err: any) {
+                                    showToast(err.message);
+                                  }
+                                }}
+                                title="Mijozga Telegram botda GPS lokatsiya yuborish tugmasini jo'natish"
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <MapPin className="w-3 h-3" />
+                                <span>Lokatsiya so&apos;rash</span>
+                              </button>
+                            )}
                             {isMasterAdmin && c.role !== "admin" && (
                               <button
                                 type="button"
@@ -8758,6 +8800,75 @@ export default function AdminPanel({
                   <p>
                     <span className="font-semibold">Manzil:</span> {selectedOrder.deliveryAddress}
                   </p>
+                  {(() => {
+                    const ordLat =
+                      selectedOrder.deliveryLatitude ?? selectedOrder.customerLatitude ?? null;
+                    const ordLon =
+                      selectedOrder.deliveryLongitude ?? selectedOrder.customerLongitude ?? null;
+                    const addrMatch = String(selectedOrder.deliveryAddress || "").match(
+                      /\[(-?\d{1,3}\.\d+),\s*(-?\d{1,3}\.\d+)\]/
+                    );
+                    const finalLat =
+                      ordLat != null && Number.isFinite(Number(ordLat))
+                        ? Number(ordLat)
+                        : addrMatch
+                        ? Number(addrMatch[1])
+                        : null;
+                    const finalLon =
+                      ordLon != null && Number.isFinite(Number(ordLon))
+                        ? Number(ordLon)
+                        : addrMatch
+                        ? Number(addrMatch[2])
+                        : null;
+
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        {finalLat != null && finalLon != null && (
+                          <>
+                            <a
+                              href={`https://www.google.com/maps?q=${finalLat.toFixed(6)},${finalLon.toFixed(6)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold inline-flex items-center gap-1"
+                            >
+                              <MapPin className="w-3 h-3" />
+                              <span>Google Maps</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                            <a
+                              href={`https://yandex.com/maps/?pt=${finalLon.toFixed(6)},${finalLat.toFixed(6)}&z=16&l=map`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-[#5B2E10] border border-amber-200 font-semibold inline-flex items-center gap-1"
+                            >
+                              <span>Yandex Maps</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          </>
+                        )}
+                        {selectedOrder.customerTelegramId && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const resp = await apiFetch(
+                                  `/api/admin/orders/${selectedOrder.id}/request-location-bot`,
+                                  { method: "POST" }
+                                );
+                                showToast(resp.message || "Botga lokatsiya so'rovi yuborildi!");
+                              } catch (err: any) {
+                                showToast(err.message);
+                              }
+                            }}
+                            className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <MapPin className="w-3 h-3 text-emerald-600" />
+                            <span>Botdan lokatsiya so&apos;rash</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <p>
                     <span className="font-semibold">To&apos;lov holati:</span>{" "}
                     <span className={selectedOrder.paymentStatus === "paid" ? "text-emerald-700 font-bold" : "text-amber-700 font-semibold"}>
@@ -8789,10 +8900,17 @@ export default function AdminPanel({
                 <button
                   type="button"
                   onClick={() => {
+                    const ordLat =
+                      selectedOrder.deliveryLatitude ?? selectedOrder.customerLatitude ?? null;
+                    const ordLon =
+                      selectedOrder.deliveryLongitude ?? selectedOrder.customerLongitude ?? null;
                     const summaryText = [
                       `Buyurtma: ${selectedOrder.orderNumber}`,
                       `Mijoz: ${selectedOrder.customerName} (${selectedOrder.phone || "Raqamsiz"})`,
                       `Manzil: ${selectedOrder.deliveryAddress}`,
+                      ordLat != null && ordLon != null
+                        ? `Xarita: https://www.google.com/maps?q=${Number(ordLat).toFixed(6)},${Number(ordLon).toFixed(6)}`
+                        : null,
                       selectedOrder.scheduledDeliveryAt
                         ? `Vaqt: ${selectedOrder.scheduledDeliveryAt}`
                         : null,
@@ -8809,6 +8927,40 @@ export default function AdminPanel({
                   <span>Nusxalash</span>
                 </button>
               </div>
+              {(() => {
+                const ordLat =
+                  selectedOrder.deliveryLatitude ?? selectedOrder.customerLatitude ?? null;
+                const ordLon =
+                  selectedOrder.deliveryLongitude ?? selectedOrder.customerLongitude ?? null;
+                const addrMatch = String(selectedOrder.deliveryAddress || "").match(
+                  /\[(-?\d{1,3}\.\d+),\s*(-?\d{1,3}\.\d+)\]/
+                );
+                const finalLat =
+                  ordLat != null && Number.isFinite(Number(ordLat))
+                    ? Number(ordLat)
+                    : addrMatch
+                    ? Number(addrMatch[1])
+                    : null;
+                const finalLon =
+                  ordLon != null && Number.isFinite(Number(ordLon))
+                    ? Number(ordLon)
+                    : addrMatch
+                    ? Number(addrMatch[2])
+                    : null;
+                if (finalLat == null || finalLon == null || selectedOrder.deliverySpeed === "pickup") {
+                  return null;
+                }
+                return (
+                  <RealInteractiveMap
+                    mode="view"
+                    heightClass="h-[180px]"
+                    latitude={finalLat}
+                    longitude={finalLon}
+                    title={`Yetkazish nuqtasi (${selectedOrder.orderNumber})`}
+                    addressNote={selectedOrder.deliveryAddress}
+                  />
+                );
+              })()}
               {Array.isArray(selectedOrder.attachmentsJson) &&
                 selectedOrder.attachmentsJson.length > 0 && (
                   <div className="pt-2 space-y-2">
@@ -9002,6 +9154,58 @@ export default function AdminPanel({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="font-semibold text-slate-700">Manzil: </span>
+                  <span className="text-slate-800">{selectedCustomer.address || "Belgilanmagan"}</span>
+                </div>
+                {selectedCustomer.telegramId && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const resp = await apiFetch(
+                          `/api/admin/customers/${selectedCustomer.id}/request-location-bot`,
+                          { method: "POST" }
+                        );
+                        showToast(resp.message || "Botdan lokatsiya so'raldi!");
+                      } catch (err: any) {
+                        showToast(err.message);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <MapPin className="w-3 h-3" />
+                    <span>Botdan so&apos;rash</span>
+                  </button>
+                )}
+              </div>
+              {selectedCustomer.latitude != null && selectedCustomer.longitude != null && (
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href={`https://www.google.com/maps?q=${Number(selectedCustomer.latitude).toFixed(6)},${Number(selectedCustomer.longitude).toFixed(6)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-md bg-white border border-emerald-200 text-emerald-800 font-semibold inline-flex items-center gap-1 hover:bg-emerald-50"
+                  >
+                    <MapPin className="w-3 h-3" />
+                    <span>Google Maps</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                  <a
+                    href={`https://yandex.com/maps/?pt=${Number(selectedCustomer.longitude).toFixed(6)},${Number(selectedCustomer.latitude).toFixed(6)}&z=16&l=map`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-md bg-white border border-amber-200 text-[#5B2E10] font-semibold inline-flex items-center gap-1 hover:bg-amber-50"
+                  >
+                    <span>Yandex Maps</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">

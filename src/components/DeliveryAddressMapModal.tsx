@@ -5,8 +5,14 @@ import RealInteractiveMap from "./RealInteractiveMap";
 interface DeliveryAddressMapModalProps {
   isOpen: boolean;
   initialAddress: string;
+  initialLatitude?: number | null;
+  initialLongitude?: number | null;
+  botUsername?: string | null;
   onClose: () => void;
-  onSave: (formattedAddress: string) => Promise<void> | void;
+  onSave: (
+    formattedAddress: string,
+    coords?: { latitude: number; longitude: number }
+  ) => Promise<void> | void;
 }
 
 interface LandmarkPreset {
@@ -44,6 +50,9 @@ function findNearestLandmark(lat: number, lng: number): LandmarkPreset {
 export default function DeliveryAddressMapModal({
   isOpen,
   initialAddress,
+  initialLatitude,
+  initialLongitude,
+  botUsername,
   onClose,
   onSave,
 }: DeliveryAddressMapModalProps) {
@@ -57,19 +66,30 @@ export default function DeliveryAddressMapModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    const coordMatch = initialAddress.match(/\[(\d{2}\.\d+),\s*(\d{2}\.\d+)\]/);
-    if (coordMatch) {
-      const parsedLat = Number(coordMatch[1]);
-      const parsedLng = Number(coordMatch[2]);
-      if (Number.isFinite(parsedLat) && Number.isFinite(parsedLng)) {
-        setPinLat(parsedLat);
-        setPinLng(parsedLng);
+    if (
+      initialLatitude != null &&
+      initialLongitude != null &&
+      Number.isFinite(Number(initialLatitude)) &&
+      Number.isFinite(Number(initialLongitude)) &&
+      Math.abs(Number(initialLatitude)) > 0.0001
+    ) {
+      setPinLat(Number(initialLatitude));
+      setPinLng(Number(initialLongitude));
+    } else {
+      const coordMatch = initialAddress.match(/\[(-?\d{1,3}\.\d+),\s*(-?\d{1,3}\.\d+)\]/);
+      if (coordMatch) {
+        const parsedLat = Number(coordMatch[1]);
+        const parsedLng = Number(coordMatch[2]);
+        if (Number.isFinite(parsedLat) && Number.isFinite(parsedLng)) {
+          setPinLat(parsedLat);
+          setPinLng(parsedLng);
+        }
       }
     }
-    const cleaned = initialAddress.replace(/\s*\[\d{2}\.\d+,\s*\d{2}\.\d+\]\s*$/, "").trim();
+    const cleaned = initialAddress.replace(/\s*\[-?\d{1,3}\.\d+,\s*-?\d{1,3}\.\d+\]\s*$/, "").trim();
     setStreetAddress(cleaned || "Toshkent sh., Amir Temur xiyoboni");
     setStatusNote(null);
-  }, [isOpen, initialAddress]);
+  }, [isOpen, initialAddress, initialLatitude, initialLongitude]);
 
   if (!isOpen) return null;
 
@@ -99,7 +119,7 @@ export default function DeliveryAddressMapModal({
     }
     setIsSaving(true);
     try {
-      await onSave(composedAddress);
+      await onSave(composedAddress, { latitude: pinLat, longitude: pinLng });
       onClose();
     } finally {
       setIsSaving(false);
@@ -245,6 +265,21 @@ export default function DeliveryAddressMapModal({
           {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
           <span>Manzil va Nuqtani Saqlash</span>
         </button>
+
+        {botUsername && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#F0E7DB] text-[11px] text-[#5D473A]">
+            <span>Telegram chatida lokatsiya tashlab ham belgilash mumkin:</span>
+            <a
+              href={`https://t.me/${botUsername}?start=address`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#F3ECE2] border border-[#E0D2C1] font-bold text-[#5B2E10] inline-flex items-center gap-1.5"
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              <span>@{botUsername} orqali GPS yuborish</span>
+            </a>
+          </div>
+        )}
       </div>
     </div>
   );

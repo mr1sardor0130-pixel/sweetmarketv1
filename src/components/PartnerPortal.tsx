@@ -6347,6 +6347,59 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                 <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>{selectedOrder.deliveryAddress}</span>
               </div>
+              {(() => {
+                const match = String(selectedOrder.deliveryAddress || "").match(
+                  /\[(-?\d{1,3}\.\d+),\s*(-?\d{1,3}\.\d+)\]/
+                );
+                const lat =
+                  selectedOrder.deliveryLatitude != null && Number.isFinite(Number(selectedOrder.deliveryLatitude))
+                    ? Number(selectedOrder.deliveryLatitude)
+                    : match
+                    ? Number(match[1])
+                    : null;
+                const lon =
+                  selectedOrder.deliveryLongitude != null && Number.isFinite(Number(selectedOrder.deliveryLongitude))
+                    ? Number(selectedOrder.deliveryLongitude)
+                    : match
+                    ? Number(match[2])
+                    : null;
+                if (lat == null || lon == null || selectedOrder.deliverySpeed === "pickup") {
+                  return null;
+                }
+                return (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={`https://www.google.com/maps?q=${lat.toFixed(6)},${lon.toFixed(6)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-800 font-semibold text-[11px] inline-flex items-center gap-1 hover:bg-emerald-50"
+                      >
+                        <MapPin className="w-3 h-3" />
+                        <span>Google Maps</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                      <a
+                        href={`https://yandex.com/maps/?pt=${lon.toFixed(6)},${lat.toFixed(6)}&z=16&l=map`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-[#5B2E10] font-semibold text-[11px] inline-flex items-center gap-1 hover:bg-amber-50"
+                      >
+                        <span>Yandex Maps</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    </div>
+                    <RealInteractiveMap
+                      mode="view"
+                      heightClass="h-[170px]"
+                      latitude={lat}
+                      longitude={lon}
+                      title={`Mijoz manzili (${selectedOrder.orderNumber})`}
+                      addressNote={selectedOrder.deliveryAddress}
+                    />
+                  </div>
+                );
+              })()}
               {selectedOrder.customerNote && (
                 <div className="text-[#3B1B0B] bg-white border border-[#E6DFD6] rounded-lg px-2.5 py-1.5">
                   <span className="font-semibold">Mijoz izohi:</span> {selectedOrder.customerNote}

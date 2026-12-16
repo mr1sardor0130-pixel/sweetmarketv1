@@ -85,7 +85,10 @@ import {
   recordFailedAuthAttempt,
   unblockSecurityIncidentByIdOrIp,
 } from "../lib/intrusionDefense.ts";
-import { deliverAdminChatReplyToCustomer } from "../lib/telegramFlows.ts";
+import {
+  deliverAdminChatReplyToCustomer,
+  promptCustomerLocationFromBot,
+} from "../lib/telegramFlows.ts";
 import {
   buildAdminTolovGoSummary,
   isTolovGoConfiguredAsync,
@@ -926,6 +929,8 @@ export function createAdminRouter() {
               : "Mehmon",
             customerTelegram: customer?.telegramUsername || null,
             customerTelegramId: customer?.telegramId || null,
+            customerLatitude: customer?.latitude ?? null,
+            customerLongitude: customer?.longitude ?? null,
           };
         });
 
@@ -1826,6 +1831,93 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Customer orders fetch error:", error);
       res.status(500).json({ error: "Mijoz buyurtmalarini yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/customers/:id/request-location-bot", async (req: AuthenticatedRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz mijoz ID." });
+      }
+      if (!isTelegramConfigured()) {
+        return res.status(400).json({ error: "Telegram bot sozlanmagan." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "Mijoz topilmadi." });
+      }
+      const cust = rows[0];
+      if (!cust.telegramId) {
+        return res.status(400).json({ error: "Bu mijozning Telegram ID hisobi ulanmagan." });
+      }
+      const orderIdRaw = Number(req.body?.orderId || 0);
+      await promptCustomerLocationFromBot({
+        chatId: cust.telegramId,
+        user: cust,
+        tgId: cust.telegramId,
+        applyToOrderId: Number.isInteger(orderIdRaw) && orderIdRaw > 0 ? orderIdRaw : null,
+      });
+      await logAudit(
+        req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+        "admin_requested_customer_location_bot",
+        "users",
+        cust.id,
+        orderIdRaw > 0 ? `Buyurtma #${orderIdRaw} uchun Telegram lokatsiya so'raldi` : "Mijozdan Telegram lokatsiya so'raldi"
+      );
+      res.json({
+        ok: true,
+        message: "Mijozga Telegram bot orqali lokatsiya yuborish so'rovi yuborildi!",
+      });
+    } catch (error: any) {
+      console.error("Request customer location error:", error);
+      res.status(500).json({ error: error?.message || "Botga so'rov yuborib bo'lmadi." });
+    }
+  });
+
+  router.post("/orders/:id/request-location-bot", async (req: AuthenticatedRequest, res) => {
+    try {
+      const orderId = Number(req.params.id);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz buyurtma ID." });
+      }
+      if (!isTelegramConfigured()) {
+        return res.status(400).json({ error: "Telegram bot sozlanmagan." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const oRows = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (!oRows.length) {
+        return res.status(404).json({ error: "Buyurtma topilmadi." });
+      }
+      const ord = oRows[0];
+      const uRows = await db.select().from(users).where(eq(users.id, ord.userId)).limit(1);
+      const cust = uRows[0];
+      if (!cust?.telegramId) {
+        return res.status(400).json({ error: "Buyurtma egasi Telegram botga ulanmagan." });
+      }
+      await promptCustomerLocationFromBot({
+        chatId: cust.telegramId,
+        user: cust,
+        tgId: cust.telegramId,
+        applyToOrderId: ord.id,
+      });
+      await logAudit(
+        req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+        "admin_requested_order_location_bot",
+        "orders",
+        ord.id,
+        `${ord.orderNumber}: mijozdan Telegram lokatsiya so'raldi`
+      );
+      res.json({
+        ok: true,
+        message: `${ord.orderNumber} buyurtmasi bo'yicha mijozga bot orqali lokatsiya so'rovi yuborildi!`,
+      });
+    } catch (error: any) {
+      console.error("Request order location error:", error);
+      res.status(500).json({ error: error?.message || "Botga so'rov yuborib bo'lmadi." });
     }
   });
 

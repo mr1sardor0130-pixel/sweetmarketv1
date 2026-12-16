@@ -46,6 +46,12 @@ import {
   isTolovGoConfiguredAsync,
 } from "./tolovgo.ts";
 import { validatePromoPreview, verifyPromoToken } from "./promoService.ts";
+import {
+  buildGoogleMapsUrl,
+  buildYandexMapsUrl,
+  extractCoordsFromAddress,
+  isValidLatLng,
+} from "./locationGeo.ts";
 
 export { validatePromoPreview };
 
@@ -67,6 +73,8 @@ export interface CreateOrderParams {
   promoCode?: string | null;
   promoToken?: string | null;
   deliveryAddress?: string | null;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
   phone?: string | null;
   paymentMethod?: string | null;
   customerNote?: string | null;
@@ -570,14 +578,37 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     pickup: "O'zim olib ketaman",
   };
 
+  const rawAddressInput =
+    typeof params.deliveryAddress === "string" ? params.deliveryAddress.trim() : "";
   deliveryAddress =
     deliverySpeed === "pickup"
-      ? typeof params.deliveryAddress === "string" && params.deliveryAddress.trim()
-        ? `O'zim olib ketaman (${params.deliveryAddress.trim().slice(0, 140)})`
+      ? rawAddressInput
+        ? `O'zim olib ketaman (${rawAddressInput.slice(0, 140)})`
         : "O'zim olib ketaman (Restoran manzilidan)"
-      : typeof params.deliveryAddress === "string" && params.deliveryAddress.trim()
-      ? params.deliveryAddress.trim().slice(0, 200)
+      : rawAddressInput
+      ? rawAddressInput.slice(0, 200)
       : user.address;
+
+  let resolvedDeliveryLatitude: number | null = null;
+  let resolvedDeliveryLongitude: number | null = null;
+  if (deliverySpeed !== "pickup") {
+    if (isValidLatLng(params.deliveryLatitude, params.deliveryLongitude)) {
+      resolvedDeliveryLatitude = Number(params.deliveryLatitude);
+      resolvedDeliveryLongitude = Number(params.deliveryLongitude);
+    } else {
+      const fromText = extractCoordsFromAddress(deliveryAddress);
+      if (fromText) {
+        resolvedDeliveryLatitude = fromText.latitude;
+        resolvedDeliveryLongitude = fromText.longitude;
+      } else if (
+        (!rawAddressInput || rawAddressInput === user.address) &&
+        isValidLatLng(user.latitude, user.longitude)
+      ) {
+        resolvedDeliveryLatitude = Number(user.latitude);
+        resolvedDeliveryLongitude = Number(user.longitude);
+      }
+    }
+  }
   const rawPhone =
     typeof params.phone === "string" && params.phone.trim() && params.phone.trim() !== "Kiritilmagan"
       ? params.phone.trim().slice(0, 32)
@@ -740,6 +771,8 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
       birthdayExtrasJson: extrasSummary.ids,
       birthdayExtrasTotal: extrasSummary.totalAmount,
       deliveryAddress,
+      deliveryLatitude: resolvedDeliveryLatitude,
+      deliveryLongitude: resolvedDeliveryLongitude,
       phone,
       customerNote,
       attachmentsJson: orderAttachments,
@@ -920,6 +953,8 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
         birthdayExtrasJson: extrasSummary.ids,
         birthdayExtrasTotal: extrasSummary.totalAmount,
         deliveryAddress,
+        deliveryLatitude: resolvedDeliveryLatitude,
+        deliveryLongitude: resolvedDeliveryLongitude,
         phone,
         customerNote,
         attachmentsJson: orderAttachments,
@@ -933,14 +968,21 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
     throw err;
   }
 
-  await db
-    .update(users)
-    .set({
-      phone: phone || user.phone,
-      address: deliverySpeed === "pickup" ? user.address : deliveryAddress,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, userId));
+  const userLocUpdate: Record<string, unknown> = {
+    phone: phone || user.phone,
+    address: deliverySpeed === "pickup" ? user.address : deliveryAddress,
+    updatedAt: new Date(),
+  };
+  if (
+    deliverySpeed !== "pickup" &&
+    resolvedDeliveryLatitude != null &&
+    resolvedDeliveryLongitude != null
+  ) {
+    userLocUpdate.latitude = resolvedDeliveryLatitude;
+    userLocUpdate.longitude = resolvedDeliveryLongitude;
+    userLocUpdate.locationUpdatedAt = new Date();
+  }
+  await db.update(users).set(userLocUpdate).where(eq(users.id, userId));
 
   let finalBonus = authoritativeBonus;
   const rewardRes = await awardOrderCompletionRewards(createdOrder.id);
@@ -1052,6 +1094,19 @@ async function dispatchOrderConfirmationNotifications(params: {
   const totalReward =
     Number(createdOrder.cashbackAwarded || 0) + Number(createdOrder.pickupBonusAwarded || 0);
 
+  const orderCoords =
+    createdOrder.deliverySpeed !== "pickup"
+      ? isValidLatLng(createdOrder.deliveryLatitude, createdOrder.deliveryLongitude)
+        ? {
+            latitude: Number(createdOrder.deliveryLatitude),
+            longitude: Number(createdOrder.deliveryLongitude),
+          }
+        : extractCoordsFromAddress(createdOrder.deliveryAddress)
+      : null;
+  const mapsLinksHtml = orderCoords
+    ? `\n🗺 <a href="${buildGoogleMapsUrl(orderCoords.latitude, orderCoords.longitude)}">Google Maps</a> · <a href="${buildYandexMapsUrl(orderCoords.latitude, orderCoords.longitude)}">Yandex Maps</a>`
+    : "";
+
   if (user.telegramId) {
     const lines = parsedItems.map(
       (i) =>
@@ -1083,7 +1138,7 @@ async function dispatchOrderConfirmationNotifications(params: {
 
     const sent = await sendTelegramMessage(
       user.telegramId,
-      `✅ <b>To'lov tasdiqlandi va buyurtma saqlandi: ${escapeTelegramHtml(createdOrder.orderNumber)}</b>\n\n${lines.join("\n")}\n\n🚚 <b>Usul (${escapeTelegramHtml(speedLabels[createdOrder.deliverySpeed] || createdOrder.deliverySpeed)}):</b> ${createdOrder.deliveryFee === 0 ? "Bepul (0 so'm)" : createdOrder.deliveryFee.toLocaleString() + " so'm"}\n🛡 <b>Xizmat haqi:</b> ${createdOrder.serviceFee.toLocaleString()} so'm${receiptExtra ? "\n" + receiptExtra : ""}\n💳 <b>To'lov:</b> ${escapeTelegramHtml(createdOrder.paymentMethod)} (To'langan)\n💰 <b>Jami:</b> ${createdOrder.totalAmount.toLocaleString()} so'm\n📍 <b>Manzil:</b> ${escapeTelegramHtml(createdOrder.deliveryAddress)}`
+      `✅ <b>To'lov tasdiqlandi va buyurtma saqlandi: ${escapeTelegramHtml(createdOrder.orderNumber)}</b>\n\n${lines.join("\n")}\n\n🚚 <b>Usul (${escapeTelegramHtml(speedLabels[createdOrder.deliverySpeed] || createdOrder.deliverySpeed)}):</b> ${createdOrder.deliveryFee === 0 ? "Bepul (0 so'm)" : createdOrder.deliveryFee.toLocaleString() + " so'm"}\n🛡 <b>Xizmat haqi:</b> ${createdOrder.serviceFee.toLocaleString()} so'm${receiptExtra ? "\n" + receiptExtra : ""}\n💳 <b>To'lov:</b> ${escapeTelegramHtml(createdOrder.paymentMethod)} (To'langan)\n💰 <b>Jami:</b> ${createdOrder.totalAmount.toLocaleString()} so'm\n📍 <b>Manzil:</b> ${escapeTelegramHtml(createdOrder.deliveryAddress)}${mapsLinksHtml}`
     ).catch(() => null);
 
     if (sent) {
@@ -1121,10 +1176,25 @@ async function dispatchOrderConfirmationNotifications(params: {
       ? `\n🕯 Qo'shimchalar: <b>${escapeTelegramHtml(extrasSummary.labels.join(", "))}</b>`
       : "";
 
+  const partnerMapButtons = orderCoords
+    ? [
+        [
+          {
+            text: "🗺 Google Maps",
+            url: buildGoogleMapsUrl(orderCoords.latitude, orderCoords.longitude),
+          },
+          {
+            text: "📍 Yandex Maps",
+            url: buildYandexMapsUrl(orderCoords.latitude, orderCoords.longitude),
+          },
+        ],
+      ]
+    : [];
+
   if (partnerChatId) {
     await sendTelegramMessage(
       partnerChatId,
-      `🔔 <b>Yangi to'langan buyurtma ${escapeTelegramHtml(createdOrder.orderNumber)}!</b>\n🏪 ${escapeTelegramHtml(restRows[0].name)}\n👤 Mijoz: ${escapeTelegramHtml(user.firstName)} (${escapeTelegramHtml(createdOrder.phone || "Raqamsiz")})\n🚚 Usul: ${escapeTelegramHtml(speedLabels[createdOrder.deliverySpeed] || createdOrder.deliverySpeed)}${scheduleLine}${inscriptionLine}${extrasLine}${attachmentLine}\n💰 Jami: <b>${createdOrder.totalAmount.toLocaleString()} so'm</b> (${escapeTelegramHtml(createdOrder.paymentMethod)} · To'langan ✅)\n📍 ${escapeTelegramHtml(createdOrder.deliveryAddress)}`,
+      `🔔 <b>Yangi to'langan buyurtma ${escapeTelegramHtml(createdOrder.orderNumber)}!</b>\n🏪 ${escapeTelegramHtml(restRows[0].name)}\n👤 Mijoz: ${escapeTelegramHtml(user.firstName)} (${escapeTelegramHtml(createdOrder.phone || "Raqamsiz")})\n🚚 Usul: ${escapeTelegramHtml(speedLabels[createdOrder.deliverySpeed] || createdOrder.deliverySpeed)}${scheduleLine}${inscriptionLine}${extrasLine}${attachmentLine}\n💰 Jami: <b>${createdOrder.totalAmount.toLocaleString()} so'm</b> (${escapeTelegramHtml(createdOrder.paymentMethod)} · To'langan ✅)\n📍 ${escapeTelegramHtml(createdOrder.deliveryAddress)}${mapsLinksHtml}`,
       {
         reply_markup: {
           inline_keyboard: [
@@ -1138,6 +1208,7 @@ async function dispatchOrderConfirmationNotifications(params: {
                 callback_data: `partner_order_status:${createdOrder.id}:delivering`,
               },
             ],
+            ...partnerMapButtons,
           ],
         },
       }
@@ -1867,6 +1938,8 @@ export async function verifyAndFinalizeTolovGoPayment(params: {
           : [],
         birthdayExtrasTotal: session.birthdayExtrasTotal,
         deliveryAddress: session.deliveryAddress,
+        deliveryLatitude: session.deliveryLatitude ?? null,
+        deliveryLongitude: session.deliveryLongitude ?? null,
         phone: session.phone ?? null,
         customerNote: session.customerNote ?? null,
         adminNote: stockNotes.length ? `Eslatma: ${stockNotes.join("; ")}` : null,
@@ -1887,13 +1960,22 @@ export async function verifyAndFinalizeTolovGoPayment(params: {
       .where(eq(checkoutSessions.id, session.id));
 
     await db.delete(cartItems).where(eq(cartItems.userId, session.userId));
+    const userSessionLocUpdate: Record<string, unknown> = {
+      phone: session.phone || user.phone,
+      address: session.deliverySpeed === "pickup" ? user.address : session.deliveryAddress,
+      updatedAt: new Date(),
+    };
+    if (
+      session.deliverySpeed !== "pickup" &&
+      isValidLatLng(session.deliveryLatitude, session.deliveryLongitude)
+    ) {
+      userSessionLocUpdate.latitude = Number(session.deliveryLatitude);
+      userSessionLocUpdate.longitude = Number(session.deliveryLongitude);
+      userSessionLocUpdate.locationUpdatedAt = new Date();
+    }
     await db
       .update(users)
-      .set({
-        phone: session.phone || user.phone,
-        address: session.deliverySpeed === "pickup" ? user.address : session.deliveryAddress,
-        updatedAt: new Date(),
-      })
+      .set(userSessionLocUpdate)
       .where(eq(users.id, session.userId));
 
     const rewardRes = await awardOrderCompletionRewards(createdOrder.id);
