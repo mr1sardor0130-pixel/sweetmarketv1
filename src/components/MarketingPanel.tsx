@@ -103,6 +103,7 @@ export default function MarketingPanel({
   const [periodDays, setPeriodDays] = useState<7 | 30 | 90 | 365>(30);
   const [loadingDash, setLoadingDash] = useState(false);
   const [dashboard, setDashboard] = useState<any>(null);
+  const [dashError, setDashError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [hoverDayIdx, setHoverDayIdx] = useState<number | null>(null);
 
@@ -232,11 +233,13 @@ export default function MarketingPanel({
   const loadDashboard = useCallback(
     async (daysArg = periodDays) => {
       setLoadingDash(true);
+      setDashError(null);
       try {
         const data = await apiFetch(`/api/marketing/dashboard?days=${daysArg}`);
         setDashboard(data);
         setAuthenticated(true);
       } catch (err: any) {
+        setDashError(err.message || "Ma'lumotlarni yuklab bo'lmadi.");
         setAuthError(err.message);
       } finally {
         setLoadingDash(false);
@@ -371,7 +374,7 @@ export default function MarketingPanel({
       if (prodShopId !== "all" && String(p.restaurantId || "") !== prodShopId) return false;
       if (prodFilterFlag === "active" && (!p.isActive || p.isDraft)) return false;
       if (prodFilterFlag === "special" && !p.isSpecialOffer) return false;
-      if (prodFilterFlag === "zero_sales" && p.effectiveUnits > 0) return false;
+      if (prodFilterFlag === "zero_sales" && p.unitsSold > 0) return false;
       if (prodFilterFlag === "low_stock" && (p.stock > 5 || !p.isActive)) return false;
       if (prodFilterFlag === "draft" && p.isActive && !p.isDraft) return false;
       if (q) {
@@ -382,11 +385,11 @@ export default function MarketingPanel({
     });
 
     filtered.sort((a, b) => {
-      if (prodSort === "revenue_desc") return b.estimatedRevenue - a.estimatedRevenue;
+      if (prodSort === "revenue_desc") return b.actualRevenue - a.actualRevenue;
       if (prodSort === "favs_desc") return b.favoritesCount - a.favoritesCount;
       if (prodSort === "price_desc") return b.price - a.price;
       if (prodSort === "stock_asc") return a.stock - b.stock;
-      return b.effectiveUnits - a.effectiveUnits || b.estimatedRevenue - a.estimatedRevenue;
+      return b.unitsSold - a.unitsSold || b.actualRevenue - a.actualRevenue;
     });
 
     return filtered;
@@ -396,7 +399,7 @@ export default function MarketingPanel({
     const list = Array.isArray(dashboard?.products) ? [...dashboard.products] : [];
     return list
       .filter((p) => p.isActive)
-      .sort((a, b) => b.effectiveUnits - a.effectiveUnits || b.estimatedRevenue - a.estimatedRevenue)
+      .sort((a, b) => b.unitsSold - a.unitsSold || b.actualRevenue - a.actualRevenue || b.favoritesCount - a.favoritesCount)
       .slice(0, 8);
   }, [dashboard?.products]);
 
@@ -407,9 +410,9 @@ export default function MarketingPanel({
         (p) =>
           p.isActive &&
           !p.isDraft &&
-          (p.effectiveUnits === 0 || (p.favoritesCount >= 1 && p.effectiveUnits < 3) || p.stock <= 5)
+          (p.unitsSold === 0 || (p.favoritesCount >= 1 && p.unitsSold < 3) || p.stock <= 5)
       )
-      .sort((a, b) => b.favoritesCount - a.favoritesCount || a.effectiveUnits - b.effectiveUnits)
+      .sort((a, b) => b.favoritesCount - a.favoritesCount || a.unitsSold - b.unitsSold)
       .slice(0, 8);
   }, [dashboard?.products]);
 
@@ -793,6 +796,12 @@ export default function MarketingPanel({
             </button>
           </div>
 
+          {authStatus && authStatus.dbConnected === false && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium leading-relaxed">
+              Ma&apos;lumotlar bazasi ulanmagan. Marketing dashboard demo ma&apos;lumot ko&apos;rsatmaydi — faqat real bazadagi ma&apos;lumotlar bilan ishlaydi.
+            </div>
+          )}
+
           {authError && (
             <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
               {authError}
@@ -1116,6 +1125,19 @@ export default function MarketingPanel({
 
         {/* Scrollable Workspace Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto space-y-6">
+          {dashError && (
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-rose-800 font-medium">{dashError}</div>
+              <button
+                type="button"
+                onClick={() => loadDashboard(periodDays)}
+                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                Qayta yuklash
+              </button>
+            </div>
+          )}
+
           {/* =============================================================== */}
           {/* 1. OVERVIEW: GIANT PRODUCT & GROWTH ANALYTICS                    */}
           {/* =============================================================== */}
@@ -1260,9 +1282,15 @@ export default function MarketingPanel({
                     )}
                   </div>
 
-                  {dailySeries.length === 0 ? (
-                    <div className="h-56 flex items-center justify-center text-xs text-slate-400">
-                      Hozircha kunlik grafik ma&apos;lumotlari yo&apos;q
+                  {dailySeries.length === 0 || dailySeries.every((d) => d.revenue === 0 && d.ordersCount === 0) ? (
+                    <div className="h-56 flex flex-col items-center justify-center text-center px-4">
+                      <BarChart3 className="w-7 h-7 text-slate-300 mb-2" />
+                      <p className="text-xs font-semibold text-slate-700">
+                        Tanlangan davrda real buyurtmalar hali qayd etilmagan
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Mijozlar buyurtma berishi bilan kunlik tushum va dona statistikasi avtomatik aks etadi
+                      </p>
                     </div>
                   ) : (
                     <div className="pt-6">
@@ -1312,26 +1340,32 @@ export default function MarketingPanel({
                     </span>
                   </div>
                   <div className="mt-4 space-y-3.5 overflow-y-auto max-h-64 pr-1">
-                    {(dashboard?.categoryBreakdown || []).slice(0, 8).map((cat: any) => (
-                      <div key={cat.name} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs gap-2">
-                          <span className="font-semibold text-slate-800 truncate">{cat.name}</span>
-                          <span className="font-mono text-slate-600 tabular-nums shrink-0">
-                            {cat.sharePct}% · {formatCompactUZS(cat.revenue)}
-                          </span>
-                        </div>
-                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            style={{ width: `${Math.max(cat.sharePct, cat.productCount > 0 ? 4 : 0)}%` }}
-                            className="h-full bg-slate-900 rounded-full"
-                          />
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
-                          <span>{cat.activeCount} faol mahsulot</span>
-                          <span>{cat.unitsSold} dona sotilgan</span>
-                        </div>
+                    {(dashboard?.categoryBreakdown || []).length === 0 ? (
+                      <div className="py-12 text-center text-xs text-slate-400">
+                        Kategoriyalar topilmadi
                       </div>
-                    ))}
+                    ) : (
+                      (dashboard?.categoryBreakdown || []).slice(0, 8).map((cat: any) => (
+                        <div key={cat.name} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs gap-2">
+                            <span className="font-semibold text-slate-800 truncate">{cat.name}</span>
+                            <span className="font-mono text-slate-600 tabular-nums shrink-0">
+                              {cat.sharePct}% · {formatCompactUZS(cat.revenue)}
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              style={{ width: `${cat.revenue > 0 ? Math.max(cat.sharePct, 4) : 0}%` }}
+                              className="h-full bg-slate-900 rounded-full"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
+                            <span>{cat.activeCount} faol mahsulot</span>
+                            <span>{cat.unitsSold} dona sotilgan</span>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               </div>
@@ -1382,10 +1416,10 @@ export default function MarketingPanel({
                           <div className="flex items-center gap-4 shrink-0">
                             <div className="text-right font-mono tabular-nums">
                               <div className="text-xs font-bold text-slate-900">
-                                {p.effectiveUnits} ta
+                                {p.unitsSold} ta
                               </div>
                               <div className="text-[11px] text-slate-500">
-                                {formatCompactUZS(p.estimatedRevenue)}
+                                {formatCompactUZS(p.actualRevenue)}
                               </div>
                             </div>
                             <button
@@ -1445,7 +1479,7 @@ export default function MarketingPanel({
                             <div className="min-w-0">
                               <div className="text-xs font-semibold text-slate-900 truncate">{p.name}</div>
                               <div className="text-[11px] font-mono tabular-nums flex items-center gap-2 text-slate-500">
-                                {p.effectiveUnits === 0 && (
+                                {p.unitsSold === 0 && (
                                   <span className="text-amber-700 font-semibold">0 sotuv</span>
                                 )}
                                 {p.stock <= 5 && (
@@ -1708,9 +1742,9 @@ export default function MarketingPanel({
                               </span>
                             </td>
                             <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                              <div className="font-semibold text-slate-900">{p.effectiveUnits} ta</div>
+                              <div className="font-semibold text-slate-900">{p.unitsSold} ta</div>
                               <div className="text-[11px] text-slate-500">
-                                {formatCompactUZS(p.estimatedRevenue)}
+                                {formatCompactUZS(p.actualRevenue)}
                               </div>
                             </td>
                             <td className="px-4 py-2.5 text-center font-mono tabular-nums text-slate-700">

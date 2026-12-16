@@ -74,6 +74,11 @@ function isAdminRole(role?: string | null, isMasterAdmin?: boolean, telegramId?:
   );
 }
 
+function isCancelledOrderStatus(status: unknown): boolean {
+  const norm = String(status || "").trim().toLowerCase();
+  return norm === "cancelled" || norm === "canceled" || norm === "bekor qilindi";
+}
+
 async function logMarketingAudit(
   actor: string,
   action: string,
@@ -648,11 +653,23 @@ export function createMarketingRouter() {
   // =========================================================================
   router.use(requireMarketingAccess);
 
-  // Giant Marketing Dashboard Payload
+  // Giant Marketing Dashboard Payload (Strictly Live PostgreSQL Data — Zero Demo/Estimated Values)
   router.get("/dashboard", async (req: AuthenticatedRequest, res) => {
     try {
       setNoStoreHeaders(res);
-      await ensureDatabaseReady();
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({
+          dbConnected: false,
+          error: "Neon ma'lumotlar bazasi ulanmagan. Marketing dashboard faqat real bazadagi ma'lumotlar bilan ishlaydi.",
+        });
+      }
+      const dbReady = await ensureDatabaseReady();
+      if (!dbReady) {
+        return res.status(503).json({
+          dbConnected: false,
+          error: "Ma'lumotlar bazasi tayyor emas.",
+        });
+      }
       const db = getDb();
 
       const rawDays = Number(req.query.days || 30);
@@ -711,7 +728,7 @@ export function createMarketingRouter() {
         db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(40),
       ]);
 
-      const nonCancelledOrders = allOrders.filter((o) => o.status !== "Bekor qilindi");
+      const nonCancelledOrders = allOrders.filter((o) => !isCancelledOrderStatus(o.status));
       const periodOrders = nonCancelledOrders.filter((o) => new Date(o.createdAt).getTime() >= periodStartMs);
       const prevPeriodOrders = nonCancelledOrders.filter((o) => {
         const ts = new Date(o.createdAt).getTime();
@@ -733,21 +750,20 @@ export function createMarketingRouter() {
         0
       );
       const avgOrderValue =
-        periodOrders.length > 0
-          ? Math.round(periodRevenue / periodOrders.length)
-          : nonCancelledOrders.length > 0
-          ? Math.round(totalRevenue / nonCancelledOrders.length)
-          : 0;
+        periodOrders.length > 0 ? Math.round(periodRevenue / periodOrders.length) : 0;
 
-      // Aggregate per-product sales & revenue from actual non-cancelled orders + product.salesCount
+      // Aggregate per-product units & revenue strictly from real non-cancelled orders
       const productOrderUnits = new Map<number, number>();
       const productOrderRevenue = new Map<number, number>();
       const periodProductUnits = new Map<number, number>();
       const userOrderCount = new Map<number, number>();
 
-      // Daily timeline buckets (up to 30 bars cleanly or full periodDays up to 30 points)
+      // Daily timeline buckets (up to 30 bars cleanly)
       const chartDays = Math.min(periodDays, 30);
-      const dailyMap = new Map<string, { date: string; label: string; ordersCount: number; revenue: number; unitsSold: number; promoOrdersCount: number }>();
+      const dailyMap = new Map<
+        string,
+        { date: string; label: string; ordersCount: number; revenue: number; unitsSold: number; promoOrdersCount: number }
+      >();
       for (let i = chartDays - 1; i >= 0; i--) {
         const d = new Date(now - i * 24 * 60 * 60 * 1000);
         const key = d.toISOString().slice(0, 10);
@@ -774,7 +790,8 @@ export function createMarketingRouter() {
 
         for (const item of items) {
           const qty = Math.max(0, Number(item.quantity || 1));
-          const rev = qty * Math.max(0, Number(item.unitPrice || 0));
+          const rawUnitPrice = Number((item as { unitPrice?: unknown; price?: unknown }).unitPrice ?? (item as { price?: unknown }).price ?? 0);
+          const rev = qty * (Number.isFinite(rawUnitPrice) ? Math.max(0, rawUnitPrice) : 0);
           totalOrderUnits += qty;
           if (isInPeriod) periodUnitsSold += qty;
           if (bucket) bucket.unitsSold += qty;
@@ -810,12 +827,10 @@ export function createMarketingRouter() {
 
       const restaurantMap = new Map(allRestaurants.map((r) => [r.id, r]));
 
-      // Enrich every product cleanly (hide raw partner cost from non-admin marketers)
+      // Enrich every product cleanly strictly from real DB records (hide raw partner cost from non-admin marketers)
       const enrichedProducts = allProducts.map((p) => {
-        const ordUnits = productOrderUnits.get(p.id) || 0;
-        const effectiveUnits = Math.max(Number(p.salesCount || 0), ordUnits);
-        const ordRev = productOrderRevenue.get(p.id) || 0;
-        const estimatedRevenue = ordRev > 0 ? ordRev : effectiveUnits * Number(p.price || 0);
+        const unitsSold = productOrderUnits.get(p.id) || 0;
+        const actualRevenue = productOrderRevenue.get(p.id) || 0;
         const favCount = favCountByProduct.get(p.id) || 0;
         const revStats = reviewsByProduct.get(p.id);
         const shop = p.restaurantId ? restaurantMap.get(p.restaurantId) : null;
@@ -824,8 +839,8 @@ export function createMarketingRouter() {
         if (p.isDraft || !p.isActive) statusFlag = "draft";
         else if (Number(p.stock || 0) <= 0) statusFlag = "out_of_stock";
         else if (Number(p.stock || 0) <= 5) statusFlag = "low_stock";
-        else if (effectiveUnits === 0) statusFlag = "zero_sales";
-        else if (effectiveUnits >= 10 || p.isSpecialOffer) statusFlag = "star";
+        else if (unitsSold === 0) statusFlag = "zero_sales";
+        else if (unitsSold >= 10 || p.isSpecialOffer) statusFlag = "star";
 
         return {
           id: p.id,
@@ -853,12 +868,13 @@ export function createMarketingRouter() {
           tags: Array.isArray(p.tags) ? p.tags : [],
           stock: p.stock,
           salesCount: p.salesCount,
-          effectiveUnits,
+          unitsSold,
           periodUnits: periodProductUnits.get(p.id) || 0,
-          estimatedRevenue,
+          actualRevenue,
           favoritesCount: favCount,
           reviewsCount: revStats?.count || 0,
-          avgReviewRating: revStats && revStats.count > 0 ? Number((revStats.sum / revStats.count).toFixed(1)) : Number(p.rating || 4.9),
+          avgReviewRating:
+            revStats && revStats.count > 0 ? Number((revStats.sum / revStats.count).toFixed(1)) : null,
           targetGender: p.targetGender,
           targetRecipients: Array.isArray(p.targetRecipients) ? p.targetRecipients : ["all"],
           isActive: p.isActive,
@@ -896,8 +912,8 @@ export function createMarketingRouter() {
         };
         cur.productCount += 1;
         if (p.isActive && !p.isDraft) cur.activeCount += 1;
-        cur.unitsSold += p.effectiveUnits;
-        cur.revenue += p.estimatedRevenue;
+        cur.unitsSold += p.unitsSold;
+        cur.revenue += p.actualRevenue;
         cur.favoritesCount += p.favoritesCount;
         catStatsMap.set(key, cur);
       }
@@ -952,22 +968,22 @@ export function createMarketingRouter() {
           s.productCount += 1;
           if (p.isActive && !p.isDraft) s.activeProductCount += 1;
           if (p.isSpecialOffer) s.specialOfferCount += 1;
-          s.unitsSold += p.effectiveUnits;
-          s.revenue += p.estimatedRevenue;
+          s.unitsSold += p.unitsSold;
+          s.revenue += p.actualRevenue;
         }
       }
       const shopLeaderboard = Array.from(shopStatsMap.values()).sort(
         (a, b) => b.revenue - a.revenue || b.unitsSold - a.unitsSold || b.productCount - a.productCount
       );
 
-      // Promo metrics
+      // Promo metrics strictly from promo_redemptions table
       const promoRedemptionCounts = new Map<number, number>();
       for (const red of allRedemptions) {
         promoRedemptionCounts.set(red.promoId, (promoRedemptionCounts.get(red.promoId) || 0) + 1);
       }
       const promosEnriched = allPromos.map((pr) => ({
         ...pr,
-        redemptionsCount: Math.max(Number(pr.usedCount || 0), promoRedemptionCounts.get(pr.id) || 0),
+        redemptionsCount: promoRedemptionCounts.get(pr.id) || 0,
       }));
 
       // Audience & customer segment insights
@@ -1017,8 +1033,6 @@ export function createMarketingRouter() {
         )
         .slice(0, 15);
 
-      const totalUnitsCatalog = enrichedProducts.reduce((s, p) => s + p.effectiveUnits, 0);
-
       // Admin-only team view
       const staffMembers = callerIsAdmin
         ? allUsers
@@ -1052,6 +1066,9 @@ export function createMarketingRouter() {
         : [];
 
       res.json({
+        dbConnected: true,
+        dataSource: "neon_postgres_live",
+        generatedAt: new Date().toISOString(),
         viewer: {
           userId: req.auth?.userId || 0,
           role: req.auth?.role || "marketer",
@@ -1070,7 +1087,7 @@ export function createMarketingRouter() {
           totalOrders: nonCancelledOrders.length,
           periodOrdersCount: periodOrders.length,
           avgOrderValue,
-          totalUnitsSold: Math.max(totalOrderUnits, totalUnitsCatalog),
+          totalUnitsSold: totalOrderUnits,
           periodUnitsSold,
           totalProducts: enrichedProducts.length,
           activeProducts: enrichedProducts.filter((p) => p.isActive && !p.isDraft).length,
@@ -1078,7 +1095,7 @@ export function createMarketingRouter() {
           specialOfferProducts: enrichedProducts.filter((p) => p.isSpecialOffer && p.isActive).length,
           outOfStockProducts: enrichedProducts.filter((p) => p.stock <= 0 && p.isActive).length,
           lowStockProducts: enrichedProducts.filter((p) => p.stock > 0 && p.stock <= 5 && p.isActive).length,
-          zeroSalesProducts: enrichedProducts.filter((p) => p.effectiveUnits === 0 && p.isActive).length,
+          zeroSalesProducts: enrichedProducts.filter((p) => p.unitsSold === 0 && p.isActive).length,
           activePromosCount: promosEnriched.filter((p) => p.isActive).length,
           promoRedemptionsCount: allRedemptions.length,
           totalPromoDiscountGiven,
@@ -1583,7 +1600,7 @@ export function createMarketingRouter() {
 
       const orderCounts = new Map<number, number>();
       for (const o of allOrders) {
-        if (o.status !== "Bekor qilindi") {
+        if (!isCancelledOrderStatus(o.status)) {
           orderCounts.set(o.userId, (orderCounts.get(o.userId) || 0) + 1);
         }
       }
