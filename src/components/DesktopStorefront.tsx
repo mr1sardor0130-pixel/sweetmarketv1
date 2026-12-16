@@ -23,6 +23,7 @@ import {
   Loader2,
   LogOut,
   MapPin,
+  Megaphone,
   Minus,
   Package,
   Paperclip,
@@ -252,6 +253,7 @@ export interface DesktopStorefrontProps {
   isTelegramVerified: boolean;
   userRole: string;
   canAccessAdmin: boolean;
+  canAccessMarketing: boolean;
   isMasterAdmin: boolean;
   isRestaurantPartner: boolean;
   telegramUsername: string | null;
@@ -304,6 +306,7 @@ export interface DesktopStorefrontProps {
   onOrderCakeForFriend: (friendName: string) => void;
   openPartnerPortal: () => void;
   openAdminPanel: () => void;
+  openMarketingPanel: () => void;
   onLogout: () => void;
   onRefreshBootstrap: () => void;
   onRedeemBannerPromo: (bannerId: number) => void;
@@ -476,6 +479,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     isTelegramVerified,
     userRole,
     canAccessAdmin,
+    canAccessMarketing,
     isMasterAdmin,
     isRestaurantPartner,
     telegramUsername,
@@ -520,6 +524,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     onOrderCakeForFriend,
     openPartnerPortal,
     openAdminPanel,
+    openMarketingPanel,
     onLogout,
     onRefreshBootstrap,
     onRedeemBannerPromo,
@@ -1438,6 +1443,16 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                 >
                   <Store className="w-3.5 h-3.5" />
                   <span>Restoran Kabineti</span>
+                </button>
+              )}
+              {canAccessMarketing && (
+                <button
+                  type="button"
+                  onClick={openMarketingPanel}
+                  className="inline-flex items-center gap-1.5 text-amber-200 hover:text-white font-semibold cursor-pointer transition"
+                >
+                  <Megaphone className="w-3.5 h-3.5" />
+                  <span>Marketing Hub</span>
                 </button>
               )}
               {canAccessAdmin && (
@@ -3805,6 +3820,25 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       </div>
                     </div>
                     <ExternalLink className="w-4 h-4" />
+                  </button>
+                )}
+
+                {canAccessMarketing && (
+                  <button
+                    type="button"
+                    onClick={openMarketingPanel}
+                    className="w-full p-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white flex items-center justify-between cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-3 text-left">
+                      <Megaphone className="w-5 h-5 text-amber-400" />
+                      <div>
+                        <p className="text-[14px] font-bold">Marketing &amp; Growth Hub</p>
+                        <p className="text-[12px] text-slate-300">
+                          Mahsulotlar analitikasi, bannerlar, promokod va Telegram kampaniya
+                        </p>
+                      </div>
+                    </div>
+                    <ExternalLink className="w-4 h-4 text-amber-400" />
                   </button>
                 )}
 

@@ -122,24 +122,35 @@ import {
 } from "../lib/telegram.ts";
 import { resolveOriginFromSeoRequest } from "../lib/serverSeo.ts";
 import { createAdminRouter } from "./adminRoutes.ts";
+import { createMarketingRouter } from "./marketingRoutes.ts";
 import { createPartnerRouter } from "./partnerRoutes.ts";
 import { createV1ApiRouter } from "./v1ApiRoutes.ts";
 
-function getAdminAccessFlags(user: any): { canAccessAdmin: boolean; isMasterAdmin: boolean } {
+function getAdminAccessFlags(user: any): {
+  canAccessAdmin: boolean;
+  canAccessMarketing: boolean;
+  isMasterAdmin: boolean;
+} {
   if (!user || user.isBlocked) {
-    return { canAccessAdmin: false, isMasterAdmin: false };
+    return { canAccessAdmin: false, canAccessMarketing: false, isMasterAdmin: false };
   }
   const envIds = getEnvAdminTelegramIds();
   const matchesEnvId = isEnvAdminTelegramId(user.telegramId);
   const isMasterAdmin = Boolean(user.isMasterAdmin || matchesEnvId);
   const isDbAdmin = user.role === "admin" || user.role === "manager";
   const canAccessAdmin = envIds.length > 0 ? matchesEnvId || isDbAdmin : isDbAdmin;
-  return { canAccessAdmin, isMasterAdmin };
+  const canAccessMarketing = canAccessAdmin || user.role === "marketer";
+  return { canAccessAdmin, canAccessMarketing, isMasterAdmin };
 }
 
 function sanitizeUser(user: any) {
   if (!user) return null;
-  const { totpSecret: _totpSecret, authCode: _authCode, ...safe } = user;
+  const {
+    totpSecret: _totpSecret,
+    authCode: _authCode,
+    staffPasswordHash: _staffPasswordHash,
+    ...safe
+  } = user;
   return safe;
 }
 
@@ -297,6 +308,9 @@ export function createApiApp() {
   // Mount Admin Panel API router
   app.use("/api/admin", createAdminRouter());
 
+  // Mount Dedicated Marketing Dashboard API router (Admin + Marketer RBAC)
+  app.use("/api/marketing", createMarketingRouter());
+
   // Mount Dedicated Partner Restaurant Portal API router (cookie-authenticated)
   app.use("/api/partner/portal", createPartnerRouter());
 
@@ -366,6 +380,8 @@ export function createApiApp() {
           "Allow: /offer",
           "Disallow: /admin/",
           "Disallow: /admin$",
+          "Disallow: /marketing/",
+          "Disallow: /marketing$",
           "Disallow: /partner/",
           "Disallow: /partner$",
           "Disallow: /api/",
@@ -376,6 +392,8 @@ export function createApiApp() {
           "Allow: /product/",
           "Disallow: /admin/",
           "Disallow: /admin$",
+          "Disallow: /marketing/",
+          "Disallow: /marketing$",
           "Disallow: /partner/",
           "Disallow: /partner$",
           "Disallow: /api/",
@@ -643,6 +661,7 @@ export function createApiApp() {
           storeSettings: null,
           user: null,
           canAccessAdmin: false,
+          canAccessMarketing: false,
           isMasterAdmin: false,
           isRestaurantPartner: false,
           favoriteProductIds: [],
@@ -871,6 +890,7 @@ export function createApiApp() {
         storeSettings: sanitizeStoreSettingsForClient(canonicalStoreSettings),
         user: sanitizeUser(currentUser),
         canAccessAdmin: adminFlags.canAccessAdmin,
+        canAccessMarketing: adminFlags.canAccessMarketing,
         isMasterAdmin: adminFlags.isMasterAdmin,
         isRestaurantPartner,
         favoriteProductIds: favoriteIds,
@@ -1114,6 +1134,7 @@ export function createApiApp() {
         token,
         user: sanitizeUser(user),
         canAccessAdmin: false,
+        canAccessMarketing: false,
         isMasterAdmin: false,
       });
     } catch (error) {
@@ -1173,6 +1194,7 @@ export function createApiApp() {
         token,
         user: sanitizeUser(user),
         canAccessAdmin: flags.canAccessAdmin,
+        canAccessMarketing: flags.canAccessMarketing,
         isMasterAdmin: flags.isMasterAdmin,
       });
     } catch (error) {
@@ -1307,6 +1329,7 @@ export function createApiApp() {
             token,
             user: sanitizeUser(user),
             canAccessAdmin: flags.canAccessAdmin,
+            canAccessMarketing: flags.canAccessMarketing,
             isMasterAdmin: flags.isMasterAdmin,
           });
         }
@@ -1416,7 +1439,10 @@ export function createApiApp() {
         return res.status(400).json({ error: "Fayl va formati yuborilishi shart." });
       }
 
-      const isAdminActor = req.auth?.role === "admin" || req.auth?.role === "manager";
+      const isAdminActor =
+        req.auth?.role === "admin" ||
+        req.auth?.role === "manager" ||
+        req.auth?.role === "marketer";
       const ownerUserId = req.auth?.userId && req.auth.userId > 0 ? req.auth.userId : null;
       if (!ownerUserId && !isAdminActor) {
         return res.status(401).json({ error: "Fayl yuklash uchun avtorizatsiya talab qilinadi." });

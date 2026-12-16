@@ -24,7 +24,9 @@ export const users = pgTable("users", {
   authCode: text("auth_code"),
   bonusCoins: integer("bonus_coins").notNull().default(0),
   welcomeBonusClaimed: boolean("welcome_bonus_claimed").notNull().default(false),
-  role: text("role").notNull().default("customer"), // customer | admin | manager | courier
+  role: text("role").notNull().default("customer"), // customer | admin | manager | marketer | courier
+  staffUsername: text("staff_username").unique(),
+  staffPasswordHash: text("staff_password_hash"),
   isMasterAdmin: boolean("is_master_admin").notNull().default(false),
   totpSecret: text("totp_secret"),
   isTotpEnabled: boolean("is_totp_enabled").notNull().default(false),

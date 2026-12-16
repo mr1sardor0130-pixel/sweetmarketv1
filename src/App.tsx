@@ -52,8 +52,10 @@ import {
   X,
   Zap,
   BadgeCheck,
+  Megaphone,
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
+import MarketingPanel from "./components/MarketingPanel";
 import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
@@ -183,8 +185,14 @@ function isAdminLocation(): boolean {
   );
 }
 
+function isMarketingLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.pathname.startsWith("/marketing");
+}
+
 const RESERVED_TOP_SLUGS = new Set([
   "admin",
+  "marketing",
   "api",
   "assets",
   "src",
@@ -225,7 +233,7 @@ function getLegalDocFromLocation(): LegalDocKind | null {
 
 function getPartnerSlugFromLocation(): string | null {
   if (typeof window === "undefined") return null;
-  if (isAdminLocation() || isPartnerApplyLocation() || getLegalDocFromLocation()) return null;
+  if (isAdminLocation() || isMarketingLocation() || isPartnerApplyLocation() || getLegalDocFromLocation()) return null;
   const rawPath = window.location.pathname.replace(/\/+$/, "");
   if (!rawPath || rawPath === "/") return null;
 
@@ -293,6 +301,7 @@ export default function App() {
 
   const { isDesktop, isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
+  const [isMarketingMode, setIsMarketingMode] = useState<boolean>(isMarketingLocation);
   const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
   const [legalRoute, setLegalRoute] = useState<LegalDocKind | null>(getLegalDocFromLocation);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
@@ -393,6 +402,7 @@ export default function App() {
   const [isTelegramVerified, setIsTelegramVerified] = useState<boolean>(false);
   const [userRole, setUserRole] = useState<string>("customer");
   const [canAccessAdmin, setCanAccessAdmin] = useState<boolean>(false);
+  const [canAccessMarketing, setCanAccessMarketing] = useState<boolean>(false);
   const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(false);
   const [isRestaurantPartner, setIsRestaurantPartner] = useState<boolean>(false);
   const [telegramUsername, setTelegramUsername] = useState<string | null>(null);
@@ -544,14 +554,16 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       const nextAdmin = isAdminLocation();
+      const nextMarketing = isMarketingLocation();
       const nextPartnerApply = isPartnerApplyLocation();
       const nextLegal = getLegalDocFromLocation();
       const nextPartner = getPartnerSlugFromLocation();
       setIsAdminMode(nextAdmin);
+      setIsMarketingMode(nextMarketing);
       setIsPartnerApplyRoute(nextPartnerApply);
       setLegalRoute(nextLegal);
       setPartnerSlug(nextPartner);
-      if (!nextAdmin && !nextPartnerApply && !nextLegal && !nextPartner) {
+      if (!nextAdmin && !nextMarketing && !nextPartnerApply && !nextLegal && !nextPartner) {
         const parsed = parseStorefrontRouteFromLocation();
         if (parsed.tab === "product_detail" && parsed.productLookup) {
           pendingProductLookupRef.current = parsed.productLookup;
@@ -611,6 +623,7 @@ export default function App() {
     if (typeof window !== "undefined") {
       window.history.pushState({}, "", "/admin");
     }
+    setIsMarketingMode(false);
     setIsAdminMode(true);
   };
 
@@ -619,6 +632,23 @@ export default function App() {
       window.history.pushState({}, "", "/");
     }
     setIsAdminMode(false);
+    setPartnerSlug(null);
+    fetchBootstrap(authTokenRef.current);
+  };
+
+  const openMarketingPanel = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/marketing");
+    }
+    setIsAdminMode(false);
+    setIsMarketingMode(true);
+  };
+
+  const exitMarketingPanel = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/");
+    }
+    setIsMarketingMode(false);
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
   };
@@ -721,7 +751,7 @@ export default function App() {
 
   const syncBrowserPathForTab = (tab: string, replace = false) => {
     if (typeof window === "undefined") return;
-    if (isAdminMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     let nextPath = "/";
     if (tab === "search") {
       const matchedCat =
@@ -1033,6 +1063,7 @@ export default function App() {
       const data = await res.json();
       setDbConnected(Boolean(data.dbConnected));
       setCanAccessAdmin(Boolean(data.canAccessAdmin));
+      setCanAccessMarketing(Boolean(data.canAccessMarketing || data.canAccessAdmin));
       setIsMasterAdmin(Boolean(data.isMasterAdmin));
       setIsRestaurantPartner(Boolean(data.isRestaurantPartner));
       setTolovgoConfigured(Boolean(data.tolovgoConfigured));
@@ -1240,6 +1271,7 @@ export default function App() {
         !data.user.onboardingCompleted &&
         !onboardingPromptedRef.current &&
         !isAdminMode &&
+        !isMarketingMode &&
         !partnerSlug
       ) {
         const missingPhone =
@@ -1260,7 +1292,7 @@ export default function App() {
   };
 
   const silentLiveSync = async (manual = false) => {
-    if (isAdminMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     const now = Date.now();
     if (!manual && now - lastLiveSyncAtRef.current < 2200) return;
     lastLiveSyncAtRef.current = now;
@@ -1536,6 +1568,7 @@ export default function App() {
             const authData = await authRes.json();
             applyAuthenticatedUser(authData.user, authData.token);
             setCanAccessAdmin(Boolean(authData.canAccessAdmin));
+            setCanAccessMarketing(Boolean(authData.canAccessMarketing || authData.canAccessAdmin));
             setIsMasterAdmin(Boolean(authData.isMasterAdmin));
             resolvedToken = authData.token || null;
             await fetchBootstrap(resolvedToken);
@@ -1648,7 +1681,7 @@ export default function App() {
     );
 
   useEffect(() => {
-    if (isAdminMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     const intervalMs =
       activeTab === "ai_cake" ||
       activeTab === "orders" ||
@@ -1672,7 +1705,7 @@ export default function App() {
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [isAdminMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
+  }, [isAdminMode, isMarketingMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
 
   useEffect(() => {
     if (pendingProductLookupRef.current && productsList.length > 0) {
@@ -1727,6 +1760,17 @@ export default function App() {
         title: "Boshqaruv Paneli | SweetMarket",
         description: "SweetMarket administrator boshqaruv paneli.",
         canonicalPath: "/admin",
+        noindex: true,
+        jsonLd: null,
+      });
+      return;
+    }
+
+    if (isMarketingMode) {
+      applyPageSeo({
+        title: "Marketing & Growth Hub | SweetMarket",
+        description: "SweetMarket marketing va mahsulot analitikasi boshqaruv paneli.",
+        canonicalPath: "/marketing",
         noindex: true,
         jsonLd: null,
       });
@@ -1888,6 +1932,7 @@ export default function App() {
     });
   }, [
     isAdminMode,
+    isMarketingMode,
     isPartnerApplyRoute,
     partnerSlug,
     legalRoute,
@@ -1918,6 +1963,7 @@ export default function App() {
         if (data.status === "verified" && data.token && data.user) {
           applyAuthenticatedUser(data.user, data.token);
           setCanAccessAdmin(Boolean(data.canAccessAdmin));
+          setCanAccessMarketing(Boolean(data.canAccessMarketing || data.canAccessAdmin));
           setIsMasterAdmin(Boolean(data.isMasterAdmin));
           setShowTelegramAuthModal(false);
           setTelegramAuthSession(null);
@@ -1946,6 +1992,7 @@ export default function App() {
         if (data.status === "verified" && data.token && data.user) {
           applyAuthenticatedUser(data.user, data.token);
           setCanAccessAdmin(Boolean(data.canAccessAdmin));
+          setCanAccessMarketing(Boolean(data.canAccessMarketing || data.canAccessAdmin));
           setIsMasterAdmin(Boolean(data.isMasterAdmin));
           setTelegramContactSession(null);
           showToastMsg("Telegram Contact orqali raqamingiz ulandi!");
@@ -3657,7 +3704,24 @@ export default function App() {
     return (
       <>
         {gmpQuotaBanner}
-        <AdminPanel onExitAdmin={exitAdminPanel} initialStorefrontToken={authToken} />
+        <AdminPanel
+          onExitAdmin={exitAdminPanel}
+          onOpenMarketing={openMarketingPanel}
+          initialStorefrontToken={authToken}
+        />
+      </>
+    );
+  }
+
+  if (isMarketingMode) {
+    return (
+      <>
+        {gmpQuotaBanner}
+        <MarketingPanel
+          onExitMarketing={exitMarketingPanel}
+          onOpenAdmin={canAccessAdmin ? openAdminPanel : undefined}
+          initialStorefrontToken={authToken}
+        />
       </>
     );
   }
@@ -4438,6 +4502,7 @@ export default function App() {
           isTelegramVerified={isTelegramVerified}
           userRole={userRole}
           canAccessAdmin={canAccessAdmin}
+          canAccessMarketing={canAccessMarketing}
           isMasterAdmin={isMasterAdmin}
           isRestaurantPartner={isRestaurantPartner}
           telegramUsername={telegramUsername}
@@ -4485,6 +4550,7 @@ export default function App() {
           onOrderCakeForFriend={handleOrderCakeForFriend}
           openPartnerPortal={openPartnerPortal}
           openAdminPanel={openAdminPanel}
+          openMarketingPanel={openMarketingPanel}
           onLogout={handleLogout}
           onRefreshBootstrap={() => silentLiveSync(true)}
           onRedeemBannerPromo={(bannerId) => handleApplyBannerPromo(bannerId)}
@@ -4571,6 +4637,17 @@ export default function App() {
 
               {/* Top Icons: Admin CRM (admin-only), Buyurtmalarim & Sevimlilar */}
               <div className="flex items-center space-x-1.5 shrink-0 pt-0.5">
+                {canAccessMarketing && !canAccessAdmin && (
+                  <button
+                    type="button"
+                    onClick={openMarketingPanel}
+                    aria-label="Marketing Panel"
+                    className="px-2.5 sm:px-3 h-9 rounded-2xl active:scale-95 transition flex items-center space-x-1.5 bg-amber-300 text-[#4D2409] border border-amber-100 shadow-sm hover:bg-amber-200 cursor-pointer shrink-0"
+                  >
+                    <Megaphone className="w-3.5 h-3.5 shrink-0" />
+                    <span className="text-[11px] font-black whitespace-nowrap">Marketing</span>
+                  </button>
+                )}
                 {canAccessAdmin && (
                   <button
                     type="button"
@@ -7489,6 +7566,30 @@ export default function App() {
                   </div>
                   <span className="text-[10px] font-black bg-[#5B2E10] text-white px-3 py-1.5 rounded-xl shrink-0">
                     Arizalar
+                  </span>
+                </button>
+              )}
+
+              {canAccessMarketing && (
+                <button
+                  type="button"
+                  onClick={openMarketingPanel}
+                  className="w-full p-4 rounded-[24px] bg-slate-900 text-white shadow-lg border border-slate-700 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-800 active:scale-[0.99] transition"
+                >
+                  <div className="flex items-center gap-3 text-left min-w-0">
+                    <div className="w-10 h-10 rounded-2xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
+                      <Megaphone className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-black truncate">Marketing &amp; Growth Hub</h4>
+                      <p className="text-[10px] text-slate-300 truncate">
+                        Mahsulot analitikasi, bannerlar, promokod va Telegram kampaniya paneli
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-black bg-amber-400 text-slate-950 px-3 py-1.5 rounded-xl shrink-0 inline-flex items-center gap-1">
+                    <span>Ochish</span>
+                    <ExternalLink className="w-3 h-3" />
                   </span>
                 </button>
               )}

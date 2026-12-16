@@ -7,6 +7,7 @@ import { restaurants, users } from "../db/schema.ts";
 export const USER_COOKIE_NAME = "sw_session";
 export const ADMIN_COOKIE_NAME = "sw_admin_session";
 export const PARTNER_COOKIE_NAME = "sw_partner_session";
+export const MARKETING_COOKIE_NAME = "sw_marketing_session";
 
 let cachedEphemeralSecret: string | null = null;
 
@@ -339,16 +340,25 @@ export function getAllValidAuthPayloads(req: Request): Array<{ payload: SessionP
     const p = verifySessionToken(cookies[ADMIN_COOKIE_NAME]);
     if (p) results.push({ payload: p, source: "cookie", cookieName: ADMIN_COOKIE_NAME });
   }
+  if (cookies[MARKETING_COOKIE_NAME]) {
+    const p = verifySessionToken(cookies[MARKETING_COOKIE_NAME]);
+    if (p) results.push({ payload: p, source: "cookie", cookieName: MARKETING_COOKIE_NAME });
+  }
   return results;
 }
 
 export function optionalAuth(req: AuthenticatedRequest, _res: Response, next: NextFunction) {
   const valid = getAllValidAuthPayloads(req);
   if (valid.length > 0) {
-    // Prefer a Telegram/Admin-identified token over a bare anonymous guest cookie if multiple exist
+    // Prefer an elevated or Telegram-identified token over a bare anonymous guest cookie if multiple exist
     const preferred =
-      valid.find((v) => v.payload.role === "admin" || v.payload.role === "manager" || Boolean(v.payload.telegramId)) ||
-      valid[0];
+      valid.find(
+        (v) =>
+          v.payload.role === "admin" ||
+          v.payload.role === "manager" ||
+          v.payload.role === "marketer" ||
+          Boolean(v.payload.telegramId)
+      ) || valid[0];
     req.auth = preferred.payload;
     req.authSource = preferred.source;
   }
@@ -620,4 +630,91 @@ export async function requireCourierOrAdmin(req: AuthenticatedRequest, res: Resp
   next();
 }
 
+export async function requireMarketingAccess(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  let payload: SessionPayload | null = null;
+  let source: "bearer" | "cookie" | null = null;
 
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const verified = verifySessionToken(bearer);
+    if (verified) {
+      payload = verified;
+      source = "bearer";
+    }
+  }
+
+  if (!payload) {
+    const cookies = parseCookies(req);
+    const cookieToken =
+      cookies[MARKETING_COOKIE_NAME] || cookies[ADMIN_COOKIE_NAME] || cookies[USER_COOKIE_NAME];
+    if (!cookieToken) {
+      return res.status(401).json({ error: "Marketing panel avtorizatsiyasi talab qilinadi." });
+    }
+    if (!verifyCookieOrigin(req)) {
+      return res.status(403).json({ error: "So'rov manbasi (Origin) tasdiqlanmadi." });
+    }
+    const candidates = [
+      cookies[MARKETING_COOKIE_NAME],
+      cookies[ADMIN_COOKIE_NAME],
+      cookies[USER_COOKIE_NAME],
+    ]
+      .filter((t): t is string => Boolean(t))
+      .map((t) => verifySessionToken(t))
+      .filter((p): p is SessionPayload => Boolean(p));
+
+    if (!candidates.length) {
+      return res.status(401).json({ error: "Marketing sessiyasi yaroqsiz yoki muddati tugagan." });
+    }
+    payload =
+      candidates.find((c) => ["admin", "manager", "marketer"].includes(c.role) || isEnvAdminTelegramId(c.telegramId)) ||
+      candidates[0];
+    source = "cookie";
+  }
+
+  const allowedRoles = ["admin", "manager", "marketer"];
+  if (payload.userId > 0 && isDatabaseConfigured()) {
+    try {
+      const dbReady = await ensureDatabaseReady();
+      if (dbReady) {
+        const db = getDb();
+        const rows = await db
+          .select({
+            id: users.id,
+            role: users.role,
+            isBlocked: users.isBlocked,
+            isMasterAdmin: users.isMasterAdmin,
+            telegramId: users.telegramId,
+          })
+          .from(users)
+          .where(eq(users.id, payload.userId))
+          .limit(1);
+        const u = rows[0];
+        const envAdmin = isEnvAdminTelegramId(u?.telegramId);
+        const effectiveRole = envAdmin ? "admin" : u?.role || "";
+        const allowed = Boolean(u && !u.isBlocked && allowedRoles.includes(effectiveRole));
+        if (!allowed) {
+          clearSessionCookie(res, MARKETING_COOKIE_NAME, req);
+          return res.status(403).json({
+            error: "Bu bo'lim faqat Marketingchi va Administratorlar uchun.",
+          });
+        }
+        payload = {
+          ...payload,
+          role: effectiveRole,
+          isMasterAdmin: Boolean(u.isMasterAdmin || envAdmin),
+        };
+      }
+    } catch (err) {
+      console.error("requireMarketingAccess DB check failed:", err);
+      return res.status(503).json({ error: "Marketing sessiyasini tekshirib bo'lmadi." });
+    }
+  } else if (!allowedRoles.includes(payload.role) && !isEnvAdminTelegramId(payload.telegramId)) {
+    return res.status(403).json({
+      error: "Bu bo'lim faqat Marketingchi va Administratorlar uchun.",
+    });
+  }
+
+  req.auth = payload;
+  req.authSource = source!;
+  next();
+}

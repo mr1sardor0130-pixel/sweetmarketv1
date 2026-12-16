@@ -104,6 +104,7 @@ type AdminSection =
 
 interface AdminPanelProps {
   onExitAdmin: () => void;
+  onOpenMarketing?: () => void;
   initialToken?: string | null;
   initialStorefrontToken?: string | null;
 }
@@ -138,6 +139,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
 
 export default function AdminPanel({
   onExitAdmin,
+  onOpenMarketing,
   initialToken = null,
   initialStorefrontToken = null,
 }: AdminPanelProps) {
@@ -1581,6 +1583,16 @@ export default function AdminPanel({
               Faol
             </span>
           </div>
+          {onOpenMarketing && (
+            <button
+              type="button"
+              onClick={onOpenMarketing}
+              className="w-full px-3 py-2 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[#5B2E10] text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Marketing Hub (/marketing)</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onExitAdmin}
@@ -3252,6 +3264,8 @@ export default function AdminPanel({
                                   ? "bg-indigo-50 text-indigo-700 border-indigo-200"
                                   : c.role === "manager"
                                   ? "bg-sky-50 text-sky-700 border-sky-200"
+                                  : c.role === "marketer"
+                                  ? "bg-violet-50 text-violet-700 border-violet-200"
                                   : c.role === "courier"
                                   ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                                   : "bg-slate-100 text-slate-700 border-slate-200"
@@ -9242,6 +9256,7 @@ export default function AdminPanel({
                 >
                   <option value="customer">Mijoz</option>
                   <option value="courier">Kuryer</option>
+                  <option value="marketer">Marketingchi</option>
                   <option value="manager">Menejer</option>
                   {(isMasterAdmin || selectedCustomer.role === "admin") && (
                     <option value="admin">Admin</option>

@@ -82,7 +82,12 @@ function getOriginFromReq(req: express.Request): string | null {
 
 function sanitizeUser(user: any) {
   if (!user) return null;
-  const { totpSecret: _totpSecret, authCode: _authCode, ...safe } = user;
+  const {
+    totpSecret: _totpSecret,
+    authCode: _authCode,
+    staffPasswordHash: _staffPasswordHash,
+    ...safe
+  } = user;
   return safe;
 }
 

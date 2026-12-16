@@ -1797,7 +1797,7 @@ export function createAdminRouter() {
       });
 
       const enriched = allUsers.map((u) => {
-        const { totpSecret: _totp, authCode: _auth, ...safeUser } = u;
+        const { totpSecret: _totp, authCode: _auth, staffPasswordHash: _pw, ...safeUser } = u;
         const stats = orderStats.get(u.id) || { count: 0, totalSpent: 0 };
         return {
           ...safeUser,
@@ -1953,7 +1953,7 @@ export function createAdminRouter() {
       }
       if (
         typeof req.body?.role === "string" &&
-        ["customer", "admin", "manager", "courier"].includes(req.body.role)
+        ["customer", "admin", "manager", "marketer", "courier"].includes(req.body.role)
       ) {
         const nextRole = req.body.role;
         // Strict Role Hierarchy:
@@ -1982,7 +1982,7 @@ export function createAdminRouter() {
       }
 
       const updated = await db.update(users).set(patch).where(eq(users.id, id)).returning();
-      const { totpSecret: _totp, authCode: _auth, ...safeUpdated } = updated[0];
+      const { totpSecret: _totp, authCode: _auth, staffPasswordHash: _pw, ...safeUpdated } = updated[0];
       const bonusDiff =
         typeof patch.bonusCoins === "number" && patch.bonusCoins !== target.bonusCoins
           ? ` (bonus: ${Number(target.bonusCoins).toLocaleString()} -> ${patch.bonusCoins.toLocaleString()} so'm)`
@@ -2020,7 +2020,7 @@ export function createAdminRouter() {
       if (!updated.length) {
         return res.status(404).json({ error: "Foydalanuvchi topilmadi." });
       }
-      const { totpSecret: _totp, authCode: _auth, ...safeUpdated } = updated[0];
+      const { totpSecret: _totp, authCode: _auth, staffPasswordHash: _pw, ...safeUpdated } = updated[0];
       await logAudit("Master Admin", "customer_promoted_admin", "users", id, safeUpdated.firstName);
       res.json({ customer: safeUpdated });
     } catch (error) {

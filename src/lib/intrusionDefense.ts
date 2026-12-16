@@ -14,6 +14,7 @@ export const LOCKDOWN_DURATION_MS = 15 * 60 * 1000;
 
 export type AuthSurface =
   | "admin_login"
+  | "marketing_login"
   | "partner_login"
   | "partner_otp"
   | "partner_hash"
@@ -227,6 +228,8 @@ function formatSurfaceLabel(surface: string): string {
   switch (surface) {
     case "admin_login":
       return "Admin CRM Kirish";
+    case "marketing_login":
+      return "Marketing Panel Kirish";
     case "partner_login":
       return "Hamkor Kabineti Login";
     case "partner_otp":
