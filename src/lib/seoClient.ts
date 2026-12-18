@@ -24,7 +24,7 @@ export function getClientOrigin(): string {
   if (typeof window !== "undefined" && window.location?.origin) {
     return window.location.origin;
   }
-  return "https://sweetmarket.uz";
+  return "https://www.sweetmarket.uz";
 }
 
 export function resolveAbsoluteSeoUrl(

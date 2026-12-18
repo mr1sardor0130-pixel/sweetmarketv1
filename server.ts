@@ -52,6 +52,8 @@ function isHtmlPageNavigationRequest(req: express.Request): boolean {
     urlPath === "/robots.txt" ||
     urlPath === "/robot.txt" ||
     urlPath === "/sitemap.xml" ||
+    urlPath === "/llms.txt" ||
+    urlPath === "/llms-full.txt" ||
     urlPath === "/manifest.json" ||
     urlPath === "/google5053840b9156b3d0.html"
   ) {

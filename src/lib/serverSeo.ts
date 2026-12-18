@@ -35,10 +35,12 @@ export interface ResolvedServerSeo {
   imageUrl: string;
   robots: string;
   jsonLd: Record<string, any> | null;
+  bodyHtml?: string;
 }
 
 const RESERVED_TOP_ROUTES = new Set([
   "admin",
+  "marketing",
   "api",
   "assets",
   "src",
@@ -48,6 +50,8 @@ const RESERVED_TOP_ROUTES = new Set([
   "robots.txt",
   "robot.txt",
   "sitemap.xml",
+  "llms.txt",
+  "llms-full.txt",
   "hamkor-bolish",
   "become-partner",
   "privacy",
@@ -63,16 +67,16 @@ const RESERVED_TOP_ROUTES = new Set([
   "partner",
 ]);
 
-function escapeHtmlAttr(value: string): string {
-  return String(value || "")
+function escapeHtmlAttr(value: string | null | undefined): string {
+  return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
 
-function escapeHtmlText(value: string): string {
-  return String(value || "")
+function escapeHtmlText(value: string | null | undefined): string {
+  return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
@@ -118,7 +122,7 @@ export function resolveOriginFromSeoRequest(req: express.Request): string {
   if (/^https?:\/\//i.test(envUrl) && envUrl !== "MY_APP_URL") {
     return envUrl.replace(/\/+$/, "");
   }
-  return "https://sweetmarket.uz";
+  return "https://www.sweetmarket.uz";
 }
 
 function mapDbProductToStorefront(row: typeof products.$inferSelect, restLogoMap: Map<number, { logoUrl: string | null; isVerified: boolean }>): Product {
@@ -243,7 +247,7 @@ async function loadPublicSeoCatalogSnapshot() {
   })();
 
   try {
-    const timeout = new Promise<typeof fallback>((resolve) => setTimeout(() => resolve(fallback), 1800));
+    const timeout = new Promise<typeof fallback>((resolve) => setTimeout(() => resolve(fallback), 6000));
     return await Promise.race([task, timeout]);
   } catch (err) {
     console.error("SSR SEO DB snapshot error:", err);
@@ -312,6 +316,22 @@ export async function resolveRouteSeoMetadata(
       imageUrl: defaultImage,
       robots: "index, follow, max-image-preview:large, max-snippet:-1",
       jsonLd: buildPartnerApplyJsonLd({ storeSettings: snapshot.storeSettings, origin }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: `Hamkor bo'lish — ${storeName}`,
+        lead: description,
+        sectionsHtml: `
+          <section>
+            <h2>Hamkorlar uchun imkoniyatlar</h2>
+            <ul>
+              <li>Onlayn vitrina va shaxsiy qandolatxona sahifasi (/partner-store/)</li>
+              <li>AI Tort dizayn buyurtmalari bo'yicha real mijozlardan so'rovlar</li>
+              <li>Telegram bot va boshqaruv kabineti orqali buyurtmalar qabuli</li>
+              <li>Shaffof komissiya, rasmiy QR cheklar va tezkor hisob-kitob</li>
+            </ul>
+          </section>`,
+      }),
     };
   }
 
@@ -336,6 +356,13 @@ export async function resolveRouteSeoMetadata(
         storeSettings: snapshot.storeSettings,
         origin,
       }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: `Maxfiylik siyosati — ${storeName}`,
+        lead: description,
+        sectionsHtml: `<section><p>Platforma texnik infratuzilmasi doirasida ma'lumotlar xalqaro xavfsizlik standartlariga (ISO 27001, SOC 2) javob beruvchi bulutli ma'lumotlar markazlarida shifrlangan holda qayta ishlanadi.</p></section>`,
+      }),
     };
   }
 
@@ -359,6 +386,13 @@ export async function resolveRouteSeoMetadata(
         storeSettings: snapshot.storeSettings,
         origin,
       }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: `Ommaviy oferta — ${storeName}`,
+        lead: description,
+        sectionsHtml: `<section><p>Ushbu sahifada ${escapeHtmlText(storeName)} orqali buyurtma berish, to'lov, yetkazib berish va hamkorlik shartlari bayon etilgan.</p></section>`,
+      }),
     };
   }
 
@@ -378,6 +412,13 @@ export async function resolveRouteSeoMetadata(
       imageUrl: defaultImage,
       robots: "index, follow, max-image-preview:large, max-snippet:-1",
       jsonLd: buildAiCakeStudioJsonLd({ storeSettings: snapshot.storeSettings, origin }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: `AI Tort Konstruktori — ${storeName}`,
+        lead: description,
+        sectionsHtml: `<section><p>Mijozlar ta'm, og'irlik, bezak, yozuv va tadbir turini tanlab sun'iy intellekt yordamida tort eskizini yaratadi va tasdiqlangan qandolatxonalardan real narx takliflarini oladi.</p></section>`,
+      }),
     };
   }
 
@@ -388,6 +429,15 @@ export async function resolveRouteSeoMetadata(
       `Toshkent va O'zbekistondagi tasdiqlangan pishiriqchilar, qandolat sexlari va mualliflik restoranlarining to'liq katalogi.`,
       160
     );
+    const storeListHtml = snapshot.restaurants.length
+      ? `<ul>${snapshot.restaurants
+          .map(
+            (r) =>
+              `<li><a href="${escapeHtmlAttr(`${origin}/partner-store/${encodeURIComponent(r.slug || String(r.id))}`)}">${escapeHtmlText(r.name)}</a> — ${escapeHtmlText(r.partnerCategory)} · ${escapeHtmlText(r.address)} (${escapeHtmlText(r.workingHours)})</li>`
+          )
+          .join("")}</ul>`
+      : `<p>Hamkor qandolatxonalar katalogi.</p>`;
+
     return {
       title,
       description,
@@ -400,6 +450,13 @@ export async function resolveRouteSeoMetadata(
         restaurants: snapshot.restaurants,
         storeSettings: snapshot.storeSettings,
         origin,
+      }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: `Hamkor Qandolatxonalar va Restoranlar`,
+        lead: description,
+        sectionsHtml: `<section><h2>Faol hamkorlar (${snapshot.restaurants.length})</h2>${storeListHtml}</section>`,
       }),
     };
   }
@@ -434,6 +491,24 @@ export async function resolveRouteSeoMetadata(
       160
     );
 
+    const catLinksHtml = snapshot.categories.length
+      ? `<p>Kategoriyalar: ${snapshot.categories
+          .map(
+            (c) =>
+              `<a href="${escapeHtmlAttr(`${origin}/katalog/${encodeURIComponent(c.slug)}`)}">${escapeHtmlText(c.name)}</a>`
+          )
+          .join(" · ")}</p>`
+      : "";
+    const prodListHtml = catProducts.length
+      ? `<ul>${catProducts
+          .slice(0, 60)
+          .map(
+            (p) =>
+              `<li><a href="${escapeHtmlAttr(`${origin}/product/${p.id}`)}">${escapeHtmlText(p.name)}</a> — ${escapeHtmlText(formatSeoPriceUzs(p.price))} (${escapeHtmlText(p.seller)}, ${escapeHtmlText(p.weight)})</li>`
+          )
+          .join("")}</ul>`
+      : `<p>Hozircha bu toifada faol mahsulotlar mavjud emas.</p>`;
+
     return {
       title,
       description,
@@ -448,6 +523,13 @@ export async function resolveRouteSeoMetadata(
         products: catProducts,
         storeSettings: snapshot.storeSettings,
         origin,
+      }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: categoryName,
+        lead: description,
+        sectionsHtml: `${catLinksHtml}<section><h2>Mahsulotlar (${catProducts.length})</h2>${prodListHtml}</section>`,
       }),
     };
   }
@@ -504,6 +586,8 @@ export async function resolveRouteSeoMetadata(
         160
       );
 
+      const matchedRestSlug = matchedRest?.slug || (matchedRest ? String(matchedRest.id) : null);
+      const prodReviews = snapshot.reviews.filter((rv) => String(rv.productId) === String(matchedProd!.id));
       return {
         title,
         description,
@@ -519,6 +603,35 @@ export async function resolveRouteSeoMetadata(
           categories: snapshot.categories,
           storeSettings: snapshot.storeSettings,
           origin,
+        }),
+        bodyHtml: renderSsrShellHtml({
+          storeName,
+          origin,
+          heading: matchedProd.name,
+          lead: matchedProd.description || description,
+          sectionsHtml: `
+            <section>
+              <ul>
+                <li>Narxi: ${escapeHtmlText(priceText)}</li>
+                <li>Kategoriya: ${escapeHtmlText(matchedProd.category)}</li>
+                <li>Tayyorlovchi: ${
+                  matchedRestSlug
+                    ? `<a href="${escapeHtmlAttr(`${origin}/partner-store/${encodeURIComponent(matchedRestSlug)}`)}">${escapeHtmlText(sellerName)}</a>`
+                    : escapeHtmlText(sellerName)
+                }</li>
+                <li>Vazn / o'lcham: ${escapeHtmlText(matchedProd.weight)}</li>
+                <li>Tayyorlash vaqti: ${escapeHtmlText(matchedProd.prepTime)}</li>
+                ${matchedProd.tags?.length ? `<li>Teglar: ${escapeHtmlText(matchedProd.tags.join(", "))}</li>` : ""}
+              </ul>
+              ${
+                prodReviews.length
+                  ? `<h2>Mijozlar sharhlari (${prodReviews.length})</h2><ul>${prodReviews
+                      .slice(0, 10)
+                      .map((rv) => `<li>${escapeHtmlText(rv.authorName)} (${rv.rating}/5): ${escapeHtmlText(rv.comment)}</li>`)
+                      .join("")}</ul>`
+                  : ""
+              }
+            </section>`,
         }),
       };
     }
@@ -591,6 +704,11 @@ export async function resolveRouteSeoMetadata(
         160
       );
 
+      const storeProducts = snapshot.products.filter(
+        (p) =>
+          p.restaurantId === matchedRest!.id ||
+          p.seller.trim().toLowerCase() === matchedRest!.name.trim().toLowerCase()
+      );
       return {
         title,
         description,
@@ -608,6 +726,34 @@ export async function resolveRouteSeoMetadata(
           reviews: snapshot.reviews,
           storeSettings: snapshot.storeSettings,
           origin,
+        }),
+        bodyHtml: renderSsrShellHtml({
+          storeName,
+          origin,
+          heading: matchedRest.name,
+          lead: matchedRest.description || description,
+          sectionsHtml: `
+            <section>
+              <ul>
+                <li>Toifa: ${escapeHtmlText(matchedRest.partnerCategory)}</li>
+                <li>Manzil: ${escapeHtmlText(matchedRest.address)}</li>
+                <li>Ish vaqti: ${escapeHtmlText(matchedRest.workingHours)}</li>
+                ${matchedRest.phone ? `<li>Telefon: ${escapeHtmlText(matchedRest.phone)}</li>` : ""}
+                ${matchedRest.specialties.length ? `<li>Mutaxassisligi: ${escapeHtmlText(matchedRest.specialties.join(", "))}</li>` : ""}
+              </ul>
+              <h2>Menyu va mahsulotlar (${storeProducts.length})</h2>
+              ${
+                storeProducts.length
+                  ? `<ul>${storeProducts
+                      .slice(0, 40)
+                      .map(
+                        (p) =>
+                          `<li><a href="${escapeHtmlAttr(`${origin}/product/${p.id}`)}">${escapeHtmlText(p.name)}</a> — ${escapeHtmlText(formatSeoPriceUzs(p.price))}</li>`
+                      )
+                      .join("")}</ul>`
+                  : `<p>Tez orada yangi mahsulotlar qo'shiladi.</p>`
+              }
+            </section>`,
         }),
       };
     }
@@ -639,6 +785,33 @@ export async function resolveRouteSeoMetadata(
     160
   );
 
+  const homeCatsHtml = snapshot.categories.length
+    ? `<ul>${snapshot.categories
+        .map(
+          (c) =>
+            `<li><a href="${escapeHtmlAttr(`${origin}/katalog/${encodeURIComponent(c.slug)}`)}">${escapeHtmlText(c.name)}</a> — ${escapeHtmlText(c.description || "")}</li>`
+        )
+        .join("")}</ul>`
+    : "";
+  const homeProdsHtml = snapshot.products.length
+    ? `<ul>${snapshot.products
+        .slice(0, 24)
+        .map(
+          (p) =>
+            `<li><a href="${escapeHtmlAttr(`${origin}/product/${p.id}`)}">${escapeHtmlText(p.name)}</a> — ${escapeHtmlText(formatSeoPriceUzs(p.price))} (${escapeHtmlText(p.seller)})</li>`
+        )
+        .join("")}</ul>`
+    : "";
+  const homeRestsHtml = snapshot.restaurants.length
+    ? `<ul>${snapshot.restaurants
+        .slice(0, 20)
+        .map(
+          (r) =>
+            `<li><a href="${escapeHtmlAttr(`${origin}/partner-store/${encodeURIComponent(r.slug || String(r.id))}`)}">${escapeHtmlText(r.name)}</a> — ${escapeHtmlText(r.partnerCategory)} · ${escapeHtmlText(r.address)}</li>`
+        )
+        .join("")}</ul>`
+    : "";
+
   return {
     title: homeTitle,
     description: homeDescription,
@@ -652,7 +825,107 @@ export async function resolveRouteSeoMetadata(
       storeSettings: snapshot.storeSettings,
       origin,
     }),
+    bodyHtml: renderSsrShellHtml({
+      storeName,
+      origin,
+      heading: `${storeName} — Pishiriqchilar, Restoranlar va AI Tortlar`,
+      lead: homeDescription,
+      sectionsHtml: `
+        ${homeCatsHtml ? `<section><h2>Kategoriyalar</h2>${homeCatsHtml}</section>` : ""}
+        ${homeProdsHtml ? `<section><h2>Mashhur tortlar va shirinliklar</h2>${homeProdsHtml}</section>` : ""}
+        ${homeRestsHtml ? `<section><h2>Hamkor qandolatxonalar va restoranlar</h2>${homeRestsHtml}</section>` : ""}
+      `,
+    }),
   };
+}
+
+function renderSsrShellHtml(params: {
+  storeName: string;
+  origin: string;
+  heading: string;
+  lead: string;
+  sectionsHtml?: string;
+}): string {
+  const { storeName, origin, heading, lead, sectionsHtml = "" } = params;
+  return `<div class="sm-ssr-fallback" style="max-width:960px;margin:0 auto;padding:24px;font-family:sans-serif;color:#1f2937;line-height:1.6;">
+    <header>
+      <nav aria-label="Asosiy sahifalar">
+        <a href="${escapeHtmlAttr(`${origin}/`)}">${escapeHtmlText(storeName)}</a> ·
+        <a href="${escapeHtmlAttr(`${origin}/katalog`)}">Katalog</a> ·
+        <a href="${escapeHtmlAttr(`${origin}/restoranlar`)}">Hamkor qandolatxonalar</a> ·
+        <a href="${escapeHtmlAttr(`${origin}/ai-tort`)}">AI Tort Konstruktori</a> ·
+        <a href="${escapeHtmlAttr(`${origin}/hamkor-bolish`)}">Hamkor bo'lish</a> ·
+        <a href="${escapeHtmlAttr(`${origin}/privacy`)}">Maxfiylik siyosati</a> ·
+        <a href="${escapeHtmlAttr(`${origin}/offer`)}">Ommaviy oferta</a>
+      </nav>
+    </header>
+    <main>
+      <h1>${escapeHtmlText(heading)}</h1>
+      <p>${escapeHtmlText(lead)}</p>
+      ${sectionsHtml}
+    </main>
+  </div>`;
+}
+
+export async function generateLlmsTxt(origin: string, full: boolean = false): Promise<string> {
+  const snapshot = await loadPublicSeoCatalogSnapshot();
+  const storeName = snapshot.storeSettings?.storeName || "SweetMarket";
+  const tagline = snapshot.storeSettings?.tagline || "O'zbekiston pishiriqchilari, restoranlari va AI tortlar marketpleysi";
+  const phone = snapshot.storeSettings?.supportPhone || "+998 71 200 45 45";
+  const hours = snapshot.storeSettings?.workingHours || "Har kuni 08:00 – 23:00";
+
+  const lines: string[] = [
+    `# ${storeName}`,
+    "",
+    `> ${tagline}. Mijozlar Toshkent va O'zbekistondagi tasdiqlangan qandolatxonalar, pishiriqchilar va restoranlardan tayyor tortlar, shokoladlar, milliy shirinliklar hamda AI yordamida yaratilgan maxsus dizayn tortlarga buyurtma berishlari mumkin.`,
+    "",
+    `- Veb-sayt: ${origin}/`,
+    `- Telefon: ${phone}`,
+    `- Ish vaqti: ${hours}`,
+    `- Sitemap: ${origin}/sitemap.xml`,
+    "",
+    "## Asosiy sahifalar",
+    `- [Bosh sahifa](${origin}/): SweetMarket shirinliklar va tortlar bozori`,
+    `- [Katalog](${origin}/katalog): Barcha tortlar, shokoladlar va shirinliklar narxlari`,
+    `- [AI Tort Konstruktori](${origin}/ai-tort): Sun'iy intellekt bilan maxsus tort dizaynini yaratish`,
+    `- [Hamkor qandolatxonalar](${origin}/restoranlar): Tasdiqlangan pishiriqchilar va restoranlar ro'yxati`,
+    `- [Hamkor bo'lish](${origin}/hamkor-bolish): Qandolatxona va restoranlar uchun hamkorlik arizasi`,
+    `- [Maxfiylik siyosati](${origin}/privacy): Ma'lumotlarni himoyalash qoidalari`,
+    `- [Ommaviy oferta](${origin}/offer): Foydalanish va yetkazib berish shartlari`,
+  ];
+
+  if (snapshot.categories.length) {
+    lines.push("", "## Kategoriyalar");
+    for (const c of snapshot.categories) {
+      lines.push(`- [${c.name}](${origin}/katalog/${encodeURIComponent(c.slug)})${c.description ? `: ${c.description}` : ""}`);
+    }
+  }
+
+  if (snapshot.restaurants.length) {
+    lines.push("", "## Hamkor qandolatxonalar va restoranlar");
+    for (const r of snapshot.restaurants) {
+      const slug = encodeURIComponent(r.slug || String(r.id));
+      lines.push(`- [${r.name}](${origin}/partner-store/${slug}) — ${r.partnerCategory} | Manzil: ${r.address} | Ish vaqti: ${r.workingHours}${r.phone ? ` | Tel: ${r.phone}` : ""}`);
+      if (full && r.description) {
+        lines.push(`  - Tavsif: ${r.description}`);
+      }
+    }
+  }
+
+  if (snapshot.products.length) {
+    lines.push("", "## Mahsulotlar");
+    const limit = full ? snapshot.products.length : 40;
+    for (const p of snapshot.products.slice(0, limit)) {
+      lines.push(
+        `- [${p.name}](${origin}/product/${p.id}) — ${formatSeoPriceUzs(p.price)} | Toifa: ${p.category} | Do'kon: ${p.seller} | Og'irligi: ${p.weight} | Tayyorlash: ${p.prepTime}`
+      );
+      if (full && p.description) {
+        lines.push(`  - Tavsif: ${p.description}`);
+      }
+    }
+  }
+
+  return lines.join("\n") + "\n";
 }
 
 export function injectSeoMetadataIntoHtml(html: string, seo: ResolvedServerSeo): string {
@@ -664,9 +937,18 @@ export function injectSeoMetadataIntoHtml(html: string, seo: ResolvedServerSeo):
   const safeImage = escapeHtmlAttr(seo.imageUrl);
   const safeRobots = escapeHtmlAttr(seo.robots);
 
+  const llmsOrigin = (() => {
+    try {
+      return new URL(seo.canonicalUrl).origin;
+    } catch {
+      return "https://www.sweetmarket.uz";
+    }
+  })();
+
   const seoHeadBlock = [
     `<title>${safeTitle}</title>`,
     `<link rel="canonical" href="${safeCanonical}"/>`,
+    `<link rel="alternate" type="text/plain" href="${escapeHtmlAttr(`${llmsOrigin}/llms.txt`)}" title="SweetMarket LLMs.txt"/>`,
     `<meta name="description" content="${safeDesc}"/>`,
     `<meta name="keywords" content="${safeKeywords}"/>`,
     `<meta name="robots" content="${safeRobots}"/>`,
@@ -696,12 +978,22 @@ export function injectSeoMetadataIntoHtml(html: string, seo: ResolvedServerSeo):
   result = result
     .replace(/<title>[\s\S]*?<\/title>/i, "")
     .replace(/<link[^>]*rel=["']canonical["'][^>]*>/gi, "")
+    .replace(/<link[^>]*href=["'][^"']*\/llms\.txt["'][^>]*>/gi, "")
     .replace(/<meta[^>]*name=["'](?:description|keywords|robots|twitter:card|twitter:title|twitter:description|twitter:image)["'][^>]*>/gi, "")
     .replace(/<meta[^>]*property=["']og:(?:type|locale|site_name|url|title|description|image)["'][^>]*>/gi, "")
     .replace(/<script[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi, "");
 
   if (/<head[^>]*>/i.test(result)) {
     result = result.replace(/<head([^>]*)>/i, `<head$1>\n    ${seoHeadBlock}`);
+  }
+
+  // Inject semantic HTML inside #root so non-JS AI crawlers read real page content.
+  // React createRoot().render() cleanly replaces #root contents on JS-enabled browsers.
+  if (seo.bodyHtml && /<div\s+id=["']root["']\s*><\/div>/i.test(result)) {
+    result = result.replace(
+      /<div\s+id=["']root["']\s*><\/div>/i,
+      `<div id="root">${seo.bodyHtml}</div>`
+    );
   }
 
   return result;

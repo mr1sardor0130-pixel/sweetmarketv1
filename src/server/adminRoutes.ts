@@ -2948,6 +2948,7 @@ export function createAdminRouter() {
   // Promo Codes CRUD
   router.get("/promos", async (_req, res) => {
     try {
+      setNoStoreHeaders(res);
       await ensureDatabaseReady();
       const db = getDb();
       const rows = await db.select().from(promoCodes).orderBy(desc(promoCodes.createdAt));
@@ -3102,13 +3103,15 @@ export function createAdminRouter() {
 
   router.delete("/promos/:id", async (req, res) => {
     try {
+      setNoStoreHeaders(res);
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Yaroqsiz ID." });
       await ensureDatabaseReady();
       const db = getDb();
-      await db.delete(promoCodes).where(eq(promoCodes.id, id));
-      await logAudit("Admin", "promo_deleted", "promo_codes", id);
-      res.json({ deleted: true });
+      await db.delete(promoRedemptions).where(eq(promoRedemptions.promoId, id));
+      const deleted = await db.delete(promoCodes).where(eq(promoCodes.id, id)).returning();
+      await logAudit("Admin", "promo_deleted", "promo_codes", id, deleted[0]?.code || undefined);
+      res.json({ deleted: true, id });
     } catch (error) {
       console.error("Delete promo error:", error);
       res.status(500).json({ error: "Promokodni o'chirib bo'lmadi." });

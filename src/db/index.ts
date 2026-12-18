@@ -925,28 +925,24 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       await sql`UPDATE products SET target_gender = 'unisex', target_recipients = '["parents","family","lover"]'::jsonb WHERE slug = 'bayramona-sovga-savati' AND target_recipients = '["all"]'::jsonb`;
     }
 
-    // Seed default promo codes if empty
-    const promoCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM promo_codes`;
-    if (Number((promoCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
-      await sql`
-        INSERT INTO promo_codes (code, title, discount_type, value, min_order_amount, max_uses, is_active)
-        VALUES
-          ('SWEET20', '20,000 so''m bonus tangalar', 'bonus_coins', 20000, 0, 500, TRUE),
-          ('VIP50', '50,000 so''m bayram bonusi', 'bonus_coins', 50000, 150000, 200, TRUE),
-          ('BAHOR15', '15% buyurtma chegirmasi', 'percent', 15, 100000, 300, TRUE)
-        ON CONFLICT (code) DO NOTHING
-      `;
-    }
-
-    // Seed default home banners if empty
+    // Guarded one-time starter home banners seed (never resurrects after deletion)
     const bannerCountRes = await sql`SELECT COUNT(*)::int AS cnt FROM banners`;
     if (Number((bannerCountRes as Array<{ cnt: number }>)[0]?.cnt ?? 0) === 0) {
-      await sql`
-        INSERT INTO banners (title, subtitle, discount_label, cta_text, promo_code, image_url, sort_order)
-        VALUES
-          ('Belgiya Shokoladi va Premium To''plamlar', 'Birinchi buyurtma uchun bepul shirinlik qutisi va maxsus chegirma!', '25% Chegirma', 'To''plamlarni ko''rish', 'SWEET20', '/src/assets/images/product_chocolates_1796101392911.jpg', 1),
-          ('AI Tort Dizayn Studiyasi', 'O''z orzuyingizdagi tortni sun''iy intellekt yordamida yarating', 'Yangi Xizmat', 'AI Dizayner', NULL, '/src/assets/images/product_cake_birthday_1796101392891.jpg', 2)
+      const bannerSeededBefore = await sql`
+        SELECT 1 FROM audit_logs WHERE action IN ('initial_banners_seeded', 'banner_deleted') LIMIT 1
       `;
+      if ((bannerSeededBefore as Array<Record<string, unknown>>).length === 0) {
+        await sql`
+          INSERT INTO banners (title, subtitle, discount_label, cta_text, promo_code, image_url, sort_order)
+          VALUES
+            ('Belgiya Shokoladi va Premium To''plamlar', 'Birinchi buyurtma uchun bepul shirinlik qutisi va maxsus chegirma!', '25% Chegirma', 'To''plamlarni ko''rish', 'SWEET20', '/src/assets/images/product_chocolates_1796101392911.jpg', 1),
+            ('AI Tort Dizayn Studiyasi', 'O''z orzuyingizdagi tortni sun''iy intellekt yordamida yarating', 'Yangi Xizmat', 'AI Dizayner', NULL, '/src/assets/images/product_cake_birthday_1796101392891.jpg', 2)
+        `;
+        await sql`
+          INSERT INTO audit_logs (actor, action, entity_type, entity_id, details)
+          VALUES ('System', 'initial_banners_seeded', 'banners', 'seed', 'Boshlang''ich bannerlar bir marta yaratildi')
+        `;
+      }
     }
 
     // Seed default partner bakeries / restaurants if empty

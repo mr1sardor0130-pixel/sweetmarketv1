@@ -210,6 +210,9 @@ export default function MarketingPanel({
   const apiFetch = useCallback(
     async (path: string, opts: RequestInit = {}) => {
       const headers = new Headers(opts.headers || {});
+      if (!headers.has("X-Requested-With")) {
+        headers.set("X-Requested-With", "XMLHttpRequest");
+      }
       if (!headers.has("Content-Type") && opts.body) {
         headers.set("Content-Type", "application/json");
       }
@@ -217,7 +220,12 @@ export default function MarketingPanel({
       if (authTok && !headers.has("Authorization")) {
         headers.set("Authorization", `Bearer ${authTok}`);
       }
-      const res = await fetch(path, { ...opts, headers, credentials: "include" });
+      const res = await fetch(path, {
+        ...opts,
+        headers,
+        credentials: "include",
+        cache: "no-store",
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (res.status === 401) {
@@ -1952,11 +1960,15 @@ export default function MarketingPanel({
                         <button
                           type="button"
                           onClick={async () => {
-                            await apiFetch(`/api/marketing/banners/${b.id}`, {
-                              method: "PATCH",
-                              body: JSON.stringify({ isActive: !b.isActive }),
-                            });
-                            await loadDashboard(periodDays);
+                            try {
+                              await apiFetch(`/api/marketing/banners/${b.id}`, {
+                                method: "PATCH",
+                                body: JSON.stringify({ isActive: !b.isActive }),
+                              });
+                              await loadDashboard(periodDays);
+                            } catch (err: any) {
+                              showToast(err?.message || "Bannerni yangilab bo'lmadi.");
+                            }
                           }}
                           className={`px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
                             b.isActive
@@ -1969,9 +1981,18 @@ export default function MarketingPanel({
                         <button
                           type="button"
                           onClick={async () => {
-                            await apiFetch(`/api/marketing/banners/${b.id}`, { method: "DELETE" });
-                            showToast("Banner o'chirildi.");
-                            await loadDashboard(periodDays);
+                            try {
+                              await apiFetch(`/api/marketing/banners/${b.id}`, { method: "DELETE" });
+                              setDashboard((prev: any) =>
+                                prev
+                                  ? { ...prev, banners: (prev.banners || []).filter((x: any) => x.id !== b.id) }
+                                  : prev
+                              );
+                              showToast("Banner o'chirildi.");
+                              await loadDashboard(periodDays);
+                            } catch (err: any) {
+                              showToast(err?.message || "Bannerni o'chirib bo'lmadi.");
+                            }
                           }}
                           className="p-1.5 rounded border border-slate-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
                         >
@@ -2135,11 +2156,15 @@ export default function MarketingPanel({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  await apiFetch(`/api/marketing/promos/${pr.id}`, {
-                                    method: "PATCH",
-                                    body: JSON.stringify({ isActive: !pr.isActive }),
-                                  });
-                                  await loadDashboard(periodDays);
+                                  try {
+                                    await apiFetch(`/api/marketing/promos/${pr.id}`, {
+                                      method: "PATCH",
+                                      body: JSON.stringify({ isActive: !pr.isActive }),
+                                    });
+                                    await loadDashboard(periodDays);
+                                  } catch (err: any) {
+                                    showToast(err?.message || "Promokodni yangilab bo'lmadi.");
+                                  }
                                 }}
                                 className={`px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
                                   pr.isActive
@@ -2154,9 +2179,21 @@ export default function MarketingPanel({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  await apiFetch(`/api/marketing/promos/${pr.id}`, { method: "DELETE" });
-                                  showToast("Promokod o'chirildi.");
-                                  await loadDashboard(periodDays);
+                                  try {
+                                    await apiFetch(`/api/marketing/promos/${pr.id}`, { method: "DELETE" });
+                                    setDashboard((prev: any) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            promos: (prev.promos || []).filter((x: any) => x.id !== pr.id),
+                                          }
+                                        : prev
+                                    );
+                                    showToast("Promokod o'chirildi.");
+                                    await loadDashboard(periodDays);
+                                  } catch (err: any) {
+                                    showToast(err?.message || "Promokodni o'chirib bo'lmadi.");
+                                  }
                                 }}
                                 className="p-1.5 rounded border border-slate-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
                               >

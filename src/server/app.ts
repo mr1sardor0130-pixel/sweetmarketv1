@@ -120,7 +120,14 @@ import {
   upsertTelegramUser,
   verifyTelegramWebAppInitData,
 } from "../lib/telegram.ts";
-import { resolveOriginFromSeoRequest } from "../lib/serverSeo.ts";
+import fs from "fs";
+import path from "path";
+import {
+  generateLlmsTxt,
+  injectSeoMetadataIntoHtml,
+  resolveOriginFromSeoRequest,
+  resolveRouteSeoMetadata,
+} from "../lib/serverSeo.ts";
 import { createAdminRouter } from "./adminRoutes.ts";
 import { createMarketingRouter } from "./marketingRoutes.ts";
 import { createPartnerRouter } from "./partnerRoutes.ts";
@@ -170,7 +177,11 @@ function sanitizeProductForStorefront(p: any) {
   };
 }
 
-export function createApiApp() {
+export interface CreateApiAppOptions {
+  enableSsrHtml?: boolean;
+}
+
+export function createApiApp(options: CreateApiAppOptions = {}) {
   const app = express();
   app.set("trust proxy", true);
   app.use(applySecurityHeaders);
@@ -361,51 +372,96 @@ export function createApiApp() {
 
   const sendRobotsTxt = (req: express.Request, res: express.Response) => {
     const origin = resolveOriginFromSeoRequest(req);
+    const disallowRules = [
+      "Disallow: /admin/",
+      "Disallow: /admin$",
+      "Disallow: /marketing/",
+      "Disallow: /marketing$",
+      "Disallow: /partner/",
+      "Disallow: /partner$",
+      "Disallow: /api/",
+    ];
+    const publicAllowRules = [
+      "Allow: /",
+      "Allow: /katalog",
+      "Allow: /ai-tort",
+      "Allow: /restoranlar",
+      "Allow: /product/",
+      "Allow: /partner-store/",
+      "Allow: /hamkor-bolish",
+      "Allow: /become-partner",
+      "Allow: /privacy",
+      "Allow: /offer",
+      "Allow: /llms.txt",
+      "Allow: /llms-full.txt",
+    ];
+    const aiAgents = [
+      "GPTBot",
+      "OAI-SearchBot",
+      "ChatGPT-User",
+      "ClaudeBot",
+      "Claude-Web",
+      "PerplexityBot",
+      "Google-Extended",
+      "Applebot-Extended",
+      "Bingbot",
+    ];
+    const lines = [
+      "User-agent: *",
+      ...publicAllowRules,
+      ...disallowRules,
+      "",
+      "User-agent: Googlebot",
+      "Allow: /",
+      "Allow: /partner-store/",
+      "Allow: /product/",
+      "Allow: /llms.txt",
+      ...disallowRules,
+      "",
+      ...aiAgents.flatMap((agent) => [
+        `User-agent: ${agent}`,
+        "Allow: /",
+        "Allow: /llms.txt",
+        "Allow: /llms-full.txt",
+        ...disallowRules,
+        "",
+      ]),
+      `Sitemap: ${origin}/sitemap.xml`,
+      `# LLMs guide: ${origin}/llms.txt`,
+    ];
+
     res
       .status(200)
-      .setHeader("Cache-Control", "public, max-age=300, s-maxage=300")
+      .setHeader("Cache-Control", "public, max-age=300, s-maxage=3600")
       .type("text/plain; charset=utf-8")
-      .send(
-        [
-          "User-agent: *",
-          "Allow: /",
-          "Allow: /katalog",
-          "Allow: /ai-tort",
-          "Allow: /restoranlar",
-          "Allow: /product/",
-          "Allow: /partner-store/",
-          "Allow: /hamkor-bolish",
-          "Allow: /become-partner",
-          "Allow: /privacy",
-          "Allow: /offer",
-          "Disallow: /admin/",
-          "Disallow: /admin$",
-          "Disallow: /marketing/",
-          "Disallow: /marketing$",
-          "Disallow: /partner/",
-          "Disallow: /partner$",
-          "Disallow: /api/",
-          "",
-          "User-agent: Googlebot",
-          "Allow: /",
-          "Allow: /partner-store/",
-          "Allow: /product/",
-          "Disallow: /admin/",
-          "Disallow: /admin$",
-          "Disallow: /marketing/",
-          "Disallow: /marketing$",
-          "Disallow: /partner/",
-          "Disallow: /partner$",
-          "Disallow: /api/",
-          "",
-          `Sitemap: ${origin}/sitemap.xml`,
-        ].join("\n")
-      );
+      .send(lines.join("\n"));
   };
 
   app.get("/robots.txt", sendRobotsTxt);
   app.get("/robot.txt", sendRobotsTxt);
   app.get("/api/robots.txt", sendRobotsTxt);
+
+  const sendLlmsTxt = (full: boolean) => async (req: express.Request, res: express.Response) => {
+    try {
+      const origin = resolveOriginFromSeoRequest(req);
+      const body = await generateLlmsTxt(origin, full);
+      res
+        .status(200)
+        .setHeader("Cache-Control", "public, max-age=300, s-maxage=1800, stale-while-revalidate=86400")
+        .type("text/plain; charset=utf-8")
+        .send(body);
+    } catch (err) {
+      console.error("llms.txt generation error:", err);
+      res
+        .status(200)
+        .type("text/plain; charset=utf-8")
+        .send("# SweetMarket\n\n> O'zbekiston pishiriqchilari, restoranlari va AI tortlar marketpleysi.\n");
+    }
+  };
+  app.get("/llms.txt", sendLlmsTxt(false));
+  app.get("/api/llms.txt", sendLlmsTxt(false));
+  app.get("/llms-full.txt", sendLlmsTxt(true));
+  app.get("/api/llms-full.txt", sendLlmsTxt(true));
 
   const escapeXml = (str: string) =>
     String(str || "")
@@ -571,7 +627,7 @@ export function createApiApp() {
         }
       })();
 
-      const timeoutPromise = new Promise((resolve) => setTimeout(resolve, 4500));
+      const timeoutPromise = new Promise((resolve) => setTimeout(resolve, 12000));
       await Promise.race([dbPromise, timeoutPromise]);
     } catch (err) {
       console.error("Sitemap dynamic database fetch error:", err);
@@ -602,7 +658,7 @@ export function createApiApp() {
 
     res
       .status(200)
-      .setHeader("Cache-Control", "public, max-age=300, s-maxage=300")
+      .setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400")
       .type("application/xml; charset=utf-8")
       .send(xml);
   };
@@ -3788,6 +3844,81 @@ MUHIM QOIDALAR:
       res.status(500).json({ error: "Ariza holatini tekshirib bo'lmadi." });
     }
   });
+
+  // Optional SSR SEO HTML renderer for serverless deployments (Vercel)
+  if (options.enableSsrHtml) {
+    let cachedTemplate: string | null = null;
+
+    const loadHtmlTemplate = async (origin: string): Promise<string> => {
+      if (cachedTemplate) return cachedTemplate;
+      const candidates = [
+        path.join(process.cwd(), "dist", "index.html"),
+        path.join(process.cwd(), "index.html"),
+      ];
+      for (const filePath of candidates) {
+        try {
+          if (fs.existsSync(filePath)) {
+            const content = fs.readFileSync(filePath, "utf-8");
+            if (content.includes("id=\"root\"") || content.includes("id='root'")) {
+              cachedTemplate = content;
+              return content;
+            }
+          }
+        } catch {
+          // continue
+        }
+      }
+      // Fallback: fetch static CDN index.html (excluded from rewrite) once per warm instance
+      try {
+        const resp = await fetch(`${origin}/index.html`, {
+          headers: { "X-Internal-SSR-Fetch": "1" },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (resp.ok) {
+          const text = await resp.text();
+          if (text.includes("id=\"root\"") || text.includes("id='root'")) {
+            cachedTemplate = text;
+            return text;
+          }
+        }
+      } catch (err) {
+        console.warn("SSR template CDN fetch fallback failed:", err);
+      }
+      return `<!doctype html><html lang="uz"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/></head><body><div id="root"></div></body></html>`;
+    };
+
+    app.get("*", async (req, res, next) => {
+      const lowerPath = (req.path || "/").toLowerCase();
+      if (
+        lowerPath.startsWith("/api/") ||
+        lowerPath.startsWith("/assets/") ||
+        lowerPath.startsWith("/src/") ||
+        lowerPath === "/index.html" ||
+        req.get("x-internal-ssr-fetch") === "1"
+      ) {
+        return next();
+      }
+      if (/\.[a-z0-9]{1,8}$/i.test(lowerPath) && !lowerPath.endsWith(".html")) {
+        return next();
+      }
+      try {
+        const origin = resolveOriginFromSeoRequest(req);
+        const [template, seo] = await Promise.all([
+          loadHtmlTemplate(origin),
+          resolveRouteSeoMetadata(req, origin),
+        ]);
+        const html = injectSeoMetadataIntoHtml(template, seo);
+        res
+          .status(200)
+          .setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=3600")
+          .type("text/html; charset=utf-8")
+          .send(html);
+      } catch (err) {
+        console.error("Vercel SSR SEO render error:", err);
+        next();
+      }
+    });
+  }
 
   // Safe error handlers so malformed JSON payloads or unexpected errors never leak stack traces
   app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {

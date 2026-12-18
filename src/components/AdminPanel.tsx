@@ -6290,11 +6290,15 @@ export default function AdminPanel({
                         <button
                           type="button"
                           onClick={async () => {
-                            await apiFetch(`/api/admin/promos/${pr.id}`, {
-                              method: "PATCH",
-                              body: JSON.stringify({ isActive: !pr.isActive }),
-                            });
-                            loadAllAdminData("marketing");
+                            try {
+                              await apiFetch(`/api/admin/promos/${pr.id}`, {
+                                method: "PATCH",
+                                body: JSON.stringify({ isActive: !pr.isActive }),
+                              });
+                              await loadAllAdminData("marketing");
+                            } catch (err: any) {
+                              showToast(err?.message || "Promokodni yangilab bo'lmadi");
+                            }
                           }}
                           className={`px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
                             pr.isActive
@@ -6307,8 +6311,14 @@ export default function AdminPanel({
                         <button
                           type="button"
                           onClick={async () => {
-                            await apiFetch(`/api/admin/promos/${pr.id}`, { method: "DELETE" });
-                            loadAllAdminData("marketing");
+                            try {
+                              await apiFetch(`/api/admin/promos/${pr.id}`, { method: "DELETE" });
+                              setPromos((prev) => prev.filter((item) => item.id !== pr.id));
+                              showToast("Promokod o'chirildi");
+                              await loadAllAdminData("marketing");
+                            } catch (err: any) {
+                              showToast(err?.message || "Promokodni o'chirib bo'lmadi");
+                            }
                           }}
                           className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
                           aria-label="O'chirish"
@@ -6420,8 +6430,14 @@ export default function AdminPanel({
                       <button
                         type="button"
                         onClick={async () => {
-                          await apiFetch(`/api/admin/banners/${bn.id}`, { method: "DELETE" });
-                          loadAllAdminData("marketing");
+                          try {
+                            await apiFetch(`/api/admin/banners/${bn.id}`, { method: "DELETE" });
+                            setBanners((prev) => prev.filter((item) => item.id !== bn.id));
+                            showToast("Banner o'chirildi");
+                            await loadAllAdminData("marketing");
+                          } catch (err: any) {
+                            showToast(err?.message || "Bannerni o'chirib bo'lmadi");
+                          }
                         }}
                         className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer shrink-0"
                         aria-label="O'chirish"

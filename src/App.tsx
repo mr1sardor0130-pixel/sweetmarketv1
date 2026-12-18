@@ -202,6 +202,8 @@ const RESERVED_TOP_SLUGS = new Set([
   "robots.txt",
   "robot.txt",
   "sitemap.xml",
+  "llms.txt",
+  "llms-full.txt",
   "hamkor-bolish",
   "become-partner",
   "privacy",

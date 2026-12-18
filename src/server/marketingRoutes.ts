@@ -1439,12 +1439,21 @@ export function createMarketingRouter() {
 
   router.delete("/promos/:id", async (req, res) => {
     try {
+      setNoStoreHeaders(res);
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Yaroqsiz ID." });
       await ensureDatabaseReady();
-      await getDb().delete(promoCodes).where(eq(promoCodes.id, id));
-      await logMarketingAudit("Marketing", "promo_deleted", "promo_codes", id);
-      res.json({ deleted: true });
+      const db = getDb();
+      await db.delete(promoRedemptions).where(eq(promoRedemptions.promoId, id));
+      const deleted = await db.delete(promoCodes).where(eq(promoCodes.id, id)).returning();
+      await logMarketingAudit(
+        "Marketing",
+        "promo_deleted",
+        "promo_codes",
+        id,
+        deleted[0]?.code || undefined
+      );
+      res.json({ deleted: true, id });
     } catch (error) {
       console.error("Marketing delete promo error:", error);
       res.status(500).json({ error: "Promokodni o'chirib bo'lmadi." });

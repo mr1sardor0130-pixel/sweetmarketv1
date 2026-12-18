@@ -1,11 +1,31 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "dist/index.html"
+    }
+  },
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/sitemap.xml", "destination": "/api/index" },
     { "source": "/robots.txt", "destination": "/api/index" },
     { "source": "/robot.txt", "destination": "/api/index" },
+    { "source": "/llms.txt", "destination": "/api/index" },
+    { "source": "/llms-full.txt", "destination": "/api/index" },
     { "source": "/google5053840b9156b3d0.html", "destination": "/api/index" },
-    { "source": "/((?!api/|assets/|src/assets/).*)", "destination": "/index.html" }
+    { "source": "/", "destination": "/api/index" },
+    { "source": "/katalog", "destination": "/api/index" },
+    { "source": "/katalog/(.*)", "destination": "/api/index" },
+    { "source": "/product/(.*)", "destination": "/api/index" },
+    { "source": "/partner-store/(.*)", "destination": "/api/index" },
+    { "source": "/restoranlar", "destination": "/api/index" },
+    { "source": "/ai-tort", "destination": "/api/index" },
+    { "source": "/hamkor-bolish", "destination": "/api/index" },
+    { "source": "/become-partner", "destination": "/api/index" },
+    { "source": "/privacy", "destination": "/api/index" },
+    { "source": "/maxfiylik", "destination": "/api/index" },
+    { "source": "/offer", "destination": "/api/index" },
+    { "source": "/oferta", "destination": "/api/index" },
+    { "source": "/((?!api/|assets/|src/assets/|index\\.html|manifest\\.json|favicon\\.ico).*)", "destination": "/index.html" }
   ]
 }
