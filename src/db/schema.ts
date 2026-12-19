@@ -742,6 +742,11 @@ export const teamMembers = pgTable("team_members", {
   statusNote: text("status_note"),
   founderQuote: text("founder_quote"),
   websiteUrl: text("website_url"),
+  instagramUrl: text("instagram_url"),
+  linkedinUrl: text("linkedin_url"),
+  youtubeUrl: text("youtube_url"),
+  contactEmail: text("contact_email"),
+  contactPhone: text("contact_phone"),
   isPublicProfile: boolean("is_public_profile").notNull().default(true),
   passwordHash: text("password_hash"),
   telegramId: text("telegram_id").unique(),
@@ -847,6 +852,14 @@ export const teamCompanyProfile = pgTable("team_company_profile", {
     .default("/assets/aistudio/sweetmarket_icon_trimmed.png"),
   headquarters: text("headquarters").notNull().default("Toshkent, O'zbekiston"),
   foundedYear: text("founded_year").notNull().default("2026"),
+  instagramUrl: text("instagram_url"),
+  telegramUrl: text("telegram_url"),
+  linkedinUrl: text("linkedin_url"),
+  youtubeUrl: text("youtube_url"),
+  contactEmail: text("contact_email"),
+  contactPhone: text("contact_phone"),
+  contactAddress: text("contact_address"),
+  workingHours: text("working_hours"),
   updatedBy: text("updated_by"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -866,4 +879,48 @@ export const teamJournalEntries = pgTable("team_journal_entries", {
   isPublic: boolean("is_public").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const teamTariffs = pgTable("team_tariffs", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  priceLabel: text("price_label").notNull(),
+  billingNote: text("billing_note"),
+  summary: text("summary"),
+  featuresJson: jsonb("features_json").$type<string[]>().notNull().default([]),
+  isFeatured: boolean("is_featured").notNull().default(false),
+  sortOrder: integer("sort_order").notNull().default(0),
+  isActive: boolean("is_active").notNull().default(true),
+  createdBy: text("created_by").notNull().default("Wentric"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const teamAnnouncements = pgTable("team_announcements", {
+  id: serial("id").primaryKey(),
+  kind: text("kind").notNull().default("news"), // news | announcement | note
+  title: text("title").notNull(),
+  summary: text("summary"),
+  body: text("body").notNull(),
+  publishedDate: text("published_date").notNull(),
+  isPinned: boolean("is_pinned").notNull().default(false),
+  isPublished: boolean("is_published").notNull().default(true),
+  authorMemberId: integer("author_member_id").references(() => teamMembers.id, {
+    onDelete: "set null",
+  }),
+  authorUsername: text("author_username").notNull().default("wentric"),
+  authorName: text("author_name").notNull().default("Wentric"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const teamInquiries = pgTable("team_inquiries", {
+  id: serial("id").primaryKey(),
+  fullName: text("full_name").notNull(),
+  contact: text("contact").notNull(),
+  subject: text("subject"),
+  message: text("message").notNull(),
+  targetMemberUsername: text("target_member_username"),
+  status: text("status").notNull().default("new"), // new | read | replied
+  createdAt: timestamp("created_at").defaultNow().notNull(),
 });

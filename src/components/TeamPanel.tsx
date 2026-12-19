@@ -24,6 +24,7 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Megaphone,
   Menu,
   Plus,
   RefreshCw,
@@ -42,6 +43,7 @@ import {
 } from "lucide-react";
 import SmartLogoCropModal, { PreparedLogoResult } from "./SmartLogoCropModal";
 import TeamJournalSection from "./TeamJournalSection";
+import TeamCorporateContentSection from "./TeamCorporateContentSection";
 
 type TeamRole = "owner" | "strategist" | "manager" | "viewer";
 type TeamSection =
@@ -50,6 +52,7 @@ type TeamSection =
   | "tasks"
   | "roadmap"
   | "journal"
+  | "corporate"
   | "system"
   | "company"
   | "team";
@@ -72,6 +75,14 @@ interface CompanyProfile {
   subsidiaryLogoUrl: string;
   headquarters: string;
   foundedYear: string;
+  instagramUrl?: string | null;
+  telegramUrl?: string | null;
+  linkedinUrl?: string | null;
+  youtubeUrl?: string | null;
+  contactEmail?: string | null;
+  contactPhone?: string | null;
+  contactAddress?: string | null;
+  workingHours?: string | null;
   updatedBy?: string | null;
   updatedAt?: string | null;
 }
@@ -90,6 +101,14 @@ const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
   subsidiaryLogoUrl: "/assets/aistudio/sweetmarket_icon_trimmed.png",
   headquarters: "Toshkent, O'zbekiston",
   foundedYear: "2026",
+  instagramUrl: null,
+  telegramUrl: null,
+  linkedinUrl: null,
+  youtubeUrl: null,
+  contactEmail: null,
+  contactPhone: null,
+  contactAddress: null,
+  workingHours: null,
 };
 
 interface TeamActor {
@@ -362,6 +381,7 @@ const NAV_ITEMS: Array<{
   { id: "tasks", label: "Vazifalar", icon: CheckSquare },
   { id: "roadmap", label: "Yo‘l xaritasi", icon: CalendarRange },
   { id: "journal", label: "Jurnal va profil", icon: BookOpen },
+  { id: "corporate", label: "Tarif va e’lonlar", icon: Megaphone },
   { id: "system", label: "Tizim ko‘rinishi", icon: Eye, hint: "Preview" },
   { id: "company", label: "Kompaniya va brend", icon: Building2 },
   { id: "team", label: "Jamoa va Telegram", icon: Users },
@@ -387,6 +407,10 @@ const SECTION_META: Record<TeamSection, { title: string; subtitle: string }> = {
   journal: {
     title: "Jurnal va profil",
     subtitle: "Har bir jamoa a’zosining qisqacha profili, holati va kundalik ish jurnali",
+  },
+  corporate: {
+    title: "Tarif, yangilik va aloqa",
+    subtitle: "Rasmiy /group sahifasi uchun tariflar, yangiliklar, e’lonlar va murojaatlar",
   },
   system: {
     title: "Tizim ko‘rinishi",
@@ -575,6 +599,14 @@ export default function TeamPanel({
     logoUrl: string;
     headquarters: string;
     foundedYear: string;
+    instagramUrl: string;
+    telegramUrl: string;
+    linkedinUrl: string;
+    youtubeUrl: string;
+    contactEmail: string;
+    contactPhone: string;
+    contactAddress: string;
+    workingHours: string;
     saving: boolean;
     uploadingLogo: boolean;
     error: string | null;
@@ -588,6 +620,14 @@ export default function TeamPanel({
     logoUrl: DEFAULT_COMPANY_PROFILE.logoUrl,
     headquarters: DEFAULT_COMPANY_PROFILE.headquarters,
     foundedYear: DEFAULT_COMPANY_PROFILE.foundedYear,
+    instagramUrl: "",
+    telegramUrl: "",
+    linkedinUrl: "",
+    youtubeUrl: "",
+    contactEmail: "",
+    contactPhone: "",
+    contactAddress: "",
+    workingHours: "",
     saving: false,
     uploadingLogo: false,
     error: null,
@@ -1135,6 +1175,14 @@ export default function TeamPanel({
       logoUrl: company.logoUrl || DEFAULT_COMPANY_PROFILE.logoUrl,
       headquarters: company.headquarters || "",
       foundedYear: company.foundedYear || "2026",
+      instagramUrl: company.instagramUrl || "",
+      telegramUrl: company.telegramUrl || "",
+      linkedinUrl: company.linkedinUrl || "",
+      youtubeUrl: company.youtubeUrl || "",
+      contactEmail: company.contactEmail || "",
+      contactPhone: company.contactPhone || "",
+      contactAddress: company.contactAddress || "",
+      workingHours: company.workingHours || "",
       saving: false,
       uploadingLogo: false,
       error: null,
@@ -1288,6 +1336,14 @@ export default function TeamPanel({
           logoUrl: companyModal.logoUrl.trim() || DEFAULT_COMPANY_PROFILE.logoUrl,
           headquarters: companyModal.headquarters.trim(),
           foundedYear: companyModal.foundedYear.trim(),
+          instagramUrl: companyModal.instagramUrl.trim() || null,
+          telegramUrl: companyModal.telegramUrl.trim() || null,
+          linkedinUrl: companyModal.linkedinUrl.trim() || null,
+          youtubeUrl: companyModal.youtubeUrl.trim() || null,
+          contactEmail: companyModal.contactEmail.trim() || null,
+          contactPhone: companyModal.contactPhone.trim() || null,
+          contactAddress: companyModal.contactAddress.trim() || null,
+          workingHours: companyModal.workingHours.trim() || null,
         }),
       });
       setAuthStatus((prev) => ({
@@ -4255,6 +4311,18 @@ export default function TeamPanel({
                   }}
                 />
               )}
+              {activeSection === "corporate" && (
+                <TeamCorporateContentSection
+                  dbConnected={authStatus.dbConnected}
+                  canWrite={canWrite}
+                  apiFetch={apiFetch}
+                  showToast={showToast}
+                  onOpenPublicGroup={(uname) => {
+                    if (onOpenGroup) onOpenGroup(uname);
+                    else window.location.assign(uname ? `/group/${uname}` : "/group");
+                  }}
+                />
+              )}
               {activeSection === "system" && renderSystemPreview()}
               {activeSection === "company" && renderCompany()}
               {activeSection === "team" && renderTeam()}
@@ -4420,6 +4488,94 @@ export default function TeamPanel({
                   onChange={(e) => setCompanyModal((p) => ({ ...p, foundedYear: e.target.value }))}
                   className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                 />
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 space-y-3">
+              <div className="text-xs font-semibold text-slate-900">
+                Ijtimoiy tarmoqlar va rasmiy aloqa (/group)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Instagram</label>
+                  <input
+                    type="text"
+                    value={companyModal.instagramUrl}
+                    onChange={(e) => setCompanyModal((p) => ({ ...p, instagramUrl: e.target.value }))}
+                    placeholder="@wentric.uz yoki URL"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Telegram</label>
+                  <input
+                    type="text"
+                    value={companyModal.telegramUrl}
+                    onChange={(e) => setCompanyModal((p) => ({ ...p, telegramUrl: e.target.value }))}
+                    placeholder="@wentric yoki URL"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Telefon</label>
+                  <input
+                    type="text"
+                    value={companyModal.contactPhone}
+                    onChange={(e) => setCompanyModal((p) => ({ ...p, contactPhone: e.target.value }))}
+                    placeholder="+998 71 000 00 00"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={companyModal.contactEmail}
+                    onChange={(e) => setCompanyModal((p) => ({ ...p, contactEmail: e.target.value }))}
+                    placeholder="info@wentric.uz"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">LinkedIn</label>
+                  <input
+                    type="text"
+                    value={companyModal.linkedinUrl}
+                    onChange={(e) => setCompanyModal((p) => ({ ...p, linkedinUrl: e.target.value }))}
+                    placeholder="https://linkedin.com/company/..."
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">YouTube</label>
+                  <input
+                    type="text"
+                    value={companyModal.youtubeUrl}
+                    onChange={(e) => setCompanyModal((p) => ({ ...p, youtubeUrl: e.target.value }))}
+                    placeholder="@wentric yoki URL"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Ofis manzili</label>
+                  <input
+                    type="text"
+                    value={companyModal.contactAddress}
+                    onChange={(e) => setCompanyModal((p) => ({ ...p, contactAddress: e.target.value }))}
+                    placeholder="Toshkent sh., ..."
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Ish vaqti</label>
+                  <input
+                    type="text"
+                    value={companyModal.workingHours}
+                    onChange={(e) => setCompanyModal((p) => ({ ...p, workingHours: e.target.value }))}
+                    placeholder="Du–Sha, 09:00–18:00"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
               </div>
             </div>
 

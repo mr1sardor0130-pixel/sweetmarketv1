@@ -33,6 +33,11 @@ export interface TeamJournalMemberProfile {
   statusNote?: string | null;
   founderQuote?: string | null;
   websiteUrl?: string | null;
+  instagramUrl?: string | null;
+  linkedinUrl?: string | null;
+  youtubeUrl?: string | null;
+  contactEmail?: string | null;
+  contactPhone?: string | null;
   isPublicProfile?: boolean;
   telegramLinked?: boolean;
   telegramUsername?: string | null;
@@ -240,6 +245,11 @@ export default function TeamJournalSection({
     statusNote: string;
     founderQuote: string;
     websiteUrl: string;
+    instagramUrl: string;
+    linkedinUrl: string;
+    youtubeUrl: string;
+    contactEmail: string;
+    contactPhone: string;
     isPublicProfile: boolean;
     uploadingAvatar: boolean;
     syncingTgAvatar: boolean;
@@ -256,6 +266,11 @@ export default function TeamJournalSection({
     statusNote: "",
     founderQuote: "",
     websiteUrl: "",
+    instagramUrl: "",
+    linkedinUrl: "",
+    youtubeUrl: "",
+    contactEmail: "",
+    contactPhone: "",
     isPublicProfile: true,
     uploadingAvatar: false,
     syncingTgAvatar: false,
@@ -427,6 +442,11 @@ export default function TeamJournalSection({
       statusNote: myProfile?.statusNote || "",
       founderQuote: myProfile?.founderQuote || "",
       websiteUrl: myProfile?.websiteUrl || "",
+      instagramUrl: myProfile?.instagramUrl || "",
+      linkedinUrl: myProfile?.linkedinUrl || "",
+      youtubeUrl: myProfile?.youtubeUrl || "",
+      contactEmail: myProfile?.contactEmail || "",
+      contactPhone: myProfile?.contactPhone || "",
       isPublicProfile: myProfile?.isPublicProfile !== false,
       uploadingAvatar: false,
       syncingTgAvatar: false,
@@ -491,6 +511,11 @@ export default function TeamJournalSection({
           statusNote: profileModal.statusNote.trim(),
           founderQuote: profileModal.founderQuote.trim(),
           websiteUrl: profileModal.websiteUrl.trim(),
+          instagramUrl: profileModal.instagramUrl.trim(),
+          linkedinUrl: profileModal.linkedinUrl.trim(),
+          youtubeUrl: profileModal.youtubeUrl.trim(),
+          contactEmail: profileModal.contactEmail.trim(),
+          contactPhone: profileModal.contactPhone.trim(),
           isPublicProfile: profileModal.isPublicProfile,
         }),
       });
@@ -963,8 +988,8 @@ export default function TeamJournalSection({
                   className="mt-0.5 accent-emerald-700"
                 />
                 <span className="text-xs text-slate-800 leading-snug">
-                  <strong className="font-semibold">Ommaviy portfolio (/group)</strong> sahifasida va
-                  shaxsiy sahifamda sharh sifatida ko‘rinsin
+                  <strong className="font-semibold">Ommaviy sahifada (/group)</strong> va
+                  shaxsiy sahifamda izoh sifatida ko‘rinsin
                 </span>
               </label>
             )}
@@ -1154,17 +1179,72 @@ export default function TeamJournalSection({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Shaxsiy veb-sayt yoki havola (ixtiyoriy)
-              </label>
-              <input
-                type="text"
-                value={profileModal.websiteUrl}
-                onChange={(e) => setProfileModal((p) => ({ ...p, websiteUrl: e.target.value }))}
-                placeholder="https://wentric.uz"
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
-              />
+            <div className="pt-2 border-t border-slate-100 space-y-3">
+              <div className="text-xs font-semibold text-slate-900">
+                Ijtimoiy tarmoqlar va bog‘lanish
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Instagram</label>
+                  <input
+                    type="text"
+                    value={profileModal.instagramUrl}
+                    onChange={(e) => setProfileModal((p) => ({ ...p, instagramUrl: e.target.value }))}
+                    placeholder="@username yoki URL"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Telefon</label>
+                  <input
+                    type="text"
+                    value={profileModal.contactPhone}
+                    onChange={(e) => setProfileModal((p) => ({ ...p, contactPhone: e.target.value }))}
+                    placeholder="+998 90 123 45 67"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={profileModal.contactEmail}
+                    onChange={(e) => setProfileModal((p) => ({ ...p, contactEmail: e.target.value }))}
+                    placeholder="ism@wentric.uz"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">LinkedIn</label>
+                  <input
+                    type="text"
+                    value={profileModal.linkedinUrl}
+                    onChange={(e) => setProfileModal((p) => ({ ...p, linkedinUrl: e.target.value }))}
+                    placeholder="https://linkedin.com/in/..."
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">YouTube</label>
+                  <input
+                    type="text"
+                    value={profileModal.youtubeUrl}
+                    onChange={(e) => setProfileModal((p) => ({ ...p, youtubeUrl: e.target.value }))}
+                    placeholder="@kanal yoki URL"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Veb-sayt</label>
+                  <input
+                    type="text"
+                    value={profileModal.websiteUrl}
+                    onChange={(e) => setProfileModal((p) => ({ ...p, websiteUrl: e.target.value }))}
+                    placeholder="https://wentric.uz"
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
             </div>
 
             <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">

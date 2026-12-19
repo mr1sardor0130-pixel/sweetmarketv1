@@ -238,7 +238,20 @@ export async function ensureTeamSchema(): Promise<void> {
   await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS status_note TEXT`;
   await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS founder_quote TEXT`;
   await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS website_url TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS instagram_url TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS linkedin_url TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS youtube_url TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS contact_email TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS contact_phone TEXT`;
   await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS is_public_profile BOOLEAN NOT NULL DEFAULT TRUE`;
+  await sql`ALTER TABLE team_company_profile ADD COLUMN IF NOT EXISTS instagram_url TEXT`;
+  await sql`ALTER TABLE team_company_profile ADD COLUMN IF NOT EXISTS telegram_url TEXT`;
+  await sql`ALTER TABLE team_company_profile ADD COLUMN IF NOT EXISTS linkedin_url TEXT`;
+  await sql`ALTER TABLE team_company_profile ADD COLUMN IF NOT EXISTS youtube_url TEXT`;
+  await sql`ALTER TABLE team_company_profile ADD COLUMN IF NOT EXISTS contact_email TEXT`;
+  await sql`ALTER TABLE team_company_profile ADD COLUMN IF NOT EXISTS contact_phone TEXT`;
+  await sql`ALTER TABLE team_company_profile ADD COLUMN IF NOT EXISTS contact_address TEXT`;
+  await sql`ALTER TABLE team_company_profile ADD COLUMN IF NOT EXISTS working_hours TEXT`;
   await sql`
     CREATE TABLE IF NOT EXISTS team_journal_entries (
       id SERIAL PRIMARY KEY,
@@ -258,6 +271,51 @@ export async function ensureTeamSchema(): Promise<void> {
     )
   `;
   await sql`ALTER TABLE team_journal_entries ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_tariffs (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      price_label TEXT NOT NULL,
+      billing_note TEXT,
+      summary TEXT,
+      features_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      is_featured BOOLEAN NOT NULL DEFAULT FALSE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_by TEXT NOT NULL DEFAULT 'Wentric',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_announcements (
+      id SERIAL PRIMARY KEY,
+      kind TEXT NOT NULL DEFAULT 'news',
+      title TEXT NOT NULL,
+      summary TEXT,
+      body TEXT NOT NULL,
+      published_date TEXT NOT NULL,
+      is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+      is_published BOOLEAN NOT NULL DEFAULT TRUE,
+      author_member_id INTEGER REFERENCES team_members(id) ON DELETE SET NULL,
+      author_username TEXT NOT NULL DEFAULT 'wentric',
+      author_name TEXT NOT NULL DEFAULT 'Wentric',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_inquiries (
+      id SERIAL PRIMARY KEY,
+      full_name TEXT NOT NULL,
+      contact TEXT NOT NULL,
+      subject TEXT,
+      message TEXT NOT NULL,
+      target_member_username TEXT,
+      status TEXT NOT NULL DEFAULT 'new',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
   await sql`CREATE INDEX IF NOT EXISTS idx_team_journal_member_date ON team_journal_entries(member_id, entry_date DESC)`;
 }
 

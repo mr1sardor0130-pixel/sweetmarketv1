@@ -18,12 +18,15 @@ import {
   promoCodes,
   restaurants,
   supportThreads,
+  teamAnnouncements,
   teamAuthSessions,
   teamCompanyProfile,
   teamGoals,
+  teamInquiries,
   teamJournalEntries,
   teamMembers,
   teamPlans,
+  teamTariffs,
   teamTasks,
   users,
 } from "../db/schema.ts";
@@ -117,6 +120,14 @@ const DEFAULT_COMPANY_PROFILE = {
   subsidiaryLogoUrl: "/assets/aistudio/sweetmarket_icon_trimmed.png",
   headquarters: "Toshkent, O'zbekiston",
   foundedYear: "2026",
+  instagramUrl: null as string | null,
+  telegramUrl: null as string | null,
+  linkedinUrl: null as string | null,
+  youtubeUrl: null as string | null,
+  contactEmail: null as string | null,
+  contactPhone: null as string | null,
+  contactAddress: null as string | null,
+  workingHours: null as string | null,
   updatedBy: null as string | null,
   updatedAt: null as Date | string | null,
 };
@@ -200,6 +211,11 @@ function sanitizeTeamMember(m: typeof teamMembers.$inferSelect) {
     statusNote: m.statusNote || null,
     founderQuote: m.founderQuote || null,
     websiteUrl: m.websiteUrl || null,
+    instagramUrl: m.instagramUrl || null,
+    linkedinUrl: m.linkedinUrl || null,
+    youtubeUrl: m.youtubeUrl || null,
+    contactEmail: m.contactEmail || null,
+    contactPhone: m.contactPhone || null,
     isPublicProfile: m.isPublicProfile !== false,
     telegramId: m.telegramId,
     telegramUsername: m.telegramUsername,
@@ -223,9 +239,47 @@ function sanitizeWebsiteUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim();
   if (!s || s.length > 300) return null;
-  if (/^https?:\/\//i.test(s)) return s;
-  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.toString().slice(0, 300);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`.slice(0, 300);
   return null;
+}
+
+function sanitizeSocialUrl(raw: unknown, platform: "instagram" | "telegram" | "linkedin" | "youtube"): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s || s.length > 300) return null;
+  if (/^https?:\/\//i.test(s)) {
+    return sanitizeWebsiteUrl(s);
+  }
+  const handle = s.replace(/^@+/, "").replace(/[^a-zA-Z0-9._\-/]/g, "").slice(0, 120);
+  if (!handle) return null;
+  if (platform === "instagram") return `https://instagram.com/${handle.replace(/^\/+/, "")}`;
+  if (platform === "telegram") return `https://t.me/${handle.replace(/^\/+/, "")}`;
+  if (platform === "linkedin") return `https://linkedin.com/in/${handle.replace(/^\/+/, "")}`;
+  return `https://youtube.com/@${handle.replace(/^\/+/, "")}`;
+}
+
+function sanitizeEmail(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().toLowerCase().slice(0, 140);
+  if (!s) return null;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s : null;
+}
+
+function sanitizePhone(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().replace(/[^\d+\s()-]/g, "").slice(0, 40);
+  return s.replace(/\D/g, "").length >= 7 ? s : null;
 }
 
 function sanitizePublicMember(m: typeof teamMembers.$inferSelect, entryCount = 0) {
@@ -242,6 +296,11 @@ function sanitizePublicMember(m: typeof teamMembers.$inferSelect, entryCount = 0
     statusNote: m.statusNote || null,
     founderQuote: m.founderQuote || null,
     websiteUrl: m.websiteUrl || null,
+    instagramUrl: m.instagramUrl || null,
+    linkedinUrl: m.linkedinUrl || null,
+    youtubeUrl: m.youtubeUrl || null,
+    contactEmail: m.contactEmail || null,
+    contactPhone: m.contactPhone || null,
     telegramUsername: m.telegramUsername || null,
     entryCount,
   };
@@ -723,7 +782,7 @@ export function createTeamRouter() {
   });
 
   // ============================================================
-  // PUBLIC PORTFOLIO & FOUNDER PAGES (/group, /group/:username)
+  // PUBLIC CORPORATE, TEAM, TARIFFS, NEWS & CONTACT (/group, /group/:username)
   // Zero sensitive fields exposed; strictly read-only & opt-in.
   // ============================================================
   const publicPortfolioLimiter = createRateLimiter({
@@ -733,7 +792,14 @@ export function createTeamRouter() {
     message: "Juda ko'p so'rov. Biroz kuting.",
   });
 
-  router.get("/public/portfolio", publicPortfolioLimiter, async (_req, res) => {
+  const publicContactLimiter = createRateLimiter({
+    name: "team_public_contact",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 8,
+    message: "Juda ko'p murojaat yuborildi. Birozdan so'ng qayta urinib ko'ring.",
+  });
+
+  const handlePublicOverview = async (_req: TeamRequest, res: Response) => {
     try {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
       const company = await getCompanyProfile(dbReady);
@@ -743,54 +809,74 @@ export function createTeamRouter() {
           company,
           members: [],
           publicEntries: [],
+          tariffs: [],
+          announcements: [],
           stats: {
             memberCount: 0,
             publicNotesCount: 0,
             activeRestaurantsCount: 0,
             activeProductsCount: 0,
+            tariffsCount: 0,
+            announcementsCount: 0,
           },
         });
       }
 
       await ensureTeamSchema();
       const db = getDb();
-      const [memberRows, publicEntries, restCnt, prodCnt] = await Promise.all([
-        db
-          .select()
-          .from(teamMembers)
-          .where(and(eq(teamMembers.isActive, true), eq(teamMembers.isPublicProfile, true)))
-          .orderBy(teamMembers.id),
-        db
-          .select({
-            id: teamJournalEntries.id,
-            memberId: teamJournalEntries.memberId,
-            authorUsername: teamJournalEntries.authorUsername,
-            authorName: teamJournalEntries.authorName,
-            authorDepartment: teamJournalEntries.authorDepartment,
-            authorRole: teamJournalEntries.authorRole,
-            title: teamJournalEntries.title,
-            body: teamJournalEntries.body,
-            entryDate: teamJournalEntries.entryDate,
-            category: teamJournalEntries.category,
-          })
-          .from(teamJournalEntries)
-          .where(
-            and(
-              eq(teamJournalEntries.visibility, "team"),
-              eq(teamJournalEntries.isPublic, true)
+      const [memberRows, publicEntries, tariffRows, announcementRows, restCnt, prodCnt] =
+        await Promise.all([
+          db
+            .select()
+            .from(teamMembers)
+            .where(and(eq(teamMembers.isActive, true), eq(teamMembers.isPublicProfile, true)))
+            .orderBy(teamMembers.id),
+          db
+            .select({
+              id: teamJournalEntries.id,
+              memberId: teamJournalEntries.memberId,
+              authorUsername: teamJournalEntries.authorUsername,
+              authorName: teamJournalEntries.authorName,
+              authorDepartment: teamJournalEntries.authorDepartment,
+              authorRole: teamJournalEntries.authorRole,
+              title: teamJournalEntries.title,
+              body: teamJournalEntries.body,
+              entryDate: teamJournalEntries.entryDate,
+              category: teamJournalEntries.category,
+            })
+            .from(teamJournalEntries)
+            .where(
+              and(
+                eq(teamJournalEntries.visibility, "team"),
+                eq(teamJournalEntries.isPublic, true)
+              )
             )
-          )
-          .orderBy(desc(teamJournalEntries.entryDate), desc(teamJournalEntries.createdAt))
-          .limit(60),
-        db
-          .select({ cnt: sql<number>`count(*)::int` })
-          .from(restaurants)
-          .where(eq(restaurants.isActive, true)),
-        db
-          .select({ cnt: sql<number>`count(*)::int` })
-          .from(products)
-          .where(and(eq(products.isActive, true), eq(products.isDraft, false))),
-      ]);
+            .orderBy(desc(teamJournalEntries.entryDate), desc(teamJournalEntries.createdAt))
+            .limit(60),
+          db
+            .select()
+            .from(teamTariffs)
+            .where(eq(teamTariffs.isActive, true))
+            .orderBy(teamTariffs.sortOrder, teamTariffs.id),
+          db
+            .select()
+            .from(teamAnnouncements)
+            .where(eq(teamAnnouncements.isPublished, true))
+            .orderBy(
+              desc(teamAnnouncements.isPinned),
+              desc(teamAnnouncements.publishedDate),
+              desc(teamAnnouncements.createdAt)
+            )
+            .limit(60),
+          db
+            .select({ cnt: sql<number>`count(*)::int` })
+            .from(restaurants)
+            .where(eq(restaurants.isActive, true)),
+          db
+            .select({ cnt: sql<number>`count(*)::int` })
+            .from(products)
+            .where(and(eq(products.isActive, true), eq(products.isDraft, false))),
+        ]);
 
       const counts = new Map<number, number>();
       const avatarByMember = new Map<number, string | null>();
@@ -809,18 +895,28 @@ export function createTeamRouter() {
           ...e,
           authorAvatarUrl: e.memberId ? avatarByMember.get(e.memberId) || null : null,
         })),
+        tariffs: tariffRows,
+        announcements: announcementRows.map((a) => ({
+          ...a,
+          authorAvatarUrl: a.authorMemberId ? avatarByMember.get(a.authorMemberId) || null : null,
+        })),
         stats: {
           memberCount: memberRows.length,
           publicNotesCount: publicEntries.length,
           activeRestaurantsCount: Number(restCnt[0]?.cnt || 0),
           activeProductsCount: Number(prodCnt[0]?.cnt || 0),
+          tariffsCount: tariffRows.length,
+          announcementsCount: announcementRows.length,
         },
       });
     } catch (err) {
-      console.error("team public portfolio error:", err);
-      res.status(500).json({ error: "Portfolio ma'lumotlarini yuklab bo'lmadi." });
+      console.error("team public overview error:", err);
+      res.status(500).json({ error: "Kompaniya ma'lumotlarini yuklab bo'lmadi." });
     }
-  });
+  };
+
+  router.get("/public/overview", publicPortfolioLimiter, handlePublicOverview);
+  router.get("/public/portfolio", publicPortfolioLimiter, handlePublicOverview);
 
   router.get("/public/members/:username", publicPortfolioLimiter, async (req, res) => {
     try {
@@ -852,29 +948,42 @@ export function createTeamRouter() {
         return res.status(404).json({ error: "Profil topilmadi yoki yashirilgan.", company });
       }
       const member = found[0];
-      const publicEntries = await db
-        .select({
-          id: teamJournalEntries.id,
-          memberId: teamJournalEntries.memberId,
-          authorUsername: teamJournalEntries.authorUsername,
-          authorName: teamJournalEntries.authorName,
-          authorDepartment: teamJournalEntries.authorDepartment,
-          authorRole: teamJournalEntries.authorRole,
-          title: teamJournalEntries.title,
-          body: teamJournalEntries.body,
-          entryDate: teamJournalEntries.entryDate,
-          category: teamJournalEntries.category,
-        })
-        .from(teamJournalEntries)
-        .where(
-          and(
-            eq(teamJournalEntries.memberId, member.id),
-            eq(teamJournalEntries.visibility, "team"),
-            eq(teamJournalEntries.isPublic, true)
+      const [publicEntries, memberAnnouncements] = await Promise.all([
+        db
+          .select({
+            id: teamJournalEntries.id,
+            memberId: teamJournalEntries.memberId,
+            authorUsername: teamJournalEntries.authorUsername,
+            authorName: teamJournalEntries.authorName,
+            authorDepartment: teamJournalEntries.authorDepartment,
+            authorRole: teamJournalEntries.authorRole,
+            title: teamJournalEntries.title,
+            body: teamJournalEntries.body,
+            entryDate: teamJournalEntries.entryDate,
+            category: teamJournalEntries.category,
+          })
+          .from(teamJournalEntries)
+          .where(
+            and(
+              eq(teamJournalEntries.memberId, member.id),
+              eq(teamJournalEntries.visibility, "team"),
+              eq(teamJournalEntries.isPublic, true)
+            )
           )
-        )
-        .orderBy(desc(teamJournalEntries.entryDate), desc(teamJournalEntries.createdAt))
-        .limit(50);
+          .orderBy(desc(teamJournalEntries.entryDate), desc(teamJournalEntries.createdAt))
+          .limit(50),
+        db
+          .select()
+          .from(teamAnnouncements)
+          .where(
+            and(
+              eq(teamAnnouncements.authorMemberId, member.id),
+              eq(teamAnnouncements.isPublished, true)
+            )
+          )
+          .orderBy(desc(teamAnnouncements.isPinned), desc(teamAnnouncements.publishedDate))
+          .limit(30),
+      ]);
 
       res.json({
         dbConnected: true,
@@ -884,10 +993,61 @@ export function createTeamRouter() {
           ...e,
           authorAvatarUrl: member.avatarUrl || null,
         })),
+        memberAnnouncements: memberAnnouncements.map((a) => ({
+          ...a,
+          authorAvatarUrl: member.avatarUrl || null,
+        })),
       });
     } catch (err) {
       console.error("team public member error:", err);
       res.status(500).json({ error: "Profilni yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/public/contact", publicContactLimiter, async (req, res) => {
+    try {
+      const fullName = typeof req.body?.fullName === "string" ? req.body.fullName.trim().slice(0, 100) : "";
+      const contact = typeof req.body?.contact === "string" ? req.body.contact.trim().slice(0, 140) : "";
+      const subject = typeof req.body?.subject === "string" ? req.body.subject.trim().slice(0, 140) : null;
+      const message = typeof req.body?.message === "string" ? req.body.message.trim().slice(0, 2000) : "";
+      const targetMemberUsername =
+        typeof req.body?.targetMemberUsername === "string" && req.body.targetMemberUsername.trim()
+          ? sanitizeUsername(req.body.targetMemberUsername) || null
+          : null;
+
+      if (!fullName || fullName.length < 2) {
+        return res.status(400).json({ error: "Ismingizni kiriting." });
+      }
+      if (!contact || contact.length < 4) {
+        return res.status(400).json({ error: "Telefon raqam, Telegram yoki email manzilingizni kiriting." });
+      }
+      if (!message || message.length < 5) {
+        return res.status(400).json({ error: "Murojaat matnini qisqacha yozing." });
+      }
+
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+      if (!dbReady) {
+        return res.status(503).json({
+          error: "Ma'lumotlar bazasi ulanmagan. Ishchi saytda (sweetmarket.uz) murojaatlar qabul qilinadi.",
+        });
+      }
+      await ensureTeamSchema();
+      const inserted = await getDb()
+        .insert(teamInquiries)
+        .values({
+          fullName,
+          contact,
+          subject,
+          message,
+          targetMemberUsername,
+          status: "new",
+        })
+        .returning({ id: teamInquiries.id });
+
+      res.status(201).json({ ok: true, id: inserted[0]?.id });
+    } catch (err) {
+      console.error("team public contact error:", err);
+      res.status(500).json({ error: "Murojaatni yuborib bo'lmadi." });
     }
   });
 
@@ -1060,6 +1220,38 @@ export function createTeamRouter() {
         typeof req.body?.foundedYear === "string"
           ? req.body.foundedYear.trim().replace(/[^\d]/g, "").slice(0, 4) || "2026"
           : current.foundedYear;
+      const instagramUrl =
+        req.body?.instagramUrl !== undefined
+          ? sanitizeSocialUrl(req.body.instagramUrl, "instagram")
+          : current.instagramUrl;
+      const telegramUrl =
+        req.body?.telegramUrl !== undefined
+          ? sanitizeSocialUrl(req.body.telegramUrl, "telegram")
+          : current.telegramUrl;
+      const linkedinUrl =
+        req.body?.linkedinUrl !== undefined
+          ? sanitizeSocialUrl(req.body.linkedinUrl, "linkedin")
+          : current.linkedinUrl;
+      const youtubeUrl =
+        req.body?.youtubeUrl !== undefined
+          ? sanitizeSocialUrl(req.body.youtubeUrl, "youtube")
+          : current.youtubeUrl;
+      const contactEmail =
+        req.body?.contactEmail !== undefined
+          ? sanitizeEmail(req.body.contactEmail)
+          : current.contactEmail;
+      const contactPhone =
+        req.body?.contactPhone !== undefined
+          ? sanitizePhone(req.body.contactPhone)
+          : current.contactPhone;
+      const contactAddress =
+        req.body?.contactAddress !== undefined
+          ? String(req.body.contactAddress || "").trim().slice(0, 200) || null
+          : current.contactAddress;
+      const workingHours =
+        req.body?.workingHours !== undefined
+          ? String(req.body.workingHours || "").trim().slice(0, 120) || null
+          : current.workingHours;
 
       const db = getDb();
       const saved = await db
@@ -1077,6 +1269,14 @@ export function createTeamRouter() {
           subsidiaryLogoUrl: current.subsidiaryLogoUrl || "/assets/aistudio/sweetmarket_icon_trimmed.png",
           headquarters,
           foundedYear,
+          instagramUrl,
+          telegramUrl,
+          linkedinUrl,
+          youtubeUrl,
+          contactEmail,
+          contactPhone,
+          contactAddress,
+          workingHours,
           updatedBy: req.teamActor!.displayName,
           updatedAt: new Date(),
         })
@@ -1091,6 +1291,14 @@ export function createTeamRouter() {
             logoUrl,
             headquarters,
             foundedYear,
+            instagramUrl,
+            telegramUrl,
+            linkedinUrl,
+            youtubeUrl,
+            contactEmail,
+            contactPhone,
+            contactAddress,
+            workingHours,
             updatedBy: req.teamActor!.displayName,
             updatedAt: new Date(),
           },
@@ -2064,6 +2272,21 @@ export function createTeamRouter() {
       if (req.body?.websiteUrl !== undefined) {
         patch.websiteUrl = sanitizeWebsiteUrl(req.body.websiteUrl);
       }
+      if (req.body?.instagramUrl !== undefined) {
+        patch.instagramUrl = sanitizeSocialUrl(req.body.instagramUrl, "instagram");
+      }
+      if (req.body?.linkedinUrl !== undefined) {
+        patch.linkedinUrl = sanitizeSocialUrl(req.body.linkedinUrl, "linkedin");
+      }
+      if (req.body?.youtubeUrl !== undefined) {
+        patch.youtubeUrl = sanitizeSocialUrl(req.body.youtubeUrl, "youtube");
+      }
+      if (req.body?.contactEmail !== undefined) {
+        patch.contactEmail = sanitizeEmail(req.body.contactEmail);
+      }
+      if (req.body?.contactPhone !== undefined) {
+        patch.contactPhone = sanitizePhone(req.body.contactPhone);
+      }
       if (typeof req.body?.isPublicProfile === "boolean") {
         patch.isPublicProfile = req.body.isPublicProfile;
       }
@@ -2512,6 +2735,324 @@ export function createTeamRouter() {
     } catch (err) {
       console.error("team journal delete error:", err);
       res.status(500).json({ error: "Yozuvni o'chirib bo'lmadi." });
+    }
+  });
+
+  // ============================================================
+  // TARIFFS (Tariflar)
+  // ============================================================
+  router.get("/tariffs", async (_req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!isDatabaseConfigured()) return res.json({ tariffs: [], dbConnected: false });
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const rows = await getDb()
+        .select()
+        .from(teamTariffs)
+        .orderBy(teamTariffs.sortOrder, teamTariffs.id);
+      res.json({ tariffs: rows, dbConnected: true });
+    } catch (err) {
+      console.error("team tariffs list error:", err);
+      res.status(500).json({ error: "Tariflarni yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/tariffs", requireTeamWriter, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 80) : "";
+      const priceLabel = typeof req.body?.priceLabel === "string" ? req.body.priceLabel.trim().slice(0, 60) : "";
+      if (!name || !priceLabel) {
+        return res.status(400).json({ error: "Tarif nomi va narxini kiriting." });
+      }
+      const featuresJson = Array.isArray(req.body?.features)
+        ? req.body.features
+            .map((f: unknown) => String(f || "").trim().slice(0, 140))
+            .filter(Boolean)
+            .slice(0, 16)
+        : [];
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const inserted = await getDb()
+        .insert(teamTariffs)
+        .values({
+          name,
+          priceLabel,
+          billingNote: typeof req.body?.billingNote === "string" ? req.body.billingNote.trim().slice(0, 80) || null : null,
+          summary: typeof req.body?.summary === "string" ? req.body.summary.trim().slice(0, 400) || null : null,
+          featuresJson,
+          isFeatured: Boolean(req.body?.isFeatured),
+          sortOrder: Number.isFinite(Number(req.body?.sortOrder)) ? Math.round(Number(req.body.sortOrder)) : 0,
+          isActive: req.body?.isActive !== false,
+          createdBy: req.teamActor!.displayName,
+        })
+        .returning();
+      await logTeamAudit(req.teamActor!, "team_tariff_created", "team_tariffs", inserted[0].id, name);
+      res.status(201).json({ tariff: inserted[0] });
+    } catch (err) {
+      console.error("team tariff create error:", err);
+      res.status(500).json({ error: "Tarifni saqlab bo'lmadi." });
+    }
+  });
+
+  router.patch("/tariffs/:id", requireTeamWriter, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID noto'g'ri." });
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      if (typeof req.body?.name === "string" && req.body.name.trim()) {
+        patch.name = req.body.name.trim().slice(0, 80);
+      }
+      if (typeof req.body?.priceLabel === "string" && req.body.priceLabel.trim()) {
+        patch.priceLabel = req.body.priceLabel.trim().slice(0, 60);
+      }
+      if (req.body?.billingNote !== undefined) {
+        patch.billingNote = String(req.body.billingNote || "").trim().slice(0, 80) || null;
+      }
+      if (req.body?.summary !== undefined) {
+        patch.summary = String(req.body.summary || "").trim().slice(0, 400) || null;
+      }
+      if (Array.isArray(req.body?.features)) {
+        patch.featuresJson = req.body.features
+          .map((f: unknown) => String(f || "").trim().slice(0, 140))
+          .filter(Boolean)
+          .slice(0, 16);
+      }
+      if (typeof req.body?.isFeatured === "boolean") patch.isFeatured = req.body.isFeatured;
+      if (typeof req.body?.isActive === "boolean") patch.isActive = req.body.isActive;
+      if (req.body?.sortOrder !== undefined && Number.isFinite(Number(req.body.sortOrder))) {
+        patch.sortOrder = Math.round(Number(req.body.sortOrder));
+      }
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const updated = await getDb()
+        .update(teamTariffs)
+        .set(patch)
+        .where(eq(teamTariffs.id, id))
+        .returning();
+      if (!updated.length) return res.status(404).json({ error: "Tarif topilmadi." });
+      res.json({ tariff: updated[0] });
+    } catch (err) {
+      console.error("team tariff update error:", err);
+      res.status(500).json({ error: "Tarifni yangilab bo'lmadi." });
+    }
+  });
+
+  router.delete("/tariffs/:id", requireTeamWriter, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID noto'g'ri." });
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      await getDb().delete(teamTariffs).where(eq(teamTariffs.id, id));
+      await logTeamAudit(req.teamActor!, "team_tariff_deleted", "team_tariffs", id);
+      res.json({ deleted: true });
+    } catch (err) {
+      console.error("team tariff delete error:", err);
+      res.status(500).json({ error: "Tarifni o'chirib bo'lmadi." });
+    }
+  });
+
+  // ============================================================
+  // NEWS, ANNOUNCEMENTS & NOTES (Yangiliklar, E'lonlar, Izohlar)
+  // ============================================================
+  const ANNOUNCEMENT_KINDS = new Set(["news", "announcement", "note"]);
+
+  router.get("/announcements", async (_req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!isDatabaseConfigured()) return res.json({ announcements: [], dbConnected: false });
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const rows = await getDb()
+        .select()
+        .from(teamAnnouncements)
+        .orderBy(
+          desc(teamAnnouncements.isPinned),
+          desc(teamAnnouncements.publishedDate),
+          desc(teamAnnouncements.createdAt)
+        );
+      res.json({ announcements: rows, dbConnected: true });
+    } catch (err) {
+      console.error("team announcements list error:", err);
+      res.status(500).json({ error: "Yangilik va e'lonlarni yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/announcements", requireTeamWriter, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const actor = req.teamActor!;
+      const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 180) : "";
+      const body = typeof req.body?.body === "string" ? req.body.body.trim().slice(0, 3000) : "";
+      if (!title || !body) {
+        return res.status(400).json({ error: "Sarlavha va matnni kiriting." });
+      }
+      const kind = typeof req.body?.kind === "string" && ANNOUNCEMENT_KINDS.has(req.body.kind)
+        ? req.body.kind
+        : "news";
+      const rawDate = typeof req.body?.publishedDate === "string" ? req.body.publishedDate.trim() : "";
+      const publishedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+        ? rawDate
+        : new Date().toISOString().slice(0, 10);
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const inserted = await getDb()
+        .insert(teamAnnouncements)
+        .values({
+          kind,
+          title,
+          summary: typeof req.body?.summary === "string" ? req.body.summary.trim().slice(0, 300) || null : null,
+          body,
+          publishedDate,
+          isPinned: Boolean(req.body?.isPinned),
+          isPublished: req.body?.isPublished !== false,
+          authorMemberId: actor.memberId || null,
+          authorUsername: actor.username,
+          authorName: actor.displayName,
+        })
+        .returning();
+      await logTeamAudit(actor, "team_announcement_created", "team_announcements", inserted[0].id, title);
+      res.status(201).json({ announcement: inserted[0] });
+    } catch (err) {
+      console.error("team announcement create error:", err);
+      res.status(500).json({ error: "E'lonni saqlab bo'lmadi." });
+    }
+  });
+
+  router.patch("/announcements/:id", requireTeamWriter, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID noto'g'ri." });
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      if (typeof req.body?.kind === "string" && ANNOUNCEMENT_KINDS.has(req.body.kind)) {
+        patch.kind = req.body.kind;
+      }
+      if (typeof req.body?.title === "string" && req.body.title.trim()) {
+        patch.title = req.body.title.trim().slice(0, 180);
+      }
+      if (req.body?.summary !== undefined) {
+        patch.summary = String(req.body.summary || "").trim().slice(0, 300) || null;
+      }
+      if (typeof req.body?.body === "string" && req.body.body.trim()) {
+        patch.body = req.body.body.trim().slice(0, 3000);
+      }
+      if (typeof req.body?.publishedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.body.publishedDate)) {
+        patch.publishedDate = req.body.publishedDate;
+      }
+      if (typeof req.body?.isPinned === "boolean") patch.isPinned = req.body.isPinned;
+      if (typeof req.body?.isPublished === "boolean") patch.isPublished = req.body.isPublished;
+
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const updated = await getDb()
+        .update(teamAnnouncements)
+        .set(patch)
+        .where(eq(teamAnnouncements.id, id))
+        .returning();
+      if (!updated.length) return res.status(404).json({ error: "Yozuv topilmadi." });
+      res.json({ announcement: updated[0] });
+    } catch (err) {
+      console.error("team announcement update error:", err);
+      res.status(500).json({ error: "E'lonni yangilab bo'lmadi." });
+    }
+  });
+
+  router.delete("/announcements/:id", requireTeamWriter, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID noto'g'ri." });
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      await getDb().delete(teamAnnouncements).where(eq(teamAnnouncements.id, id));
+      await logTeamAudit(req.teamActor!, "team_announcement_deleted", "team_announcements", id);
+      res.json({ deleted: true });
+    } catch (err) {
+      console.error("team announcement delete error:", err);
+      res.status(500).json({ error: "E'lonni o'chirib bo'lmadi." });
+    }
+  });
+
+  // ============================================================
+  // PUBLIC CONTACT INQUIRIES INBOX (Aloqa murojaatlari)
+  // ============================================================
+  router.get("/inquiries", async (_req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!isDatabaseConfigured()) return res.json({ inquiries: [], dbConnected: false });
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const rows = await getDb()
+        .select()
+        .from(teamInquiries)
+        .orderBy(desc(teamInquiries.createdAt))
+        .limit(100);
+      res.json({ inquiries: rows, dbConnected: true });
+    } catch (err) {
+      console.error("team inquiries list error:", err);
+      res.status(500).json({ error: "Murojaatlarni yuklab bo'lmadi." });
+    }
+  });
+
+  router.patch("/inquiries/:id", requireTeamWriter, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID noto'g'ri." });
+      const status =
+        typeof req.body?.status === "string" && ["new", "read", "replied"].includes(req.body.status)
+          ? req.body.status
+          : "read";
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const updated = await getDb()
+        .update(teamInquiries)
+        .set({ status })
+        .where(eq(teamInquiries.id, id))
+        .returning();
+      if (!updated.length) return res.status(404).json({ error: "Murojaat topilmadi." });
+      res.json({ inquiry: updated[0] });
+    } catch (err) {
+      console.error("team inquiry update error:", err);
+      res.status(500).json({ error: "Holatni yangilab bo'lmadi." });
+    }
+  });
+
+  router.delete("/inquiries/:id", requireTeamWriter, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID noto'g'ri." });
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      await getDb().delete(teamInquiries).where(eq(teamInquiries.id, id));
+      res.json({ deleted: true });
+    } catch (err) {
+      console.error("team inquiry delete error:", err);
+      res.status(500).json({ error: "Murojaatni o'chirib bo'lmadi." });
     }
   });
 

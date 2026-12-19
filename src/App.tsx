@@ -1906,11 +1906,11 @@ export default function App() {
     if (isGroupMode) {
       applyPageSeo({
         title: groupUsername
-          ? `@${groupUsername} — Wentric × SweetMarket Asoschilar`
-          : "Wentric × SweetMarket — Asoschilar va Portfolio",
+          ? `@${groupUsername} — Wentric`
+          : "Wentric — SweetMarket",
         description: groupUsername
-          ? `@${groupUsername} profili, sharhlari va SweetMarket loyihasidagi faoliyati.`
-          : "Wentric bosh kompaniyasi, SweetMarket loyihasi va asoschilar jamoasining ochiq portfoliosi hamda sharhlari.",
+          ? `@${groupUsername} profili, ijtimoiy tarmoqlari, yangiliklari va izohlari.`
+          : "Wentric bosh kompaniyasi, SweetMarket yo‘nalishi, jamoa, tariflar, yangiliklar va rasmiy aloqa sahifasi.",
         canonicalPath: groupUsername ? `/group/${encodeURIComponent(groupUsername)}` : "/group",
         jsonLd: null,
       });
