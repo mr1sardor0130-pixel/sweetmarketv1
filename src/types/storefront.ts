@@ -64,6 +64,9 @@ export interface StoreSettingsData {
   privacyPolicyText?: string | null;
   publicOfferText?: string | null;
   legalUpdatedAt?: string | null;
+  platformPaused?: boolean;
+  platformPauseMessage?: string | null;
+  platformPausedAt?: string | null;
 }
 
 export interface PartnerRestaurant {

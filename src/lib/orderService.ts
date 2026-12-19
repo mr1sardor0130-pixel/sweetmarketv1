@@ -153,6 +153,17 @@ export async function createAuthoritativeOrderForUser(params: CreateOrderParams)
   const db = getDb();
   const { userId } = params;
 
+  const globalSettings = await getCanonicalStoreSettings(db);
+  if (globalSettings?.platformPaused) {
+    throw Object.assign(
+      new Error(
+        globalSettings.platformPauseMessage ||
+          "Platforma faoliyati vaqtincha to'xtatilgan. Tez orada qaytamiz!"
+      ),
+      { statusCode: 503 }
+    );
+  }
+
   const userRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!userRows.length) {
     throw Object.assign(new Error("Foydalanuvchi topilmadi."), { statusCode: 404 });
@@ -2043,6 +2054,18 @@ export async function createOrRefreshTolovGoLinkForOrder(params: {
 }> {
   await ensureDatabaseReady();
   const db = getDb();
+
+  const globalSettings = await getCanonicalStoreSettings(db);
+  if (globalSettings?.platformPaused) {
+    return {
+      ok: false,
+      statusCode: 503,
+      tolovgoConfigured: false,
+      error:
+        globalSettings.platformPauseMessage ||
+        "Platforma faoliyati vaqtincha to'xtatilgan. Onlayn to'lovlar yopilgan.",
+    };
+  }
 
   const rawRef = String(params.orderIdOrNumber || "").trim();
   if (!rawRef) {

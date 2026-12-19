@@ -1,10 +1,11 @@
 import { Router } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
-import { verifySync } from "otplib";
+import { verifyTotpToken } from "../lib/totp.ts";
 import QRCode from "qrcode";
 import {
   ensureDatabaseReady,
+  getCanonicalAdminCredential,
   getDb,
   isDatabaseConfigured,
 } from "../db/index.ts";
@@ -324,8 +325,8 @@ export function createMarketingRouter() {
 
       let totpEnabled = false;
       if (dbReady) {
-        const creds = await getDb().select().from(adminCredentials).limit(1);
-        totpEnabled = Boolean(creds[0]?.isTotpEnabled && creds[0]?.totpSecret);
+        const cred = await getCanonicalAdminCredential(getDb());
+        totpEnabled = Boolean(cred?.isTotpEnabled && cred?.totpSecret);
       }
 
       res.json({
@@ -552,7 +553,8 @@ export function createMarketingRouter() {
           if (tgRows[0]) effectiveUserId = tgRows[0].id;
         }
 
-        const creds = db ? await db.select().from(adminCredentials).limit(1) : [];
+        const cred = db ? await getCanonicalAdminCredential(db) : null;
+        const creds = cred ? [cred] : [];
         if (envPasscode) {
           if (!timingSafeStringMatch(secretInput, envPasscode)) {
             const strike = await recordFailedAuthAttempt(req, {
@@ -602,8 +604,12 @@ export function createMarketingRouter() {
           if (!totpCode) {
             return res.status(401).json({ error: "2FA (Authenticator) kodini kiriting.", requiresTotp: true });
           }
-          const okTotp = verifySync({ token: totpCode, secret: creds[0].totpSecret });
-          if (!okTotp?.valid) {
+          const okTotpValid = verifyTotpToken({
+            secret: creds[0].totpSecret,
+            token: totpCode,
+            windowSteps: 2,
+          });
+          if (!okTotpValid) {
             return res.status(401).json({ error: "2FA kodi noto'g'ri.", requiresTotp: true });
           }
         }

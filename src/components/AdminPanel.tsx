@@ -41,6 +41,7 @@ import {
   Package,
   Play,
   Plus,
+  Power,
   QrCode,
   RefreshCw,
   Search,
@@ -387,10 +388,33 @@ export default function AdminPanel({
   const [totpSetupData, setTotpSetupData] = useState<{
     secret: string;
     otpauthUrl: string;
-    qrDataUrl: string;
+    qrDataUrl: string | null;
+    qrFallback?: boolean;
+    telegramSent?: boolean;
+    telegramError?: string | null;
+    maskedRecipient?: string | null;
+    hasActiveTotp?: boolean;
   } | null>(null);
   const [totpEnableCode, setTotpEnableCode] = useState("");
   const [isSettingUpTotp, setIsSettingUpTotp] = useState(false);
+  const [isVerifyingTotp, setIsVerifyingTotp] = useState(false);
+  const [totpFeedback, setTotpFeedback] = useState<{
+    type: "success" | "error" | "info";
+    text: string;
+  } | null>(null);
+
+  // Platform Pause / Kill-Switch (OTP-protected) State
+  const DEFAULT_PAUSE_MSG =
+    "Platformada texnik tanaffus (YaTT ga o'tish ishlari olib borilmoqda). Tez orada qaytamiz!";
+  const [platformModalOpen, setPlatformModalOpen] = useState(false);
+  const [platformTargetPaused, setPlatformTargetPaused] = useState(true);
+  const [platformPauseDraftMessage, setPlatformPauseDraftMessage] = useState(DEFAULT_PAUSE_MSG);
+  const [platformDisableTolovgo, setPlatformDisableTolovgo] = useState(true);
+  const [platformOtpCode, setPlatformOtpCode] = useState("");
+  const [platformOtpError, setPlatformOtpError] = useState<string | null>(null);
+  const [platformOtpInfo, setPlatformOtpInfo] = useState<string | null>(null);
+  const [isSendingPlatformOtp, setIsSendingPlatformOtp] = useState(false);
+  const [isSubmittingPlatformStatus, setIsSubmittingPlatformStatus] = useState(false);
 
   // Live Support Chat CRM State
   const [chatThreads, setChatThreads] = useState<any[]>([]);
@@ -1382,12 +1406,28 @@ export default function AdminPanel({
   return (
     <div className="h-screen w-full overflow-hidden bg-[#F8FAFC] text-slate-900 flex">
       {/* Toast Notification */}
-      {toast && (
-        <div className="fixed top-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium flex items-center gap-2 border border-slate-700">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{toast}</span>
-        </div>
-      )}
+      {toast && (() => {
+        const isErrorToast =
+          /bo'lmadi|xato|noto'g'ri|topilmadi|ulanmagan|tugagan|blok|ruxsat|mumkin emas|failed|error/i.test(
+            toast
+          );
+        return (
+          <div
+            className={`fixed top-5 right-5 z-50 text-white px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium flex items-center gap-2 border ${
+              isErrorToast
+                ? "bg-rose-700 border-rose-500"
+                : "bg-slate-900 border-slate-700"
+            }`}
+          >
+            {isErrorToast ? (
+              <AlertTriangle className="w-4 h-4 text-rose-200 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            )}
+            <span>{toast}</span>
+          </div>
+        );
+      })()}
 
       {/* Hidden File Inputs for Blob Upload */}
       <input
@@ -1735,6 +1775,50 @@ export default function AdminPanel({
                   Patentni ko&apos;rish
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Active Platform Paused Alert Banner */}
+          {Boolean(settings?.platformPaused ?? dashboard?.settings?.platformPaused) && (
+            <div className="mb-4 bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
+                  <Power className="w-5 h-5" />
+                </div>
+                <div className="text-xs space-y-0.5">
+                  <div className="font-bold text-amber-950">
+                    Platforma faoliyati vaqtincha TO&apos;XTATILGAN
+                  </div>
+                  <p className="text-amber-900">
+                    {settings?.platformPauseMessage ||
+                      dashboard?.settings?.platformPauseMessage ||
+                      DEFAULT_PAUSE_MSG}
+                  </p>
+                  {settings?.tolovgoEnabled === false && (
+                    <p className="text-[11px] font-semibold text-amber-800">
+                      TolovGo onlayn to&apos;lovlari ham o&apos;chirilgan.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlatformTargetPaused(false);
+                  setPlatformPauseDraftMessage(
+                    settings?.platformPauseMessage ||
+                      dashboard?.settings?.platformPauseMessage ||
+                      DEFAULT_PAUSE_MSG
+                  );
+                  setPlatformOtpCode("");
+                  setPlatformOtpError(null);
+                  setPlatformOtpInfo(null);
+                  setPlatformModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Qayta yoqish (OTP)
+              </button>
             </div>
           )}
 
@@ -7247,8 +7331,23 @@ export default function AdminPanel({
 
                   <p className="text-slate-500 leading-relaxed">
                     Google Authenticator yoki Authy ilovangizni ulang. Kalitni QR kod orqali skanerlashingiz yoki
-                    to'g'ridan-to'g'ri Admin Telegram botingizga yuborishingiz mumkin.
+                    to&apos;g&apos;ridan-to&apos;g&apos;ri Admin Telegram botingizga yuborishingiz mumkin. Yangi QR kod yaratish mavjud
+                    faol 2FA ni tasdiqlanmaguncha o&apos;chirmaydi.
                   </p>
+
+                  {totpFeedback && (
+                    <div
+                      className={`p-3 rounded-lg border text-xs font-medium ${
+                        totpFeedback.type === "error"
+                          ? "bg-rose-50 border-rose-200 text-rose-800"
+                          : totpFeedback.type === "success"
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                          : "bg-sky-50 border-sky-200 text-sky-800"
+                      }`}
+                    >
+                      {totpFeedback.text}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -7256,22 +7355,34 @@ export default function AdminPanel({
                       disabled={isSettingUpTotp}
                       onClick={async () => {
                         setIsSettingUpTotp(true);
+                        setTotpFeedback(null);
                         try {
                           const res = await apiFetch("/api/admin/auth/totp/setup", {
                             method: "POST",
                             body: JSON.stringify({ sendToTelegram: false }),
                           });
                           setTotpSetupData(res);
+                          setTotpEnableCode("");
+                          setTotpFeedback({
+                            type: "info",
+                            text: "Yangi 2FA QR kod yaratildi. Google Authenticator ilovasida skanerlang va 6 xonali kodni kiriting.",
+                          });
                           showToast("2FA QR kodi yaratildi");
                         } catch (err: any) {
-                          showToast(err.message);
+                          const msg = err?.message || "2FA QR kodini yaratib bo'lmadi.";
+                          setTotpFeedback({ type: "error", text: msg });
+                          showToast(msg);
                         } finally {
                           setIsSettingUpTotp(false);
                         }
                       }}
                       className="px-3 py-2 bg-slate-900 text-white font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
                     >
-                      <QrCode className="w-3.5 h-3.5" />
+                      {isSettingUpTotp ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <QrCode className="w-3.5 h-3.5" />
+                      )}
                       <span>2FA QR Yaratish</span>
                     </button>
 
@@ -7280,19 +7391,29 @@ export default function AdminPanel({
                       disabled={isSettingUpTotp}
                       onClick={async () => {
                         setIsSettingUpTotp(true);
+                        setTotpFeedback(null);
                         try {
                           const res = await apiFetch("/api/admin/auth/totp/setup", {
                             method: "POST",
                             body: JSON.stringify({ sendToTelegram: true }),
                           });
                           setTotpSetupData(res);
-                          showToast(
-                            res.telegramSent
-                              ? "2FA kaliti Admin Telegram botingizga yuborildi!"
-                              : "QR yaratildi (Telegramga yuborish uchun Admin Telegram ID va bot sozlangan bo'lishi kerak)"
-                          );
+                          setTotpEnableCode("");
+                          if (res.telegramSent) {
+                            const msg = `2FA kaliti Admin Telegram botingizga (${res.maskedRecipient || "Telegram"}) yuborildi!`;
+                            setTotpFeedback({ type: "success", text: msg });
+                            showToast(msg);
+                          } else {
+                            const msg =
+                              res.telegramError ||
+                              "QR yaratildi, lekin Telegramga yuborib bo'lmadi. QR kodni to'g'ridan-to'g'ri skanerlang.";
+                            setTotpFeedback({ type: "info", text: msg });
+                            showToast(msg);
+                          }
                         } catch (err: any) {
-                          showToast(err.message);
+                          const msg = err?.message || "2FA kalitini yaratishda xatolik.";
+                          setTotpFeedback({ type: "error", text: msg });
+                          showToast(msg);
                         } finally {
                           setIsSettingUpTotp(false);
                         }
@@ -7307,29 +7428,76 @@ export default function AdminPanel({
                       <button
                         type="button"
                         onClick={async () => {
+                          setTotpFeedback(null);
                           try {
                             await apiFetch("/api/admin/auth/totp/disable", { method: "POST" });
                             setTotpSetupData(null);
+                            setTotpEnableCode("");
+                            setTotpFeedback({ type: "info", text: "2FA Authenticator o'chirildi." });
                             showToast("2FA o'chirildi");
                             loadAllAdminData("settings");
                           } catch (err: any) {
-                            showToast(err.message);
+                            const msg = err?.message || "2FA ni o'chirib bo'lmadi.";
+                            setTotpFeedback({ type: "error", text: msg });
+                            showToast(msg);
                           }
                         }}
                         className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold rounded-lg cursor-pointer"
                       >
-                        2FA ni O'chirish
+                        2FA ni O&apos;chirish
                       </button>
                     )}
                   </div>
 
                   {totpSetupData && (
-                    <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row gap-4 items-center">
-                      <img
-                        src={totpSetupData.qrDataUrl}
-                        alt="2FA QR Code"
-                        className="w-32 h-32 rounded-lg border border-slate-200 bg-white p-1 shrink-0"
-                      />
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const cleanCode = totpEnableCode.replace(/\D/g, "").slice(0, 6);
+                        if (cleanCode.length !== 6) {
+                          setTotpFeedback({
+                            type: "error",
+                            text: "6 xonali Authenticator kodini to'liq kiriting.",
+                          });
+                          return;
+                        }
+                        setIsVerifyingTotp(true);
+                        setTotpFeedback(null);
+                        try {
+                          await apiFetch("/api/admin/auth/totp/verify-enable", {
+                            method: "POST",
+                            body: JSON.stringify({ code: cleanCode }),
+                          });
+                          setTotpEnableCode("");
+                          setTotpSetupData(null);
+                          setTotpFeedback({
+                            type: "success",
+                            text: "2FA Authenticator muvaffaqiyatli bog'landi va faollashtirildi!",
+                          });
+                          showToast("2FA Authenticator muvaffaqiyatli faollashtirildi!");
+                          await loadAllAdminData("settings");
+                        } catch (err: any) {
+                          const msg = err?.message || "2FA kodini tasdiqlab bo'lmadi.";
+                          setTotpFeedback({ type: "error", text: msg });
+                          showToast(msg);
+                        } finally {
+                          setIsVerifyingTotp(false);
+                        }
+                      }}
+                      className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row gap-4 items-center"
+                    >
+                      {totpSetupData.qrDataUrl ? (
+                        <img
+                          src={totpSetupData.qrDataUrl}
+                          alt="2FA QR Code"
+                          className="w-32 h-32 rounded-lg border border-slate-200 bg-white p-1 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-32 h-32 rounded-lg border border-dashed border-amber-300 bg-amber-50 p-2 shrink-0 flex flex-col items-center justify-center text-center gap-1 text-[10px] text-amber-800 font-medium">
+                          <KeyRound className="w-5 h-5" />
+                          <span>QR o&apos;rniga pastdagi kalitni qo&apos;lda kiriting</span>
+                        </div>
+                      )}
                       <div className="space-y-2 flex-1 min-w-0 w-full">
                         <div>
                           <p className="text-[11px] font-semibold text-slate-600">Maxfiy kalit (Base32):</p>
@@ -7354,6 +7522,7 @@ export default function AdminPanel({
                           <input
                             type="text"
                             inputMode="numeric"
+                            autoComplete="one-time-code"
                             maxLength={6}
                             value={totpEnableCode}
                             onChange={(e) => setTotpEnableCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
@@ -7361,29 +7530,122 @@ export default function AdminPanel({
                             className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono tracking-widest"
                           />
                           <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await apiFetch("/api/admin/auth/totp/verify-enable", {
-                                  method: "POST",
-                                  body: JSON.stringify({ code: totpEnableCode }),
-                                });
-                                setTotpEnableCode("");
-                                setTotpSetupData(null);
-                                showToast("2FA Authenticator muvaffaqiyatli faollashtirildi!");
-                                loadAllAdminData("settings");
-                              } catch (err: any) {
-                                showToast(err.message);
-                              }
-                            }}
-                            className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg cursor-pointer"
+                            type="submit"
+                            disabled={isVerifyingTotp || totpEnableCode.length !== 6}
+                            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5"
                           >
-                            Tasdiqlash
+                            {isVerifyingTotp && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>Tasdiqlash</span>
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Maslahat: agar kod qabul qilinmasa, telefoningiz sozlamalarida vaqtni avtomatik
+                          (tarmoq bo&apos;yicha) rejimiga o&apos;tkazing.
+                        </p>
+                      </div>
+                    </form>
+                  )}
+                </div>
+
+                {/* OTP-Protected Platform Pause / Resume Kill-Switch */}
+                <div className="pt-5 border-t border-slate-200 space-y-3 text-xs">
+                  {(() => {
+                    const isPaused = Boolean(
+                      settings?.platformPaused ?? dashboard?.settings?.platformPaused
+                    );
+                    return (
+                      <div
+                        className={`p-4 rounded-xl border space-y-3 ${
+                          isPaused
+                            ? "bg-amber-50/70 border-amber-300"
+                            : "bg-rose-50/60 border-rose-200"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Power
+                              className={`w-4 h-4 ${isPaused ? "text-amber-700" : "text-rose-600"}`}
+                            />
+                            <h3 className="text-sm font-bold text-slate-900">
+                              Platforma Faoliyatini Boshqarish (OTP)
+                            </h3>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                              isPaused
+                                ? "bg-amber-100 text-amber-800 border-amber-300"
+                                : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            }`}
+                          >
+                            {isPaused ? "Faoliyat To'xtatilgan" : "Platforma Faol"}
+                          </span>
+                        </div>
+
+                        <p className="text-slate-600 leading-relaxed">
+                          YaTT ga o&apos;tish yoki texnik ishlar paytida do&apos;kon, yangi buyurtmalar va
+                          TolovGo to&apos;lovlarini bir tugma bilan to&apos;liq to&apos;xtatishingiz mumkin.
+                          Admin panel doimo ochiq qoladi. Har bir o&apos;zgartirish <b>OTP kod</b> bilan
+                          tasdiqlanadi.
+                        </p>
+
+                        <div className="space-y-2">
+                          <label className="block font-semibold text-slate-700">
+                            Mijozlarga ko&apos;rsatiladigan xabar:
+                          </label>
+                          <textarea
+                            rows={2}
+                            maxLength={500}
+                            value={platformPauseDraftMessage}
+                            onChange={(e) => setPlatformPauseDraftMessage(e.target.value)}
+                            placeholder={DEFAULT_PAUSE_MSG}
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs"
+                          />
+                        </div>
+
+                        {!isPaused && (
+                          <label className="flex items-center gap-2 text-slate-700 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={platformDisableTolovgo}
+                              onChange={(e) => setPlatformDisableTolovgo(e.target.checked)}
+                              className="rounded border-slate-300"
+                            />
+                            <span>TolovGo onlayn to&apos;lovlarini ham birga o&apos;chirish (tavsiya etiladi)</span>
+                          </label>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlatformTargetPaused(!isPaused);
+                              setPlatformPauseDraftMessage(
+                                (platformPauseDraftMessage || "").trim() ||
+                                  settings?.platformPauseMessage ||
+                                  DEFAULT_PAUSE_MSG
+                              );
+                              setPlatformOtpCode("");
+                              setPlatformOtpError(null);
+                              setPlatformOtpInfo(null);
+                              setPlatformModalOpen(true);
+                            }}
+                            className={`px-4 py-2 font-semibold rounded-lg text-white cursor-pointer inline-flex items-center gap-1.5 ${
+                              isPaused
+                                ? "bg-emerald-600 hover:bg-emerald-700"
+                                : "bg-rose-600 hover:bg-rose-700"
+                            }`}
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                            <span>
+                              {isPaused
+                                ? "Faoliyatni qayta yoqish (OTP)"
+                                : "Faoliyatni to'liq o'chirish (OTP)"}
+                            </span>
                           </button>
                         </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -10241,6 +10503,179 @@ export default function AdminPanel({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* OTP Confirmation Modal for Platform Pause / Resume */}
+      {platformModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden text-xs">
+            <div
+              className={`px-5 py-4 flex items-center justify-between text-white ${
+                platformTargetPaused ? "bg-rose-600" : "bg-emerald-600"
+              }`}
+            >
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Power className="w-4 h-4" />
+                <span>
+                  {platformTargetPaused
+                    ? "Faoliyatni to'liq o'chirish"
+                    : "Faoliyatni qayta yoqish"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPlatformModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const cleanOtp = platformOtpCode.replace(/\D/g, "").slice(0, 6);
+                if (cleanOtp.length !== 6) {
+                  setPlatformOtpError("6 xonali OTP kodini kiriting.");
+                  return;
+                }
+                setIsSubmittingPlatformStatus(true);
+                setPlatformOtpError(null);
+                try {
+                  const resp = await apiFetch("/api/admin/platform-status", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      paused: platformTargetPaused,
+                      message: platformPauseDraftMessage.trim() || DEFAULT_PAUSE_MSG,
+                      disableTolovgo: platformTargetPaused && platformDisableTolovgo,
+                      otpCode: cleanOtp,
+                    }),
+                  });
+                  if (resp?.settings) {
+                    setSettings(resp.settings);
+                  }
+                  setPlatformModalOpen(false);
+                  setPlatformOtpCode("");
+                  showToast(
+                    platformTargetPaused
+                      ? "Platforma faoliyati vaqtincha to'xtatildi!"
+                      : "Platforma faoliyati qayta yoqildi!"
+                  );
+                  await loadAllAdminData("settings");
+                } catch (err: any) {
+                  setPlatformOtpError(err?.message || "Tasdiqlashda xatolik yuz berdi.");
+                } finally {
+                  setIsSubmittingPlatformStatus(false);
+                }
+              }}
+              className="p-5 space-y-4"
+            >
+              <p className="text-slate-600 leading-relaxed">
+                {platformTargetPaused
+                  ? "Ushbu amal do'kon va yangi buyurtmalarni mijozlar uchun vaqtincha yopadi. Admin panel ishlab turadi."
+                  : "Platforma yana barcha mijozlar uchun ochiladi va buyurtmalar qabul qilina boshlaydi."}
+              </p>
+
+              <div className="space-y-1.5">
+                <p className="font-semibold text-slate-700">Tasdiqlash kodi manbasi:</p>
+                <p className="text-[11px] text-slate-500">
+                  {dashboard?.security?.totpEnabled
+                    ? "Google Authenticator 2FA ilovangizdagi 6 xonali kodni kiriting yoki pastdagi tugma bilan Telegramga bir martalik kod oling."
+                    : "Hozircha 2FA Authenticator ulanmagan. Pastdagi tugma orqali Telegramga bir martalik OTP kod yuboring (yoki avval Sozlamalarda 2FA ni bog'lang)."}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={isSendingPlatformOtp}
+                onClick={async () => {
+                  setIsSendingPlatformOtp(true);
+                  setPlatformOtpError(null);
+                  setPlatformOtpInfo(null);
+                  try {
+                    const resp = await apiFetch("/api/admin/auth/action-otp/send", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        purpose: "platform_status",
+                        targetPaused: platformTargetPaused,
+                      }),
+                    });
+                    setPlatformOtpInfo(
+                      `6 xonali OTP kod Telegramingizga (${resp.maskedRecipient || "Admin"}) yuborildi. Kod 5 daqiqa amal qiladi.`
+                    );
+                    showToast("OTP kod Telegramga yuborildi!");
+                  } catch (err: any) {
+                    setPlatformOtpError(err?.message || "Telegramga OTP yuborib bo'lmadi.");
+                  } finally {
+                    setIsSendingPlatformOtp(false);
+                  }
+                }}
+                className="w-full py-2 px-3 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isSendingPlatformOtp ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>Telegramga bir martalik OTP kod yuborish</span>
+              </button>
+
+              {platformOtpInfo && (
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-medium">
+                  {platformOtpInfo}
+                </div>
+              )}
+
+              {platformOtpError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-medium">
+                  {platformOtpError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700">
+                  6 xonali OTP tasdiqlash kodi
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  autoFocus
+                  value={platformOtpCode}
+                  onChange={(e) => setPlatformOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-lg font-mono text-base text-center tracking-[0.35em]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setPlatformModalOpen(false)}
+                  className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingPlatformStatus || platformOtpCode.length !== 6}
+                  className={`px-4 py-2 rounded-lg text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                    platformTargetPaused
+                      ? "bg-rose-600 hover:bg-rose-700"
+                      : "bg-emerald-600 hover:bg-emerald-700"
+                  }`}
+                >
+                  {isSubmittingPlatformStatus && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {platformTargetPaused ? "Tasdiqlash va o'chirish" : "Tasdiqlash va yoqish"}
+                  </span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

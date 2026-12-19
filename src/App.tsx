@@ -355,6 +355,9 @@ export default function App() {
     serviceFeeMax: 35000,
     cashbackPercent: 5,
     aiImageModel: "black-forest-labs/FLUX.1-schnell",
+    platformPaused: false,
+    platformPauseMessage: null,
+    platformPausedAt: null,
   });
 
   const [cartItemsList, setCartItemsList] = useState<CartEntry[]>([]);
@@ -1100,6 +1103,9 @@ export default function App() {
           serviceFeeMax: Number(data.storeSettings.serviceFeeMax ?? 35000),
           cashbackPercent: Number(data.storeSettings.cashbackPercent ?? 5),
           aiImageModel: data.storeSettings.aiImageModel || "black-forest-labs/FLUX.1-schnell",
+          platformPaused: Boolean(data.storeSettings.platformPaused),
+          platformPauseMessage: data.storeSettings.platformPauseMessage || null,
+          platformPausedAt: data.storeSettings.platformPausedAt || null,
         });
         setScheduledTimeSlot((prev) => (nextSlots.includes(prev) ? prev : nextSlots[0]));
         if (
@@ -1383,6 +1389,9 @@ export default function App() {
           privacyPolicyText: data.storeSettings.privacyPolicyText ?? prev.privacyPolicyText,
           publicOfferText: data.storeSettings.publicOfferText ?? prev.publicOfferText,
           legalUpdatedAt: data.storeSettings.legalUpdatedAt ?? prev.legalUpdatedAt,
+          platformPaused: Boolean(data.storeSettings.platformPaused),
+          platformPauseMessage: data.storeSettings.platformPauseMessage ?? prev.platformPauseMessage,
+          platformPausedAt: data.storeSettings.platformPausedAt ?? prev.platformPausedAt,
         }));
       }
 
@@ -3762,6 +3771,55 @@ export default function App() {
         {gmpQuotaBanner}
         <PartnerPortal slug={partnerSlug} onExitPortal={exitPartnerPortal} />
       </>
+    );
+  }
+
+  if (storeSettings.platformPaused) {
+    const cleanPhone = (storeSettings.supportPhone || "").replace(/[^\d+]/g, "");
+    return (
+      <div className="min-h-screen bg-[#FAF6F0] flex items-center justify-center p-6 text-slate-900">
+        {gmpQuotaBanner}
+        <div className="max-w-md w-full bg-white border border-amber-200 rounded-3xl shadow-sm p-8 text-center space-y-5">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-100 text-[#5B2E10] flex items-center justify-center">
+            <Clock className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-2xl font-bold text-[#5B2E10]">
+              {storeSettings.storeName || "SweetMarket"}
+            </h1>
+            <p className="text-sm font-semibold text-amber-800">
+              Platforma faoliyati vaqtincha to&apos;xtatilgan
+            </p>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {storeSettings.platformPauseMessage ||
+                "Platformada texnik tanaffus (YaTT ga o'tish ishlari olib borilmoqda). Tez orada qaytamiz!"}
+            </p>
+          </div>
+          <div className="pt-2 space-y-2.5 text-xs">
+            {cleanPhone && (
+              <a
+                href={`tel:${cleanPhone}`}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#5B2E10] text-white font-semibold inline-flex items-center justify-center gap-2 hover:bg-[#48230b]"
+              >
+                <span>Qo&apos;ng&apos;iroq qilish: {storeSettings.supportPhone}</span>
+              </a>
+            )}
+            {botUsername && (
+              <a
+                href={`https://t.me/${botUsername}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2.5 px-4 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 font-semibold inline-flex items-center justify-center gap-2 hover:bg-sky-100"
+              >
+                <span>Telegram bot: @{botUsername}</span>
+              </a>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Admin kirish uchun: <span className="font-mono">/admin</span>
+          </p>
+        </div>
+      </div>
     );
   }
 

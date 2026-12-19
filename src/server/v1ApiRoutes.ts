@@ -217,6 +217,15 @@ export function createV1ApiRouter() {
           db.select().from(apiKeys).where(eq(apiKeys.key, apiKeyHeader)).limit(1),
           getCanonicalStoreSettings(db),
         ]);
+        if (globalSettings && globalSettings.platformPaused) {
+          return res.status(503).json({
+            ok: false,
+            errorCode: "PLATFORM_PAUSED",
+            error:
+              globalSettings.platformPauseMessage ||
+              "Platforma faoliyati vaqtincha to'xtatilgan. Tez orada qaytamiz!",
+          });
+        }
         if (globalSettings && globalSettings.androidApiEnabled === false) {
           return res.status(503).json({
             ok: false,

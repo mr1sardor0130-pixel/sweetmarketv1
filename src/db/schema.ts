@@ -47,7 +47,12 @@ export const adminCredentials = pgTable("admin_credentials", {
   label: text("label").notNull().default("Primary Admin"),
   passwordHash: text("password_hash"),
   totpSecret: text("totp_secret"),
+  totpPendingSecret: text("totp_pending_secret"),
   isTotpEnabled: boolean("is_totp_enabled").notNull().default(false),
+  actionOtpHash: text("action_otp_hash"),
+  actionOtpExpiresAt: timestamp("action_otp_expires_at"),
+  actionOtpPurpose: text("action_otp_purpose"),
+  actionOtpAttempts: integer("action_otp_attempts").notNull().default(0),
   isMasterAdmin: boolean("is_master_admin").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
@@ -454,6 +459,11 @@ export const storeSettings = pgTable("store_settings", {
   tolovgoApiKeyEncrypted: text("tolovgo_api_key_encrypted"),
   tolovgoSecretKeyEncrypted: text("tolovgo_secret_key_encrypted"),
   tolovgoWebhookDomain: text("tolovgo_webhook_domain").notNull().default("tolovgo.uz"),
+  platformPaused: boolean("platform_paused").notNull().default(false),
+  platformPauseMessage: text("platform_pause_message").default(
+    "Platformada texnik tanaffus (YaTT ga o'tish ishlari olib borilmoqda). Tez orada qaytamiz!"
+  ),
+  platformPausedAt: timestamp("platform_paused_at"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 

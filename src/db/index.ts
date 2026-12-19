@@ -72,6 +72,56 @@ export async function getCanonicalStoreSettings(
   return rows[0] || null;
 }
 
+export async function getCanonicalAdminCredential(
+  dbInstance: NeonDb = getDb()
+): Promise<typeof schema.adminCredentials.$inferSelect | null> {
+  const rows = await dbInstance
+    .select()
+    .from(schema.adminCredentials)
+    .orderBy(desc(schema.adminCredentials.updatedAt), desc(schema.adminCredentials.id))
+    .limit(1);
+  return rows[0] || null;
+}
+
+export async function ensureAdminCredentialSchema(): Promise<void> {
+  if (!isDatabaseConfigured()) return;
+  const sql = getSqlClient();
+  await sql`
+    CREATE TABLE IF NOT EXISTS admin_credentials (
+      id SERIAL PRIMARY KEY,
+      label TEXT NOT NULL DEFAULT 'Primary Admin',
+      password_hash TEXT,
+      totp_secret TEXT,
+      totp_pending_secret TEXT,
+      is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      action_otp_hash TEXT,
+      action_otp_expires_at TIMESTAMP,
+      action_otp_purpose TEXT,
+      action_otp_attempts INTEGER NOT NULL DEFAULT 0,
+      is_master_admin BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS password_hash TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_hash TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_expires_at TIMESTAMP`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_purpose TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_attempts INTEGER NOT NULL DEFAULT 0`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT TRUE`;
+}
+
+export async function ensureStoreSettingsPauseSchema(): Promise<void> {
+  if (!isDatabaseConfigured()) return;
+  const sql = getSqlClient();
+  await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_paused BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_pause_message TEXT DEFAULT 'Platformada texnik tanaffus (YaTT ga o''tish ishlari olib borilmoqda). Tez orada qaytamiz!'`;
+  await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_paused_at TIMESTAMP`;
+}
+
 export async function ensureDatabaseReady(): Promise<boolean> {
   if (!isDatabaseConfigured()) {
     return false;
@@ -147,7 +197,12 @@ export async function ensureDatabaseReady(): Promise<boolean> {
 
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS password_hash TEXT`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_hash TEXT`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_expires_at TIMESTAMP`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_purpose TEXT`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_attempts INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT TRUE`;
 
     await sql`
@@ -627,6 +682,9 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tolovgo_api_key_encrypted TEXT`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tolovgo_secret_key_encrypted TEXT`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS tolovgo_webhook_domain TEXT NOT NULL DEFAULT 'tolovgo.uz'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_paused BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_pause_message TEXT DEFAULT 'Platformada texnik tanaffus (YaTT ga o''tish ishlari olib borilmoqda). Tez orada qaytamiz!'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_paused_at TIMESTAMP`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS media_files (
