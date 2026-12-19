@@ -8,6 +8,7 @@ export const USER_COOKIE_NAME = "sw_session";
 export const ADMIN_COOKIE_NAME = "sw_admin_session";
 export const PARTNER_COOKIE_NAME = "sw_partner_session";
 export const MARKETING_COOKIE_NAME = "sw_marketing_session";
+export const TEAM_COOKIE_NAME = "sw_team_session";
 
 let cachedEphemeralSecret: string | null = null;
 
@@ -343,6 +344,10 @@ export function getAllValidAuthPayloads(req: Request): Array<{ payload: SessionP
   if (cookies[MARKETING_COOKIE_NAME]) {
     const p = verifySessionToken(cookies[MARKETING_COOKIE_NAME]);
     if (p) results.push({ payload: p, source: "cookie", cookieName: MARKETING_COOKIE_NAME });
+  }
+  if (cookies[TEAM_COOKIE_NAME]) {
+    const p = verifySessionToken(cookies[TEAM_COOKIE_NAME]);
+    if (p) results.push({ payload: p, source: "cookie", cookieName: TEAM_COOKIE_NAME });
   }
   return results;
 }

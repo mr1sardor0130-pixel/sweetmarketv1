@@ -131,6 +131,7 @@ import {
 import { createAdminRouter } from "./adminRoutes.ts";
 import { createMarketingRouter } from "./marketingRoutes.ts";
 import { createPartnerRouter } from "./partnerRoutes.ts";
+import { createTeamRouter } from "./teamRoutes.ts";
 import { createV1ApiRouter } from "./v1ApiRoutes.ts";
 
 function getAdminAccessFlags(user: any): {
@@ -322,6 +323,9 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
   // Mount Dedicated Marketing Dashboard API router (Admin + Marketer RBAC)
   app.use("/api/marketing", createMarketingRouter());
 
+  // Mount SweetTeam Group Inc. Strategy & Team Workspace API router
+  app.use("/api/team", createTeamRouter());
+
   // Mount Dedicated Partner Restaurant Portal API router (cookie-authenticated)
   app.use("/api/partner/portal", createPartnerRouter());
 
@@ -377,6 +381,8 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       "Disallow: /admin$",
       "Disallow: /marketing/",
       "Disallow: /marketing$",
+      "Disallow: /team/",
+      "Disallow: /team$",
       "Disallow: /partner/",
       "Disallow: /partner$",
       "Disallow: /api/",

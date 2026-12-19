@@ -106,6 +106,7 @@ type AdminSection =
 interface AdminPanelProps {
   onExitAdmin: () => void;
   onOpenMarketing?: () => void;
+  onOpenTeam?: () => void;
   initialToken?: string | null;
   initialStorefrontToken?: string | null;
 }
@@ -141,6 +142,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
 export default function AdminPanel({
   onExitAdmin,
   onOpenMarketing,
+  onOpenTeam,
   initialToken = null,
   initialStorefrontToken = null,
 }: AdminPanelProps) {
@@ -1631,6 +1633,16 @@ export default function AdminPanel({
             >
               <BarChart3 className="w-3.5 h-3.5" />
               <span>Marketing Hub (/marketing)</span>
+            </button>
+          )}
+          {onOpenTeam && (
+            <button
+              type="button"
+              onClick={onOpenTeam}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>SweetTeam HQ (/team)</span>
             </button>
           )}
           <button

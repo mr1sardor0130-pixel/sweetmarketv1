@@ -122,6 +122,100 @@ export async function ensureStoreSettingsPauseSchema(): Promise<void> {
   await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_paused_at TIMESTAMP`;
 }
 
+export async function ensureTeamSchema(): Promise<void> {
+  if (!isDatabaseConfigured()) return;
+  const sql = getSqlClient();
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_members (
+      id SERIAL PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT 'Jamoa a''zosi',
+      department TEXT NOT NULL DEFAULT 'Boshqaruv',
+      role TEXT NOT NULL DEFAULT 'viewer',
+      password_hash TEXT,
+      telegram_id TEXT UNIQUE,
+      telegram_username TEXT,
+      pending_telegram_username TEXT,
+      telegram_link_code TEXT UNIQUE,
+      telegram_link_expires_at TIMESTAMP,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      last_login_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_auth_sessions (
+      id SERIAL PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      session_token TEXT NOT NULL UNIQUE,
+      member_id INTEGER REFERENCES team_members(id) ON DELETE CASCADE,
+      telegram_id TEXT,
+      telegram_username TEXT,
+      first_name TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      expires_at TIMESTAMP NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_goals (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT,
+      quarter TEXT NOT NULL DEFAULT '2026 Q4',
+      department TEXT NOT NULL DEFAULT 'Strategiya',
+      owner_member_id INTEGER REFERENCES team_members(id) ON DELETE SET NULL,
+      target_value DOUBLE PRECISION NOT NULL DEFAULT 100,
+      current_value DOUBLE PRECISION NOT NULL DEFAULT 0,
+      unit TEXT NOT NULL DEFAULT '%',
+      status TEXT NOT NULL DEFAULT 'on_track',
+      priority TEXT NOT NULL DEFAULT 'high',
+      due_date TEXT,
+      created_by TEXT NOT NULL DEFAULT 'SweetTeam',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_tasks (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT,
+      goal_id INTEGER REFERENCES team_goals(id) ON DELETE SET NULL,
+      assignee_member_id INTEGER REFERENCES team_members(id) ON DELETE SET NULL,
+      department TEXT NOT NULL DEFAULT 'Operatsiya',
+      status TEXT NOT NULL DEFAULT 'todo',
+      priority TEXT NOT NULL DEFAULT 'medium',
+      due_date TEXT,
+      is_milestone BOOLEAN NOT NULL DEFAULT FALSE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'SweetTeam',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_plans (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      summary TEXT,
+      phase TEXT NOT NULL DEFAULT '2026 Q4',
+      department TEXT NOT NULL DEFAULT 'Strategiya',
+      owner_member_id INTEGER REFERENCES team_members(id) ON DELETE SET NULL,
+      goal_id INTEGER REFERENCES team_goals(id) ON DELETE SET NULL,
+      start_date TEXT,
+      end_date TEXT,
+      status TEXT NOT NULL DEFAULT 'planned',
+      progress_percent INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT 'SweetTeam',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+}
+
 export async function ensureDatabaseReady(): Promise<boolean> {
   if (!isDatabaseConfigured()) {
     return false;
@@ -1054,6 +1148,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         )
       `;
     }
+
+    await ensureTeamSchema();
 
     schemaInitialized = true;
   })();

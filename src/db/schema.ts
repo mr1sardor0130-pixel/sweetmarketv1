@@ -724,3 +724,98 @@ export const readyCakeEditRequests = pgTable("ready_cake_edit_requests", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+// ============================================================
+// SweetTeam Group Inc. — Executive Strategy & Team Workspace
+// ============================================================
+
+export const teamMembers = pgTable("team_members", {
+  id: serial("id").primaryKey(),
+  username: text("username").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  title: text("title").notNull().default("Jamoa a'zosi"),
+  department: text("department").notNull().default("Boshqaruv"),
+  role: text("role").notNull().default("viewer"), // owner | strategist | manager | viewer
+  passwordHash: text("password_hash"),
+  telegramId: text("telegram_id").unique(),
+  telegramUsername: text("telegram_username"),
+  pendingTelegramUsername: text("pending_telegram_username"),
+  telegramLinkCode: text("telegram_link_code").unique(),
+  telegramLinkExpiresAt: timestamp("telegram_link_expires_at"),
+  isActive: boolean("is_active").notNull().default(true),
+  lastLoginAt: timestamp("last_login_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const teamAuthSessions = pgTable("team_auth_sessions", {
+  id: serial("id").primaryKey(),
+  code: text("code").notNull().unique(),
+  sessionToken: text("session_token").notNull().unique(),
+  memberId: integer("member_id").references(() => teamMembers.id, { onDelete: "cascade" }),
+  telegramId: text("telegram_id"),
+  telegramUsername: text("telegram_username"),
+  firstName: text("first_name"),
+  status: text("status").notNull().default("pending"), // pending | verified | expired | denied
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const teamGoals = pgTable("team_goals", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull(),
+  description: text("description"),
+  quarter: text("quarter").notNull().default("2026 Q4"),
+  department: text("department").notNull().default("Strategiya"),
+  ownerMemberId: integer("owner_member_id").references(() => teamMembers.id, {
+    onDelete: "set null",
+  }),
+  targetValue: doublePrecision("target_value").notNull().default(100),
+  currentValue: doublePrecision("current_value").notNull().default(0),
+  unit: text("unit").notNull().default("%"),
+  status: text("status").notNull().default("on_track"), // planned | on_track | at_risk | completed | paused
+  priority: text("priority").notNull().default("high"), // low | medium | high | critical
+  dueDate: text("due_date"),
+  createdBy: text("created_by").notNull().default("SweetTeam"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const teamTasks = pgTable("team_tasks", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull(),
+  description: text("description"),
+  goalId: integer("goal_id").references(() => teamGoals.id, { onDelete: "set null" }),
+  assigneeMemberId: integer("assignee_member_id").references(() => teamMembers.id, {
+    onDelete: "set null",
+  }),
+  department: text("department").notNull().default("Operatsiya"),
+  status: text("status").notNull().default("todo"), // todo | in_progress | review | done
+  priority: text("priority").notNull().default("medium"), // low | medium | high | critical
+  dueDate: text("due_date"),
+  isMilestone: boolean("is_milestone").notNull().default(false),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdBy: text("created_by").notNull().default("SweetTeam"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const teamPlans = pgTable("team_plans", {
+  id: serial("id").primaryKey(),
+  title: text("title").notNull(),
+  summary: text("summary"),
+  phase: text("phase").notNull().default("2026 Q4"),
+  department: text("department").notNull().default("Strategiya"),
+  ownerMemberId: integer("owner_member_id").references(() => teamMembers.id, {
+    onDelete: "set null",
+  }),
+  goalId: integer("goal_id").references(() => teamGoals.id, { onDelete: "set null" }),
+  startDate: text("start_date"),
+  endDate: text("end_date"),
+  status: text("status").notNull().default("planned"), // planned | active | completed | on_hold
+  progressPercent: integer("progress_percent").notNull().default(0),
+  createdBy: text("created_by").notNull().default("SweetTeam"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+

@@ -1,7 +1,21 @@
 import crypto from "crypto";
 import { and, eq } from "drizzle-orm";
-import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
-import { auditLogs, partnerTelegramSessions, restaurants, telegramAuthSessions, users } from "../db/schema.ts";
+import {
+  ensureDatabaseReady,
+  ensureTeamSchema,
+  getCanonicalStoreSettings,
+  getDb,
+  isDatabaseConfigured,
+} from "../db/index.ts";
+import {
+  auditLogs,
+  partnerTelegramSessions,
+  restaurants,
+  teamAuthSessions,
+  teamMembers,
+  telegramAuthSessions,
+  users,
+} from "../db/schema.ts";
 import { isEnvAdminTelegramId } from "./auth.ts";
 import {
   clearBotState,
@@ -523,6 +537,230 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
   if (text.startsWith("/start")) {
     await clearBotState(tgUser.id);
     const arg = text.replace(/^\/start(@\S+)?/i, "").trim();
+
+    // SweetTeam Group Inc.: 1-tap Telegram linking or login
+    if (arg.startsWith("team_link_")) {
+      const code = arg.slice("team_link_".length).trim();
+      try {
+        await ensureTeamSchema();
+        const db = getDb();
+        const rows = await db
+          .select()
+          .from(teamMembers)
+          .where(eq(teamMembers.telegramLinkCode, code))
+          .limit(1);
+        const member = rows[0];
+        if (!member || !member.isActive) {
+          await sendTelegramMessage(
+            chatId,
+            "⚠️ SweetTeam ulash havolasi yaroqsiz yoki eskirgan. Paneldan yangi havola yarating.",
+            { reply_markup: webAppMarkup }
+          );
+          return { handled: true, action: "team_link_invalid" };
+        }
+        if (
+          member.telegramLinkExpiresAt &&
+          new Date(member.telegramLinkExpiresAt).getTime() < Date.now()
+        ) {
+          await sendTelegramMessage(
+            chatId,
+            "⌛ SweetTeam ulash havolasining muddati tugagan. Paneldan yangi havola oling.",
+            { reply_markup: webAppMarkup }
+          );
+          return { handled: true, action: "team_link_expired" };
+        }
+
+        // Prevent linking the same Telegram account to two different team logins
+        const conflict = await db
+          .select({ id: teamMembers.id, username: teamMembers.username })
+          .from(teamMembers)
+          .where(eq(teamMembers.telegramId, String(tgUser.id)))
+          .limit(1);
+        if (conflict[0] && conflict[0].id !== member.id) {
+          await sendTelegramMessage(
+            chatId,
+            `⛔ Bu Telegram hisobi allaqachon <b>@${escapeTelegramHtml(conflict[0].username)}</b> SweetTeam loginiga bog'langan.`,
+            { reply_markup: webAppMarkup }
+          );
+          return { handled: true, action: "team_link_conflict" };
+        }
+
+        await db
+          .update(teamMembers)
+          .set({
+            telegramId: String(tgUser.id),
+            telegramUsername: tgUser.username ? tgUser.username.replace(/^@/, "") : null,
+            pendingTelegramUsername: null,
+            telegramLinkCode: null,
+            telegramLinkExpiresAt: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(teamMembers.id, member.id));
+
+        const teamUrl = publicOrigin ? `${publicOrigin.replace(/\/+$/, "")}/team` : null;
+        await sendTelegramMessage(
+          chatId,
+          `✅ <b>Telegram hisobingiz SweetTeam Group Inc. paneliga bog'landi!</b>\n\n👤 Ism: <b>${escapeTelegramHtml(
+            member.displayName
+          )}</b>\n🔑 Login: <code>${escapeTelegramHtml(member.username)}</code>\n💼 Lavozim: ${escapeTelegramHtml(
+            member.title
+          )}${teamUrl ? `\n\n🔗 Panel: ${teamUrl}` : ""}`,
+          { reply_markup: webAppMarkup }
+        );
+        return { handled: true, action: "team_link_verified" };
+      } catch (err) {
+        console.error("team_link bot error:", err);
+        await sendTelegramMessage(chatId, "Telegramni SweetTeam ga ulashda xatolik yuz berdi.");
+        return { handled: true, action: "team_link_error" };
+      }
+    }
+
+    if (arg.startsWith("team_login_")) {
+      const code = arg.slice("team_login_".length).trim();
+      try {
+        await ensureTeamSchema();
+        const db = getDb();
+        const sRows = await db
+          .select()
+          .from(teamAuthSessions)
+          .where(eq(teamAuthSessions.code, code))
+          .limit(1);
+        const sess = sRows[0];
+        if (
+          !sess ||
+          sess.status !== "pending" ||
+          new Date(sess.expiresAt).getTime() < Date.now()
+        ) {
+          await sendTelegramMessage(
+            chatId,
+            "⚠️ Kirish havolasi eskirgan yoki ishlatilgan. SweetTeam sahifasidan qayta urinib ko'ring.",
+            { reply_markup: webAppMarkup }
+          );
+          return { handled: true, action: "team_login_invalid" };
+        }
+
+        const senderTgId = String(tgUser.id);
+        const cleanSenderUsername = tgUser.username
+          ? tgUser.username.replace(/^@/, "").toLowerCase()
+          : null;
+
+        let matchedMember = (
+          await db
+            .select()
+            .from(teamMembers)
+            .where(eq(teamMembers.telegramId, senderTgId))
+            .limit(1)
+        )[0];
+
+        if (!matchedMember && cleanSenderUsername) {
+          const pendingRows = await db
+            .select()
+            .from(teamMembers)
+            .where(eq(teamMembers.pendingTelegramUsername, cleanSenderUsername))
+            .limit(1);
+          if (pendingRows[0] && pendingRows[0].isActive) {
+            const updated = await db
+              .update(teamMembers)
+              .set({
+                telegramId: senderTgId,
+                telegramUsername: tgUser.username!.replace(/^@/, ""),
+                pendingTelegramUsername: null,
+                updatedAt: new Date(),
+              })
+              .where(eq(teamMembers.id, pendingRows[0].id))
+              .returning();
+            matchedMember = updated[0] || pendingRows[0];
+          }
+        }
+
+        const isAdminTg = isEnvAdminTelegramId(senderTgId);
+        if (!matchedMember && !isAdminTg) {
+          const dbAdmins = await db
+            .select({ id: users.id, role: users.role, isBlocked: users.isBlocked })
+            .from(users)
+            .where(eq(users.telegramId, senderTgId))
+            .limit(1);
+          const uAdmin = dbAdmins[0];
+          if (!uAdmin || uAdmin.isBlocked || (uAdmin.role !== "admin" && uAdmin.role !== "manager")) {
+            await db
+              .update(teamAuthSessions)
+              .set({ status: "denied" })
+              .where(eq(teamAuthSessions.id, sess.id));
+            await sendTelegramMessage(
+              chatId,
+              "⛔ Bu Telegram hisobi SweetTeam Group Inc. jamoasiga biriktirilmagan. Admin orqali login yaratib Telegramingizni bog'lang.",
+              { reply_markup: webAppMarkup }
+            );
+            return { handled: true, action: "team_login_denied" };
+          }
+        }
+
+        if (matchedMember && !matchedMember.isActive) {
+          await db
+            .update(teamAuthSessions)
+            .set({ status: "denied" })
+            .where(eq(teamAuthSessions.id, sess.id));
+          await sendTelegramMessage(
+            chatId,
+            "⛔ Sizning SweetTeam hisobingiz vaqtincha faolsizlantirilgan.",
+            { reply_markup: webAppMarkup }
+          );
+          return { handled: true, action: "team_login_inactive" };
+        }
+
+        await db
+          .update(teamAuthSessions)
+          .set({
+            status: "verified",
+            memberId: matchedMember?.id || null,
+            telegramId: senderTgId,
+            telegramUsername: tgUser.username ? tgUser.username.replace(/^@/, "") : null,
+            firstName: tgUser.firstName || matchedMember?.displayName || "Admin",
+          })
+          .where(eq(teamAuthSessions.id, sess.id));
+
+        await sendTelegramMessage(
+          chatId,
+          `🔓 <b>SweetTeam Group Inc. paneliga kirish tasdiqlandi!</b>\n\nSalom, <b>${escapeTelegramHtml(
+            matchedMember?.displayName || tgUser.firstName || "Rahbar"
+          )}</b>!\nBrauzer sahifasiga qayting — boshqaruv paneli avtomatik ochiladi.`,
+          { reply_markup: webAppMarkup }
+        );
+        return { handled: true, action: "team_login_verified" };
+      } catch (err) {
+        console.error("team_login bot error:", err);
+        await sendTelegramMessage(chatId, "Kirishni tasdiqlashda xatolik yuz berdi.");
+        return { handled: true, action: "team_login_error" };
+      }
+    }
+
+    // Opportunistic auto-binding if a SweetTeam member was pre-linked by @username
+    if (tgUser.username) {
+      try {
+        await ensureTeamSchema();
+        const db = getDb();
+        const cleanU = tgUser.username.replace(/^@/, "").toLowerCase();
+        const pendingRows = await db
+          .select()
+          .from(teamMembers)
+          .where(eq(teamMembers.pendingTelegramUsername, cleanU))
+          .limit(1);
+        if (pendingRows[0] && !pendingRows[0].telegramId) {
+          await db
+            .update(teamMembers)
+            .set({
+              telegramId: String(tgUser.id),
+              telegramUsername: tgUser.username.replace(/^@/, ""),
+              pendingTelegramUsername: null,
+              updatedAt: new Date(),
+            })
+            .where(eq(teamMembers.id, pendingRows[0].id));
+        }
+      } catch {
+        // Non-blocking auto-bind
+      }
+    }
+
     if (arg.startsWith("contact_")) {
       const code = arg.slice(8).trim();
       await setBotState(tgUser.id, "contact_link", { code });

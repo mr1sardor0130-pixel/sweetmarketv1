@@ -56,6 +56,7 @@ import {
 } from "lucide-react";
 import AdminPanel from "./components/AdminPanel";
 import MarketingPanel from "./components/MarketingPanel";
+import TeamPanel from "./components/TeamPanel";
 import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
@@ -190,9 +191,15 @@ function isMarketingLocation(): boolean {
   return window.location.pathname.startsWith("/marketing");
 }
 
+function isTeamLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.pathname === "/team" || window.location.pathname.startsWith("/team/");
+}
+
 const RESERVED_TOP_SLUGS = new Set([
   "admin",
   "marketing",
+  "team",
   "api",
   "assets",
   "src",
@@ -235,7 +242,7 @@ function getLegalDocFromLocation(): LegalDocKind | null {
 
 function getPartnerSlugFromLocation(): string | null {
   if (typeof window === "undefined") return null;
-  if (isAdminLocation() || isMarketingLocation() || isPartnerApplyLocation() || getLegalDocFromLocation()) return null;
+  if (isAdminLocation() || isMarketingLocation() || isTeamLocation() || isPartnerApplyLocation() || getLegalDocFromLocation()) return null;
   const rawPath = window.location.pathname.replace(/\/+$/, "");
   if (!rawPath || rawPath === "/") return null;
 
@@ -304,6 +311,7 @@ export default function App() {
   const { isDesktop, isCompactHeight, isKeyboardOpen } = useAdaptiveViewport();
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
   const [isMarketingMode, setIsMarketingMode] = useState<boolean>(isMarketingLocation);
+  const [isTeamMode, setIsTeamMode] = useState<boolean>(isTeamLocation);
   const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
   const [legalRoute, setLegalRoute] = useState<LegalDocKind | null>(getLegalDocFromLocation);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
@@ -560,15 +568,17 @@ export default function App() {
     const onPopState = () => {
       const nextAdmin = isAdminLocation();
       const nextMarketing = isMarketingLocation();
+      const nextTeam = isTeamLocation();
       const nextPartnerApply = isPartnerApplyLocation();
       const nextLegal = getLegalDocFromLocation();
       const nextPartner = getPartnerSlugFromLocation();
       setIsAdminMode(nextAdmin);
       setIsMarketingMode(nextMarketing);
+      setIsTeamMode(nextTeam);
       setIsPartnerApplyRoute(nextPartnerApply);
       setLegalRoute(nextLegal);
       setPartnerSlug(nextPartner);
-      if (!nextAdmin && !nextMarketing && !nextPartnerApply && !nextLegal && !nextPartner) {
+      if (!nextAdmin && !nextMarketing && !nextTeam && !nextPartnerApply && !nextLegal && !nextPartner) {
         const parsed = parseStorefrontRouteFromLocation();
         if (parsed.tab === "product_detail" && parsed.productLookup) {
           pendingProductLookupRef.current = parsed.productLookup;
@@ -629,6 +639,7 @@ export default function App() {
       window.history.pushState({}, "", "/admin");
     }
     setIsMarketingMode(false);
+    setIsTeamMode(false);
     setIsAdminMode(true);
   };
 
@@ -646,6 +657,7 @@ export default function App() {
       window.history.pushState({}, "", "/marketing");
     }
     setIsAdminMode(false);
+    setIsTeamMode(false);
     setIsMarketingMode(true);
   };
 
@@ -654,6 +666,24 @@ export default function App() {
       window.history.pushState({}, "", "/");
     }
     setIsMarketingMode(false);
+    setPartnerSlug(null);
+    fetchBootstrap(authTokenRef.current);
+  };
+
+  const openTeamPanel = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/team");
+    }
+    setIsAdminMode(false);
+    setIsMarketingMode(false);
+    setIsTeamMode(true);
+  };
+
+  const exitTeamPanel = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/");
+    }
+    setIsTeamMode(false);
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
   };
@@ -756,7 +786,7 @@ export default function App() {
 
   const syncBrowserPathForTab = (tab: string, replace = false) => {
     if (typeof window === "undefined") return;
-    if (isAdminMode || isMarketingMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     let nextPath = "/";
     if (tab === "search") {
       const matchedCat =
@@ -1280,6 +1310,7 @@ export default function App() {
         !onboardingPromptedRef.current &&
         !isAdminMode &&
         !isMarketingMode &&
+        !isTeamMode &&
         !partnerSlug
       ) {
         const missingPhone =
@@ -1300,7 +1331,7 @@ export default function App() {
   };
 
   const silentLiveSync = async (manual = false) => {
-    if (isAdminMode || isMarketingMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     const now = Date.now();
     if (!manual && now - lastLiveSyncAtRef.current < 2200) return;
     lastLiveSyncAtRef.current = now;
@@ -1692,7 +1723,7 @@ export default function App() {
     );
 
   useEffect(() => {
-    if (isAdminMode || isMarketingMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     const intervalMs =
       activeTab === "ai_cake" ||
       activeTab === "orders" ||
@@ -1716,7 +1747,7 @@ export default function App() {
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [isAdminMode, isMarketingMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
+  }, [isAdminMode, isMarketingMode, isTeamMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
 
   useEffect(() => {
     if (pendingProductLookupRef.current && productsList.length > 0) {
@@ -1782,6 +1813,17 @@ export default function App() {
         title: "Marketing & Growth Hub | SweetMarket",
         description: "SweetMarket marketing va mahsulot analitikasi boshqaruv paneli.",
         canonicalPath: "/marketing",
+        noindex: true,
+        jsonLd: null,
+      });
+      return;
+    }
+
+    if (isTeamMode) {
+      applyPageSeo({
+        title: "SweetTeam Group Inc. | SweetMarket",
+        description: "SweetMarket jamoasi strategiya, maqsadlar va tizim boshqaruv paneli.",
+        canonicalPath: "/team",
         noindex: true,
         jsonLd: null,
       });
@@ -1944,6 +1986,7 @@ export default function App() {
   }, [
     isAdminMode,
     isMarketingMode,
+    isTeamMode,
     isPartnerApplyRoute,
     partnerSlug,
     legalRoute,
@@ -3718,6 +3761,7 @@ export default function App() {
         <AdminPanel
           onExitAdmin={exitAdminPanel}
           onOpenMarketing={openMarketingPanel}
+          onOpenTeam={openTeamPanel}
           initialStorefrontToken={authToken}
         />
       </>
@@ -3731,6 +3775,20 @@ export default function App() {
         <MarketingPanel
           onExitMarketing={exitMarketingPanel}
           onOpenAdmin={canAccessAdmin ? openAdminPanel : undefined}
+          initialStorefrontToken={authToken}
+        />
+      </>
+    );
+  }
+
+  if (isTeamMode) {
+    return (
+      <>
+        {gmpQuotaBanner}
+        <TeamPanel
+          onExitTeam={exitTeamPanel}
+          onOpenAdmin={canAccessAdmin ? openAdminPanel : undefined}
+          onOpenMarketing={canAccessAdmin ? openMarketingPanel : undefined}
           initialStorefrontToken={authToken}
         />
       </>
