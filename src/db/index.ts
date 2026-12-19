@@ -232,9 +232,13 @@ export async function ensureTeamSchema(): Promise<void> {
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS avatar_url TEXT`;
   await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS bio TEXT`;
   await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS journal_title TEXT`;
   await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS status_note TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS founder_quote TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS website_url TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS is_public_profile BOOLEAN NOT NULL DEFAULT TRUE`;
   await sql`
     CREATE TABLE IF NOT EXISTS team_journal_entries (
       id SERIAL PRIMARY KEY,
@@ -248,10 +252,12 @@ export async function ensureTeamSchema(): Promise<void> {
       entry_date TEXT NOT NULL,
       category TEXT NOT NULL DEFAULT 'update',
       visibility TEXT NOT NULL DEFAULT 'team',
+      is_public BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TIMESTAMP NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `;
+  await sql`ALTER TABLE team_journal_entries ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT FALSE`;
   await sql`CREATE INDEX IF NOT EXISTS idx_team_journal_member_date ON team_journal_entries(member_id, entry_date DESC)`;
 }
 

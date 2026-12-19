@@ -278,6 +278,7 @@ interface TeamPanelProps {
   onExitTeam: () => void;
   onOpenAdmin?: () => void;
   onOpenMarketing?: () => void;
+  onOpenGroup?: (username?: string | null) => void;
   initialStorefrontToken?: string | null;
 }
 
@@ -488,6 +489,7 @@ export default function TeamPanel({
   onExitTeam,
   onOpenAdmin,
   onOpenMarketing,
+  onOpenGroup,
   initialStorefrontToken = null,
 }: TeamPanelProps) {
   const [authStatus, setAuthStatus] = useState<{
@@ -2248,6 +2250,17 @@ export default function TeamPanel({
             <span>Admin CRM (/admin)</span>
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenGroup) onOpenGroup(null);
+            else window.location.assign("/group");
+          }}
+          className="w-full px-3 py-2 rounded-lg text-xs font-medium text-indigo-700 hover:bg-indigo-50 flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
+        >
+          <Globe className="w-3.5 h-3.5" />
+          <span>Asoschilar (/group)</span>
+        </button>
         {onOpenMarketing && (
           <button
             type="button"
@@ -4236,6 +4249,10 @@ export default function TeamPanel({
                   initialMemberId={journalMemberId}
                   apiFetch={apiFetch}
                   showToast={showToast}
+                  onOpenPublicGroup={(uname) => {
+                    if (onOpenGroup) onOpenGroup(uname);
+                    else window.location.assign(uname ? `/group/${uname}` : "/group");
+                  }}
                 />
               )}
               {activeSection === "system" && renderSystemPreview()}

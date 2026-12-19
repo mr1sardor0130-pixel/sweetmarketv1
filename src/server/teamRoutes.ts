@@ -47,6 +47,7 @@ import {
 } from "../lib/auth.ts";
 import { createRateLimiter, setNoStoreHeaders } from "../lib/security.ts";
 import {
+  getTelegramBotToken,
   getTelegramBotUsername,
   isTelegramConfigured,
   resolvePublicHttpsOrigin,
@@ -193,9 +194,13 @@ function sanitizeTeamMember(m: typeof teamMembers.$inferSelect) {
     title: m.title,
     department: m.department,
     role: m.role as TeamRole,
+    avatarUrl: m.avatarUrl || null,
     bio: m.bio || null,
     journalTitle: m.journalTitle || null,
     statusNote: m.statusNote || null,
+    founderQuote: m.founderQuote || null,
+    websiteUrl: m.websiteUrl || null,
+    isPublicProfile: m.isPublicProfile !== false,
     telegramId: m.telegramId,
     telegramUsername: m.telegramUsername,
     pendingTelegramUsername: m.pendingTelegramUsername,
@@ -211,6 +216,34 @@ function sanitizeTeamMember(m: typeof teamMembers.$inferSelect) {
     lastLoginAt: m.lastLoginAt,
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
+  };
+}
+
+function sanitizeWebsiteUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s || s.length > 300) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(s)) return `https://${s}`;
+  return null;
+}
+
+function sanitizePublicMember(m: typeof teamMembers.$inferSelect, entryCount = 0) {
+  return {
+    id: m.id,
+    username: m.username,
+    displayName: m.displayName,
+    title: m.title,
+    department: m.department,
+    role: m.role as TeamRole,
+    avatarUrl: m.avatarUrl || null,
+    bio: m.bio || null,
+    journalTitle: m.journalTitle || null,
+    statusNote: m.statusNote || null,
+    founderQuote: m.founderQuote || null,
+    websiteUrl: m.websiteUrl || null,
+    telegramUsername: m.telegramUsername || null,
+    entryCount,
   };
 }
 
@@ -687,6 +720,175 @@ export function createTeamRouter() {
     setNoStoreHeaders(res);
     clearSessionCookie(res, TEAM_COOKIE_NAME, req);
     res.json({ ok: true });
+  });
+
+  // ============================================================
+  // PUBLIC PORTFOLIO & FOUNDER PAGES (/group, /group/:username)
+  // Zero sensitive fields exposed; strictly read-only & opt-in.
+  // ============================================================
+  const publicPortfolioLimiter = createRateLimiter({
+    name: "team_public_portfolio",
+    windowMs: 60 * 1000,
+    maxRequests: 90,
+    message: "Juda ko'p so'rov. Biroz kuting.",
+  });
+
+  router.get("/public/portfolio", publicPortfolioLimiter, async (_req, res) => {
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+      const company = await getCompanyProfile(dbReady);
+      if (!dbReady) {
+        return res.json({
+          dbConnected: false,
+          company,
+          members: [],
+          publicEntries: [],
+          stats: {
+            memberCount: 0,
+            publicNotesCount: 0,
+            activeRestaurantsCount: 0,
+            activeProductsCount: 0,
+          },
+        });
+      }
+
+      await ensureTeamSchema();
+      const db = getDb();
+      const [memberRows, publicEntries, restCnt, prodCnt] = await Promise.all([
+        db
+          .select()
+          .from(teamMembers)
+          .where(and(eq(teamMembers.isActive, true), eq(teamMembers.isPublicProfile, true)))
+          .orderBy(teamMembers.id),
+        db
+          .select({
+            id: teamJournalEntries.id,
+            memberId: teamJournalEntries.memberId,
+            authorUsername: teamJournalEntries.authorUsername,
+            authorName: teamJournalEntries.authorName,
+            authorDepartment: teamJournalEntries.authorDepartment,
+            authorRole: teamJournalEntries.authorRole,
+            title: teamJournalEntries.title,
+            body: teamJournalEntries.body,
+            entryDate: teamJournalEntries.entryDate,
+            category: teamJournalEntries.category,
+          })
+          .from(teamJournalEntries)
+          .where(
+            and(
+              eq(teamJournalEntries.visibility, "team"),
+              eq(teamJournalEntries.isPublic, true)
+            )
+          )
+          .orderBy(desc(teamJournalEntries.entryDate), desc(teamJournalEntries.createdAt))
+          .limit(60),
+        db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(restaurants)
+          .where(eq(restaurants.isActive, true)),
+        db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(products)
+          .where(and(eq(products.isActive, true), eq(products.isDraft, false))),
+      ]);
+
+      const counts = new Map<number, number>();
+      const avatarByMember = new Map<number, string | null>();
+      for (const m of memberRows) {
+        avatarByMember.set(m.id, m.avatarUrl || null);
+      }
+      for (const e of publicEntries) {
+        if (e.memberId) counts.set(e.memberId, (counts.get(e.memberId) || 0) + 1);
+      }
+
+      res.json({
+        dbConnected: true,
+        company,
+        members: memberRows.map((m) => sanitizePublicMember(m, counts.get(m.id) || 0)),
+        publicEntries: publicEntries.map((e) => ({
+          ...e,
+          authorAvatarUrl: e.memberId ? avatarByMember.get(e.memberId) || null : null,
+        })),
+        stats: {
+          memberCount: memberRows.length,
+          publicNotesCount: publicEntries.length,
+          activeRestaurantsCount: Number(restCnt[0]?.cnt || 0),
+          activeProductsCount: Number(prodCnt[0]?.cnt || 0),
+        },
+      });
+    } catch (err) {
+      console.error("team public portfolio error:", err);
+      res.status(500).json({ error: "Portfolio ma'lumotlarini yuklab bo'lmadi." });
+    }
+  });
+
+  router.get("/public/members/:username", publicPortfolioLimiter, async (req, res) => {
+    try {
+      const username = String(req.params.username || "").trim().toLowerCase();
+      if (!username || !/^[a-z0-9._-]{2,60}$/.test(username)) {
+        return res.status(400).json({ error: "Foydalanuvchi nomi noto'g'ri." });
+      }
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+      const company = await getCompanyProfile(dbReady);
+      if (!dbReady) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan.", company });
+      }
+
+      await ensureTeamSchema();
+      const db = getDb();
+      const found = await db
+        .select()
+        .from(teamMembers)
+        .where(
+          and(
+            ilike(teamMembers.username, username),
+            eq(teamMembers.isActive, true),
+            eq(teamMembers.isPublicProfile, true)
+          )
+        )
+        .limit(1);
+
+      if (!found.length) {
+        return res.status(404).json({ error: "Profil topilmadi yoki yashirilgan.", company });
+      }
+      const member = found[0];
+      const publicEntries = await db
+        .select({
+          id: teamJournalEntries.id,
+          memberId: teamJournalEntries.memberId,
+          authorUsername: teamJournalEntries.authorUsername,
+          authorName: teamJournalEntries.authorName,
+          authorDepartment: teamJournalEntries.authorDepartment,
+          authorRole: teamJournalEntries.authorRole,
+          title: teamJournalEntries.title,
+          body: teamJournalEntries.body,
+          entryDate: teamJournalEntries.entryDate,
+          category: teamJournalEntries.category,
+        })
+        .from(teamJournalEntries)
+        .where(
+          and(
+            eq(teamJournalEntries.memberId, member.id),
+            eq(teamJournalEntries.visibility, "team"),
+            eq(teamJournalEntries.isPublic, true)
+          )
+        )
+        .orderBy(desc(teamJournalEntries.entryDate), desc(teamJournalEntries.createdAt))
+        .limit(50);
+
+      res.json({
+        dbConnected: true,
+        company,
+        member: sanitizePublicMember(member, publicEntries.length),
+        publicEntries: publicEntries.map((e) => ({
+          ...e,
+          authorAvatarUrl: member.avatarUrl || null,
+        })),
+      });
+    } catch (err) {
+      console.error("team public member error:", err);
+      res.status(500).json({ error: "Profilni yuklab bo'lmadi." });
+    }
   });
 
   // ============================================================
@@ -1853,6 +2055,26 @@ export function createTeamRouter() {
             ? req.body.statusNote.trim().slice(0, 120)
             : null;
       }
+      if (req.body?.founderQuote !== undefined) {
+        patch.founderQuote =
+          typeof req.body.founderQuote === "string" && req.body.founderQuote.trim()
+            ? req.body.founderQuote.trim().slice(0, 260)
+            : null;
+      }
+      if (req.body?.websiteUrl !== undefined) {
+        patch.websiteUrl = sanitizeWebsiteUrl(req.body.websiteUrl);
+      }
+      if (typeof req.body?.isPublicProfile === "boolean") {
+        patch.isPublicProfile = req.body.isPublicProfile;
+      }
+      if (req.body?.avatarUrl !== undefined) {
+        if (req.body.avatarUrl === null || req.body.avatarUrl === "") {
+          patch.avatarUrl = null;
+        } else if (typeof req.body.avatarUrl === "string") {
+          const safe = sanitizeAssetUrl(req.body.avatarUrl, "");
+          if (safe) patch.avatarUrl = safe;
+        }
+      }
 
       const updated = await getDb()
         .update(teamMembers)
@@ -1868,6 +2090,193 @@ export function createTeamRouter() {
     } catch (err) {
       console.error("team me profile update error:", err);
       res.status(500).json({ error: "Profilni saqlab bo'lmadi." });
+    }
+  });
+
+  // Upload authenticated team member's own avatar (PNG/JPG/WebP/GIF only, NO SVG)
+  router.post("/me/avatar", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const actor = req.teamActor!;
+      if (!actor.memberId) {
+        return res.status(400).json({
+          error: "Avval Jamoa bo'limida o'zingiz uchun a'zo profilini yarating.",
+        });
+      }
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const dataBase64 = typeof req.body?.dataBase64 === "string" ? req.body.dataBase64.trim() : "";
+      const rawMime = typeof req.body?.contentType === "string" ? req.body.contentType.trim().toLowerCase() : "";
+      const originalName = typeof req.body?.originalName === "string" ? req.body.originalName.trim() : "avatar.png";
+      const ALLOWED_AVATAR_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
+      if (!dataBase64 || !ALLOWED_AVATAR_MIMES.has(rawMime)) {
+        return res.status(400).json({
+          error: "Faqat PNG, JPG, WEBP yoki GIF formatdagi rasm qabul qilinadi (SVG ruxsat etilmaydi).",
+        });
+      }
+      const base64Body = dataBase64.includes(",") ? dataBase64.split(",")[1] || "" : dataBase64;
+      const buffer = Buffer.from(base64Body, "base64");
+      if (buffer.length < 32 || buffer.length > 3 * 1024 * 1024) {
+        return res.status(400).json({ error: "Rasm hajmi 3 MB dan oshmasligi kerak." });
+      }
+      if (!isValidBinarySignature(buffer, rawMime)) {
+        return res.status(400).json({ error: "Fayl formati tekshiruvdan o'tmadi." });
+      }
+
+      let storedUrl = "";
+      if (isBlobConfigured()) {
+        try {
+          const uploaded = await uploadImageToBlob({
+            dataBase64,
+            contentType: rawMime === "image/jpg" ? "image/jpeg" : rawMime,
+            originalName: originalName.slice(0, 80),
+            purpose: "avatar",
+          });
+          storedUrl = uploaded.url;
+        } catch (blobErr) {
+          console.warn("Team avatar Blob upload failed, falling back to DB:", blobErr);
+        }
+      }
+
+      if (!storedUrl) {
+        if (buffer.length > 480 * 1024) {
+          return res.status(400).json({
+            error: "Rasm hajmi katta. Kichikroq rasm tanlang (480 KB gacha).",
+          });
+        }
+        const normalizedMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+        storedUrl = `data:${normalizedMime};base64,${buffer.toString("base64")}`;
+      }
+
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const updated = await getDb()
+        .update(teamMembers)
+        .set({ avatarUrl: storedUrl, updatedAt: new Date() })
+        .where(eq(teamMembers.id, actor.memberId))
+        .returning();
+
+      if (!updated.length) return res.status(404).json({ error: "Profil topilmadi." });
+      res.json({ avatarUrl: storedUrl, member: sanitizeTeamMember(updated[0]) });
+    } catch (err) {
+      console.error("team me avatar upload error:", err);
+      res.status(500).json({ error: "Profil rasmini yuklab bo'lmadi." });
+    }
+  });
+
+  // Sync authenticated team member's avatar directly from their linked Telegram profile photo
+  router.post("/me/avatar/telegram", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const actor = req.teamActor!;
+      if (!actor.memberId) {
+        return res.status(400).json({
+          error: "Avval Jamoa bo'limida o'zingiz uchun a'zo profilini yarating.",
+        });
+      }
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const botToken = getTelegramBotToken();
+      if (!botToken) {
+        return res.status(400).json({ error: "Telegram bot tokeni sozlanmagan." });
+      }
+
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+      const found = await db
+        .select()
+        .from(teamMembers)
+        .where(eq(teamMembers.id, actor.memberId))
+        .limit(1);
+      if (!found.length) return res.status(404).json({ error: "Profil topilmadi." });
+      const member = found[0];
+      if (!member.telegramId) {
+        return res.status(400).json({
+          error: "Telegram hisobingiz hali ulanmagan. Rasmni qurilmadan yuklang yoki avval Telegramni ulang.",
+        });
+      }
+
+      const photosResp = await fetch(
+        `https://api.telegram.org/bot${botToken}/getUserProfilePhotos?user_id=${encodeURIComponent(
+          member.telegramId
+        )}&limit=1`,
+        { signal: AbortSignal.timeout(7000) }
+      );
+      if (!photosResp.ok) {
+        return res.status(502).json({ error: "Telegramdan profil rasmini olib bo'lmadi." });
+      }
+      const photosJson = (await photosResp.json()) as {
+        ok?: boolean;
+        result?: { total_count?: number; photos?: Array<Array<{ file_id: string }>> };
+      };
+      const sizes = photosJson?.result?.photos?.[0];
+      if (!sizes || !sizes.length) {
+        return res.status(404).json({
+          error: "Telegram profilingizda ochiq rasm topilmadi (yoki maxfiylik yopiq).",
+        });
+      }
+      const best = sizes[sizes.length - 1];
+      const fileMetaResp = await fetch(
+        `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(best.file_id)}`,
+        { signal: AbortSignal.timeout(7000) }
+      );
+      if (!fileMetaResp.ok) {
+        return res.status(502).json({ error: "Telegram fayl havolasini olib bo'lmadi." });
+      }
+      const fileMeta = (await fileMetaResp.json()) as { result?: { file_path?: string } };
+      const filePath = fileMeta?.result?.file_path;
+      if (!filePath) {
+        return res.status(502).json({ error: "Telegram rasm manzili topilmadi." });
+      }
+
+      const dlResp = await fetch(`https://api.telegram.org/file/bot${botToken}/${filePath}`, {
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!dlResp.ok) {
+        return res.status(502).json({ error: "Telegram rasmini yuklab olib bo'lmadi." });
+      }
+      const arrayBuf = await dlResp.arrayBuffer();
+      const buffer = Buffer.from(arrayBuf);
+      const mime = filePath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+      if (buffer.length < 32 || !isValidBinarySignature(buffer, mime)) {
+        return res.status(400).json({ error: "Telegram rasm formati qo'llab-quvvatlanmaydi." });
+      }
+      const dataBase64 = `data:${mime};base64,${buffer.toString("base64")}`;
+
+      let storedUrl = "";
+      if (isBlobConfigured()) {
+        try {
+          const uploaded = await uploadImageToBlob({
+            dataBase64,
+            contentType: mime,
+            originalName: `tg-${member.username}.${mime === "image/png" ? "png" : "jpg"}`,
+            purpose: "avatar",
+          });
+          storedUrl = uploaded.url;
+        } catch (blobErr) {
+          console.warn("Telegram avatar Blob upload failed, falling back to DB:", blobErr);
+        }
+      }
+      if (!storedUrl) {
+        if (buffer.length > 480 * 1024) {
+          return res.status(400).json({ error: "Telegram rasmi juda katta, qurilmadan yuklang." });
+        }
+        storedUrl = dataBase64;
+      }
+
+      const updated = await db
+        .update(teamMembers)
+        .set({ avatarUrl: storedUrl, updatedAt: new Date() })
+        .where(eq(teamMembers.id, actor.memberId))
+        .returning();
+
+      res.json({ avatarUrl: storedUrl, member: sanitizeTeamMember(updated[0]) });
+    } catch (err) {
+      console.error("team me telegram avatar sync error:", err);
+      res.status(500).json({ error: "Telegram rasmini sinxronlab bo'lmadi." });
     }
   });
 
@@ -1988,6 +2397,7 @@ export function createTeamRouter() {
           entryDate,
           category,
           visibility,
+          isPublic: visibility === "team" ? Boolean(req.body?.isPublic) : false,
           createdAt: new Date(),
           updatedAt: new Date(),
         })
@@ -2044,6 +2454,13 @@ export function createTeamRouter() {
         isAuthor
       ) {
         patch.visibility = req.body.visibility;
+        if (req.body.visibility === "private") {
+          patch.isPublic = false;
+        }
+      }
+      if (typeof req.body?.isPublic === "boolean") {
+        const nextVis = (patch.visibility as string) || row.visibility;
+        patch.isPublic = nextVis === "team" ? req.body.isPublic : false;
       }
       if (typeof req.body?.entryDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.body.entryDate)) {
         patch.entryDate = req.body.entryDate;

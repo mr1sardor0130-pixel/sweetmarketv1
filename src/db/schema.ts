@@ -736,9 +736,13 @@ export const teamMembers = pgTable("team_members", {
   title: text("title").notNull().default("Jamoa a'zosi"),
   department: text("department").notNull().default("Boshqaruv"),
   role: text("role").notNull().default("viewer"), // owner | strategist | manager | viewer
+  avatarUrl: text("avatar_url"),
   bio: text("bio"),
   journalTitle: text("journal_title"),
   statusNote: text("status_note"),
+  founderQuote: text("founder_quote"),
+  websiteUrl: text("website_url"),
+  isPublicProfile: boolean("is_public_profile").notNull().default(true),
   passwordHash: text("password_hash"),
   telegramId: text("telegram_id").unique(),
   telegramUsername: text("telegram_username"),
@@ -859,6 +863,7 @@ export const teamJournalEntries = pgTable("team_journal_entries", {
   entryDate: text("entry_date").notNull(),
   category: text("category").notNull().default("update"), // update | decision | blocker | idea | win
   visibility: text("visibility").notNull().default("team"), // team | private
+  isPublic: boolean("is_public").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

@@ -1,13 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   BookOpen,
+  Check,
+  Copy,
   Edit3,
   Globe,
   Loader2,
   Lock,
   Plus,
   Search,
+  Send,
   Trash2,
+  Upload,
   User,
   X,
 } from "lucide-react";
@@ -22,10 +27,15 @@ export interface TeamJournalMemberProfile {
   title: string;
   department: string;
   role: "owner" | "strategist" | "manager" | "viewer";
+  avatarUrl?: string | null;
   bio?: string | null;
   journalTitle?: string | null;
   statusNote?: string | null;
+  founderQuote?: string | null;
+  websiteUrl?: string | null;
+  isPublicProfile?: boolean;
   telegramLinked?: boolean;
+  telegramUsername?: string | null;
   entryCount?: number;
 }
 
@@ -41,6 +51,7 @@ export interface TeamJournalEntry {
   entryDate: string;
   category: JournalCategory;
   visibility: JournalVisibility;
+  isPublic?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -56,6 +67,7 @@ interface TeamJournalSectionProps {
   initialMemberId?: number | null;
   apiFetch: <T>(path: string, init?: RequestInit) => Promise<T>;
   showToast: (text: string, type?: "success" | "error") => void;
+  onOpenPublicGroup?: (username?: string | null) => void;
 }
 
 const CATEGORY_META: Record<JournalCategory, { label: string; badge: string }> = {
@@ -82,12 +94,106 @@ function getInitials(name: string): string {
     .join("");
 }
 
+function resizeAvatarToSquare(
+  file: File
+): Promise<{ dataBase64: string; contentType: string; originalName: string }> {
+  return new Promise((resolve, reject) => {
+    const allowed = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"];
+    if (!allowed.includes(file.type.toLowerCase())) {
+      reject(new Error("Faqat PNG, JPG, WEBP yoki GIF format ruxsat etiladi (SVG emas)."));
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      reject(new Error("Fayl hajmi 10 MB dan oshmasligi kerak."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Rasmni o‘qib bo‘lmadi."));
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!rawDataUrl) {
+        reject(new Error("Rasm bo‘sh."));
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => reject(new Error("Rasm fayli shikastlangan."));
+      img.onload = () => {
+        const size = 400;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve({
+            dataBase64: rawDataUrl,
+            contentType: file.type.toLowerCase(),
+            originalName: file.name || "avatar.png",
+          });
+          return;
+        }
+        const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) / 2;
+        const sy = (img.height - side) / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        const outUrl = canvas.toDataURL("image/jpeg", 0.88);
+        resolve({
+          dataBase64: outUrl,
+          contentType: "image/jpeg",
+          originalName: file.name.replace(/\.[^.]+$/, "") + ".jpg",
+        });
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function MemberAvatar({
+  src,
+  name,
+  size = "md",
+}: {
+  src?: string | null;
+  name: string;
+  size?: "sm" | "md" | "lg";
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+  const cls =
+    size === "lg"
+      ? "w-14 h-14 text-base bg-slate-900 text-white"
+      : size === "sm"
+      ? "w-9 h-9 text-xs bg-slate-100 text-slate-800"
+      : "w-12 h-12 text-sm bg-slate-900 text-white";
+  return (
+    <div
+      className={`${cls} rounded-full overflow-hidden border border-slate-200 flex items-center justify-center font-semibold shrink-0`}
+    >
+      {src && !failed ? (
+        <img
+          src={src}
+          alt={name}
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <span>{getInitials(name)}</span>
+      )}
+    </div>
+  );
+}
+
 export default function TeamJournalSection({
   actor,
   dbConnected,
   initialMemberId = null,
   apiFetch,
   showToast,
+  onOpenPublicGroup,
 }: TeamJournalSectionProps) {
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState<TeamJournalEntry[]>([]);
@@ -96,6 +202,8 @@ export default function TeamJournalSection({
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [searchQ, setSearchQ] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [copiedUser, setCopiedUser] = useState<string | null>(null);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [entryModal, setEntryModal] = useState<{
     open: boolean;
@@ -105,6 +213,7 @@ export default function TeamJournalSection({
     entryDate: string;
     category: JournalCategory;
     visibility: JournalVisibility;
+    isPublic: boolean;
     saving: boolean;
     error: string | null;
   }>({
@@ -115,6 +224,7 @@ export default function TeamJournalSection({
     entryDate: new Date().toISOString().slice(0, 10),
     category: "update",
     visibility: "team",
+    isPublic: false,
     saving: false,
     error: null,
   });
@@ -124,9 +234,15 @@ export default function TeamJournalSection({
     displayName: string;
     title: string;
     department: string;
+    avatarUrl: string | null;
     bio: string;
     journalTitle: string;
     statusNote: string;
+    founderQuote: string;
+    websiteUrl: string;
+    isPublicProfile: boolean;
+    uploadingAvatar: boolean;
+    syncingTgAvatar: boolean;
     saving: boolean;
     error: string | null;
   }>({
@@ -134,9 +250,15 @@ export default function TeamJournalSection({
     displayName: "",
     title: "",
     department: "",
+    avatarUrl: null,
     bio: "",
     journalTitle: "",
     statusNote: "",
+    founderQuote: "",
+    websiteUrl: "",
+    isPublicProfile: true,
+    uploadingAvatar: false,
+    syncingTgAvatar: false,
     saving: false,
     error: null,
   });
@@ -180,6 +302,14 @@ export default function TeamJournalSection({
     return profiles.find((p) => p.id === selectedMemberId) || null;
   }, [profiles, selectedMemberId]);
 
+  const avatarByMember = useMemo(() => {
+    const map = new Map<number, string | null>();
+    for (const p of profiles) {
+      map.set(p.id, p.avatarUrl || null);
+    }
+    return map;
+  }, [profiles]);
+
   const filteredEntries = useMemo(() => {
     const q = searchQ.trim().toLowerCase();
     return entries.filter((entry) => {
@@ -193,6 +323,17 @@ export default function TeamJournalSection({
     });
   }, [entries, selectedMemberId, categoryFilter, searchQ]);
 
+  const copyPublicLink = (username: string) => {
+    const path = `/group/${username}`;
+    const full = `${window.location.origin}${path}`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(full).catch(() => {});
+    }
+    setCopiedUser(username);
+    showToast(`Havola nusxalandi: ${path}`);
+    setTimeout(() => setCopiedUser(null), 2000);
+  };
+
   const openNewEntry = () => {
     setEntryModal({
       open: true,
@@ -202,6 +343,7 @@ export default function TeamJournalSection({
       entryDate: new Date().toISOString().slice(0, 10),
       category: "update",
       visibility: "team",
+      isPublic: false,
       saving: false,
       error: null,
     });
@@ -216,6 +358,7 @@ export default function TeamJournalSection({
       entryDate: entry.entryDate || new Date().toISOString().slice(0, 10),
       category: entry.category || "update",
       visibility: entry.visibility || "team",
+      isPublic: Boolean(entry.isPublic),
       saving: false,
       error: null,
     });
@@ -235,6 +378,7 @@ export default function TeamJournalSection({
         entryDate: entryModal.entryDate,
         category: entryModal.category,
         visibility: entryModal.visibility,
+        isPublic: entryModal.visibility === "team" ? entryModal.isPublic : false,
       };
       if (entryModal.editing) {
         await apiFetch(`/api/team/journals/${entryModal.editing.id}`, {
@@ -277,12 +421,59 @@ export default function TeamJournalSection({
       displayName: myProfile?.displayName || actor?.displayName || "",
       title: myProfile?.title || "",
       department: myProfile?.department || "",
+      avatarUrl: myProfile?.avatarUrl || null,
       bio: myProfile?.bio || "",
       journalTitle: myProfile?.journalTitle || "",
       statusNote: myProfile?.statusNote || "",
+      founderQuote: myProfile?.founderQuote || "",
+      websiteUrl: myProfile?.websiteUrl || "",
+      isPublicProfile: myProfile?.isPublicProfile !== false,
+      uploadingAvatar: false,
+      syncingTgAvatar: false,
       saving: false,
       error: null,
     });
+  };
+
+  const handleUploadAvatar = async (file: File | null | undefined) => {
+    if (!file) return;
+    setProfileModal((p) => ({ ...p, uploadingAvatar: true, error: null }));
+    try {
+      const prepared = await resizeAvatarToSquare(file);
+      const res = await apiFetch<{ avatarUrl: string; member: TeamJournalMemberProfile }>(
+        "/api/team/me/avatar",
+        {
+          method: "POST",
+          body: JSON.stringify(prepared),
+        }
+      );
+      setProfileModal((p) => ({ ...p, avatarUrl: res.avatarUrl, uploadingAvatar: false }));
+      showToast("Profil rasmi yuklandi va saqlandi!");
+      await loadJournals();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Rasmni yuklab bo‘lmadi.";
+      setProfileModal((p) => ({ ...p, uploadingAvatar: false, error: msg }));
+      showToast(msg, "error");
+    } finally {
+      if (avatarFileInputRef.current) avatarFileInputRef.current.value = "";
+    }
+  };
+
+  const handleSyncTelegramAvatar = async () => {
+    setProfileModal((p) => ({ ...p, syncingTgAvatar: true, error: null }));
+    try {
+      const res = await apiFetch<{ avatarUrl: string; member: TeamJournalMemberProfile }>(
+        "/api/team/me/avatar/telegram",
+        { method: "POST" }
+      );
+      setProfileModal((p) => ({ ...p, avatarUrl: res.avatarUrl, syncingTgAvatar: false }));
+      showToast("Telegram profil rasmingiz muvaffaqiyatli sinxronlandi!");
+      await loadJournals();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Telegram rasmini olib bo‘lmadi.";
+      setProfileModal((p) => ({ ...p, syncingTgAvatar: false, error: msg }));
+      showToast(msg, "error");
+    }
   };
 
   const saveMyProfile = async (e: React.FormEvent) => {
@@ -298,9 +489,12 @@ export default function TeamJournalSection({
           bio: profileModal.bio.trim(),
           journalTitle: profileModal.journalTitle.trim(),
           statusNote: profileModal.statusNote.trim(),
+          founderQuote: profileModal.founderQuote.trim(),
+          websiteUrl: profileModal.websiteUrl.trim(),
+          isPublicProfile: profileModal.isPublicProfile,
         }),
       });
-      showToast("Profilingiz va jurnal ma’lumotlaringiz yangilandi.");
+      showToast("Profilingiz va ommaviy sahifangiz yangilandi.");
       setProfileModal((p) => ({ ...p, open: false, saving: false, error: null }));
       await loadJournals();
     } catch (err) {
@@ -326,15 +520,20 @@ export default function TeamJournalSection({
       <section className="bg-white border border-slate-200 rounded-2xl p-6">
         <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-5">
           <div className="flex items-start gap-4 min-w-0">
-            <div className="w-14 h-14 rounded-full bg-slate-900 text-white flex items-center justify-center text-base font-semibold shrink-0">
-              {headerProfile ? (
-                getInitials(headerProfile.displayName)
-              ) : actor ? (
-                getInitials(actor.displayName)
-              ) : (
+            {headerProfile ? (
+              <MemberAvatar
+                src={headerProfile.avatarUrl}
+                name={headerProfile.displayName}
+                size="lg"
+              />
+            ) : actor ? (
+              <MemberAvatar name={actor.displayName} size="lg" />
+            ) : (
+              <div className="w-14 h-14 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
                 <User className="w-6 h-6" />
-              )}
-            </div>
+              </div>
+            )}
+
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-semibold text-slate-900 truncate">
@@ -351,30 +550,76 @@ export default function TeamJournalSection({
               <p className="text-xs text-slate-500 mt-0.5">
                 {headerProfile
                   ? `${headerProfile.displayName} · ${headerProfile.title} · ${headerProfile.department}`
-                  : "Har bir jamoa a’zosi o‘zining qisqacha profili, holati va kundalik ish jurnalini yuritadi."}
+                  : "Har bir jamoa a’zosi o‘z shaxsiy internet sahifasi (/group/login) va kundalik jurnalini yuritadi."}
               </p>
+
+              {headerProfile?.founderQuote && (
+                <p className="mt-2 text-xs font-medium text-slate-800 border-l-2 border-indigo-300 pl-2.5">
+                  “{headerProfile.founderQuote}”
+                </p>
+              )}
+
               {headerProfile?.statusNote && (
-                <p className="mt-2 text-xs font-medium text-emerald-700">
+                <p className="mt-1.5 text-xs font-medium text-emerald-700">
                   Joriy holat: {headerProfile.statusNote}
                 </p>
               )}
-              {headerProfile?.bio ? (
-                <p className="mt-1.5 text-xs text-slate-700 max-w-2xl leading-relaxed">
+
+              {headerProfile?.bio && (
+                <p className="mt-1.5 text-xs text-slate-600 max-w-2xl leading-relaxed">
                   {headerProfile.bio}
                 </p>
-              ) : (
-                headerProfile &&
-                actor?.memberId === headerProfile.id && (
-                  <p className="mt-1.5 text-xs text-slate-400">
-                    Qisqacha bio va joriy holatingizni qo‘shing — jamoa siz nima ustida
-                    ishlayotganingizni ko‘rib turadi.
-                  </p>
-                )
+              )}
+
+              {/* Shareable Internet Page Link */}
+              {headerProfile && headerProfile.isPublicProfile !== false && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-mono text-slate-500">
+                    /group/{headerProfile.username}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyPublicLink(headerProfile.username)}
+                    className="inline-flex items-center gap-1 text-indigo-700 hover:underline font-medium cursor-pointer"
+                  >
+                    {copiedUser === headerProfile.username ? (
+                      <>
+                        <Check className="w-3 h-3" />
+                        <span>Nusxalandi</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Havolani nusxalash</span>
+                      </>
+                    )}
+                  </button>
+                  {onOpenPublicGroup && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPublicGroup(headerProfile.username)}
+                      className="inline-flex items-center gap-1 text-slate-800 hover:underline font-medium cursor-pointer"
+                    >
+                      <span>Sahifani ochish</span>
+                      <ArrowUpRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenPublicGroup && (
+              <button
+                type="button"
+                onClick={() => onOpenPublicGroup(null)}
+                className="px-3.5 py-2 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-medium text-indigo-700 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>Asoschilar (/group)</span>
+              </button>
+            )}
             {actor?.memberId && (
               <button
                 type="button"
@@ -398,7 +643,7 @@ export default function TeamJournalSection({
 
         {!dbConnected && (
           <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
-            Bu preview muhitida ma’lumotlar bazasi ulanmagan. Jurnallar va profil yozuvlari ishchi
+            Bu preview muhitida ma’lumotlar bazasi ulanmagan. Profillar, rasmlar va jurnallar ishchi
             saytda (`sweetmarket.uz`) PostgreSQL’ga saqlanadi.
           </div>
         )}
@@ -434,28 +679,31 @@ export default function TeamJournalSection({
                   key={p.id}
                   type="button"
                   onClick={() => setSelectedMemberId(p.id)}
-                  className={`shrink-0 px-3.5 py-2.5 rounded-xl border text-left transition cursor-pointer min-w-[180px] max-w-[230px] ${
+                  className={`shrink-0 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer min-w-[190px] max-w-[240px] flex items-center gap-2.5 ${
                     active
                       ? "bg-slate-900 border-slate-900 text-white"
                       : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold truncate">{p.displayName}</span>
-                    <span
-                      className={`text-[10px] font-mono tabular-nums shrink-0 ${
-                        active ? "text-slate-300" : "text-slate-400"
+                  <MemberAvatar src={p.avatarUrl} name={p.displayName} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold truncate">{p.displayName}</span>
+                      <span
+                        className={`text-[10px] font-mono tabular-nums shrink-0 ${
+                          active ? "text-slate-300" : "text-slate-400"
+                        }`}
+                      >
+                        {p.entryCount || 0}
+                      </span>
+                    </div>
+                    <div
+                      className={`text-[11px] truncate mt-0.5 ${
+                        active ? "text-slate-300" : "text-slate-500"
                       }`}
                     >
-                      {p.entryCount || 0}
-                    </span>
-                  </div>
-                  <div
-                    className={`text-[11px] truncate mt-0.5 ${
-                      active ? "text-slate-300" : "text-slate-500"
-                    }`}
-                  >
-                    {p.statusNote || `${p.department} · ${p.title}`}
+                      {p.statusNote || `${p.department} · ${p.title}`}
+                    </div>
                   </div>
                 </button>
               );
@@ -523,7 +771,7 @@ export default function TeamJournalSection({
           <div>
             <div className="text-sm font-semibold text-slate-900">Hali jurnal yozuvlari yo‘q</div>
             <p className="text-xs text-slate-500 mt-1">
-              Birinchi qisqa yangilanish, qaror yoki g‘oyangizni yozib qoldiring.
+              Birinchi yangilanish, qaror yoki ommaviy sharhingizni yozib qoldiring.
             </p>
           </div>
           <button
@@ -540,6 +788,7 @@ export default function TeamJournalSection({
           {filteredEntries.map((entry) => {
             const cat = CATEGORY_META[entry.category] || CATEGORY_META.update;
             const editable = canManageEntry(entry);
+            const authorAvatar = entry.memberId ? avatarByMember.get(entry.memberId) : null;
             return (
               <article
                 key={entry.id}
@@ -547,9 +796,7 @@ export default function TeamJournalSection({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-full bg-slate-100 text-slate-800 text-xs font-semibold flex items-center justify-center shrink-0">
-                      {getInitials(entry.authorName)}
-                    </div>
+                    <MemberAvatar src={authorAvatar} name={entry.authorName} size="sm" />
                     <div className="min-w-0">
                       <h3 className="text-sm font-semibold text-slate-900 leading-snug">
                         {entry.title}
@@ -562,32 +809,23 @@ export default function TeamJournalSection({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                     <span
                       className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${cat.badge}`}
                     >
                       {cat.label}
                     </span>
-                    <span
-                      title={entry.visibility === "private" ? "Shaxsiy yozuv" : "Jamoaga ochiq"}
-                      className={`text-[10px] font-medium px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
-                        entry.visibility === "private"
-                          ? "bg-slate-900 text-white border-slate-900"
-                          : "bg-white text-slate-600 border-slate-200"
-                      }`}
-                    >
-                      {entry.visibility === "private" ? (
-                        <>
-                          <Lock className="w-2.5 h-2.5" />
-                          <span>Shaxsiy</span>
-                        </>
-                      ) : (
-                        <>
-                          <Globe className="w-2.5 h-2.5" />
-                          <span>Jamoa</span>
-                        </>
-                      )}
-                    </span>
+                    {entry.visibility === "private" ? (
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full border bg-slate-900 text-white border-slate-900 inline-flex items-center gap-1">
+                        <Lock className="w-2.5 h-2.5" />
+                        <span>Shaxsiy</span>
+                      </span>
+                    ) : entry.isPublic ? (
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full border bg-emerald-50 text-emerald-700 border-emerald-200 inline-flex items-center gap-1">
+                        <Globe className="w-2.5 h-2.5" />
+                        <span>Ommaviy</span>
+                      </span>
+                    ) : null}
                   </div>
                 </div>
 
@@ -650,14 +888,14 @@ export default function TeamJournalSection({
                 maxLength={140}
                 value={entryModal.title}
                 onChange={(e) => setEntryModal((p) => ({ ...p, title: e.target.value }))}
-                placeholder="Masalan: Bugungi strategiya uchrashuvi xulosasi"
+                placeholder="Masalan: SweetMarket yangi bosqichga o‘tdi"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Qisqacha matn / yozuv
+                Qisqacha matn / sharh
               </label>
               <textarea
                 rows={4}
@@ -665,7 +903,7 @@ export default function TeamJournalSection({
                 maxLength={2000}
                 value={entryModal.body}
                 onChange={(e) => setEntryModal((p) => ({ ...p, body: e.target.value }))}
-                placeholder="Nima qilindi, qanday qaror qabul qilindi yoki qanday reja bor..."
+                placeholder="Nima qilindi, qanday qaror qabul qilindi yoki qanday fikr bor..."
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -700,12 +938,14 @@ export default function TeamJournalSection({
                 <label className="block text-xs font-medium text-slate-700 mb-1">Ko‘rinish</label>
                 <select
                   value={entryModal.visibility}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextVis = e.target.value as JournalVisibility;
                     setEntryModal((p) => ({
                       ...p,
-                      visibility: e.target.value as JournalVisibility,
-                    }))
-                  }
+                      visibility: nextVis,
+                      isPublic: nextVis === "private" ? false : p.isPublic,
+                    }));
+                  }}
                   className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="team">Jamoaga ochiq</option>
@@ -713,6 +953,21 @@ export default function TeamJournalSection({
                 </select>
               </div>
             </div>
+
+            {entryModal.visibility === "team" && (
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/60 border border-emerald-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={entryModal.isPublic}
+                  onChange={(e) => setEntryModal((p) => ({ ...p, isPublic: e.target.checked }))}
+                  className="mt-0.5 accent-emerald-700"
+                />
+                <span className="text-xs text-slate-800 leading-snug">
+                  <strong className="font-semibold">Ommaviy portfolio (/group)</strong> sahifasida va
+                  shaxsiy sahifamda sharh sifatida ko‘rinsin
+                </span>
+              </label>
+            )}
 
             {entryModal.error && (
               <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
@@ -741,7 +996,7 @@ export default function TeamJournalSection({
         </div>
       )}
 
-      {/* Self Profile Edit Modal */}
+      {/* Self Profile Edit Modal (with Upload & Telegram Avatar Sync!) */}
       {profileModal.open && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <form
@@ -750,7 +1005,7 @@ export default function TeamJournalSection({
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900">
-                Profil va jurnal ma’lumotlarim
+                Profil va ommaviy sahifam
               </h3>
               <button
                 type="button"
@@ -759,6 +1014,55 @@ export default function TeamJournalSection({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            {/* Avatar Controls */}
+            <div className="flex items-center gap-4 p-3.5 rounded-xl bg-[#F7F8FA] border border-slate-200">
+              <MemberAvatar
+                src={profileModal.avatarUrl}
+                name={profileModal.displayName || actor?.displayName || "J"}
+                size="lg"
+              />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="text-xs font-medium text-slate-900">Profil rasmi</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={avatarFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => void handleUploadAvatar(e.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    disabled={profileModal.uploadingAvatar || profileModal.syncingTgAvatar}
+                    onClick={() => avatarFileInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {profileModal.uploadingAvatar ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Upload className="w-3 h-3" />
+                    )}
+                    <span>{profileModal.uploadingAvatar ? "Yuklanmoqda..." : "Rasm yuklash"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={profileModal.uploadingAvatar || profileModal.syncingTgAvatar}
+                    onClick={() => void handleSyncTelegramAvatar()}
+                    className="px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {profileModal.syncingTgAvatar ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Send className="w-3 h-3" />
+                    )}
+                    <span>
+                      {profileModal.syncingTgAvatar ? "Olinmoqda..." : "Telegramdan olish"}
+                    </span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -778,6 +1082,7 @@ export default function TeamJournalSection({
                   type="text"
                   value={profileModal.title}
                   onChange={(e) => setProfileModal((p) => ({ ...p, title: e.target.value }))}
+                  placeholder="Masalan: Asoschi & CEO"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
@@ -801,10 +1106,24 @@ export default function TeamJournalSection({
                   type="text"
                   value={profileModal.journalTitle}
                   onChange={(e) => setProfileModal((p) => ({ ...p, journalTitle: e.target.value }))}
-                  placeholder="Masalan: Operatsiya kundaligi"
+                  placeholder="Masalan: Asoschi kundaligi"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Asoschi fikri / qisqa sharh (ixtiyoriy)
+              </label>
+              <input
+                type="text"
+                maxLength={260}
+                value={profileModal.founderQuote}
+                onChange={(e) => setProfileModal((p) => ({ ...p, founderQuote: e.target.value }))}
+                placeholder="Masalan: SweetMarket — har bir bayramga quvonch ulashuvchi ekotizim."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
             </div>
 
             <div>
@@ -830,10 +1149,41 @@ export default function TeamJournalSection({
                 maxLength={400}
                 value={profileModal.bio}
                 onChange={(e) => setProfileModal((p) => ({ ...p, bio: e.target.value }))}
-                placeholder="Mas’uliyat sohangiz va maqsadlaringiz haqida 1–2 jumla..."
+                placeholder="Tajribangiz va SweetMarket’dagi mas’uliyat sohangiz haqida 1–2 jumla..."
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Shaxsiy veb-sayt yoki havola (ixtiyoriy)
+              </label>
+              <input
+                type="text"
+                value={profileModal.websiteUrl}
+                onChange={(e) => setProfileModal((p) => ({ ...p, websiteUrl: e.target.value }))}
+                placeholder="https://wentric.uz"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={profileModal.isPublicProfile}
+                onChange={(e) =>
+                  setProfileModal((p) => ({ ...p, isPublicProfile: e.target.checked }))
+                }
+                className="mt-0.5 accent-slate-900"
+              />
+              <span className="text-xs text-slate-800 leading-snug">
+                <strong className="font-semibold">Internetda ochiq profil</strong> — shaxsiy sahifam{" "}
+                <span className="font-mono text-indigo-700">
+                  /group/{myProfile?.username || actor?.username}
+                </span>{" "}
+                manzilida ko‘rinsin
+              </span>
+            </label>
 
             {profileModal.error && (
               <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
@@ -851,7 +1201,7 @@ export default function TeamJournalSection({
               </button>
               <button
                 type="submit"
-                disabled={profileModal.saving}
+                disabled={profileModal.saving || profileModal.uploadingAvatar || profileModal.syncingTgAvatar}
                 className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 {profileModal.saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

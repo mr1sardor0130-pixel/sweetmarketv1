@@ -58,6 +58,7 @@ import {
 import AdminPanel from "./components/AdminPanel";
 import MarketingPanel from "./components/MarketingPanel";
 import TeamPanel from "./components/TeamPanel";
+import PublicFoundersPage from "./components/PublicFoundersPage";
 import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
@@ -203,10 +204,25 @@ function isTeamLocation(): boolean {
   return window.location.pathname === "/team" || window.location.pathname.startsWith("/team/");
 }
 
+function isGroupLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.location.pathname === "/group" || window.location.pathname.startsWith("/group/");
+}
+
+function getGroupUsernameFromLocation(): string | null {
+  if (typeof window === "undefined") return null;
+  const parts = window.location.pathname.split("/").filter(Boolean);
+  if (parts[0] !== "group") return null;
+  if (!parts[1]) return null;
+  const decoded = decodeURIComponent(parts[1]).trim().toLowerCase();
+  return /^[a-z0-9._-]{2,60}$/.test(decoded) ? decoded : null;
+}
+
 const RESERVED_TOP_SLUGS = new Set([
   "admin",
   "marketing",
   "team",
+  "group",
   "api",
   "assets",
   "src",
@@ -249,7 +265,7 @@ function getLegalDocFromLocation(): LegalDocKind | null {
 
 function getPartnerSlugFromLocation(): string | null {
   if (typeof window === "undefined") return null;
-  if (isAdminLocation() || isMarketingLocation() || isTeamLocation() || isPartnerApplyLocation() || getLegalDocFromLocation()) return null;
+  if (isAdminLocation() || isMarketingLocation() || isTeamLocation() || isGroupLocation() || isPartnerApplyLocation() || getLegalDocFromLocation()) return null;
   const rawPath = window.location.pathname.replace(/\/+$/, "");
   if (!rawPath || rawPath === "/") return null;
 
@@ -319,6 +335,8 @@ export default function App() {
   const [isAdminMode, setIsAdminMode] = useState<boolean>(isAdminLocation);
   const [isMarketingMode, setIsMarketingMode] = useState<boolean>(isMarketingLocation);
   const [isTeamMode, setIsTeamMode] = useState<boolean>(isTeamLocation);
+  const [isGroupMode, setIsGroupMode] = useState<boolean>(isGroupLocation);
+  const [groupUsername, setGroupUsername] = useState<string | null>(getGroupUsernameFromLocation);
   const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
   const [legalRoute, setLegalRoute] = useState<LegalDocKind | null>(getLegalDocFromLocation);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
@@ -580,16 +598,20 @@ export default function App() {
       const nextAdmin = isAdminLocation();
       const nextMarketing = isMarketingLocation();
       const nextTeam = isTeamLocation();
+      const nextGroup = isGroupLocation();
+      const nextGroupUser = getGroupUsernameFromLocation();
       const nextPartnerApply = isPartnerApplyLocation();
       const nextLegal = getLegalDocFromLocation();
       const nextPartner = getPartnerSlugFromLocation();
       setIsAdminMode(nextAdmin);
       setIsMarketingMode(nextMarketing);
       setIsTeamMode(nextTeam);
+      setIsGroupMode(nextGroup);
+      setGroupUsername(nextGroupUser);
       setIsPartnerApplyRoute(nextPartnerApply);
       setLegalRoute(nextLegal);
       setPartnerSlug(nextPartner);
-      if (!nextAdmin && !nextMarketing && !nextTeam && !nextPartnerApply && !nextLegal && !nextPartner) {
+      if (!nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPartnerApply && !nextLegal && !nextPartner) {
         const parsed = parseStorefrontRouteFromLocation();
         if (parsed.tab === "product_detail" && parsed.productLookup) {
           pendingProductLookupRef.current = parsed.productLookup;
@@ -669,6 +691,8 @@ export default function App() {
     }
     setIsAdminMode(false);
     setIsTeamMode(false);
+    setIsGroupMode(false);
+    setGroupUsername(null);
     setIsMarketingMode(true);
   };
 
@@ -687,6 +711,8 @@ export default function App() {
     }
     setIsAdminMode(false);
     setIsMarketingMode(false);
+    setIsGroupMode(false);
+    setGroupUsername(null);
     setIsTeamMode(true);
   };
 
@@ -695,8 +721,27 @@ export default function App() {
       window.history.pushState({}, "", "/");
     }
     setIsTeamMode(false);
+    setIsGroupMode(false);
+    setGroupUsername(null);
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
+  };
+
+  const openGroupPage = (username?: string | null) => {
+    const cleanUsername = username ? String(username).trim().toLowerCase() : null;
+    const nextPath = cleanUsername ? `/group/${encodeURIComponent(cleanUsername)}` : "/group";
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", nextPath);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    setIsAdminMode(false);
+    setIsMarketingMode(false);
+    setIsTeamMode(false);
+    setPartnerSlug(null);
+    setIsPartnerApplyRoute(false);
+    setLegalRoute(null);
+    setGroupUsername(cleanUsername);
+    setIsGroupMode(true);
   };
 
   const exitPartnerPortal = () => {
@@ -797,7 +842,7 @@ export default function App() {
 
   const syncBrowserPathForTab = (tab: string, replace = false) => {
     if (typeof window === "undefined") return;
-    if (isAdminMode || isMarketingMode || isTeamMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     let nextPath = "/";
     if (tab === "search") {
       const matchedCat =
@@ -1330,6 +1375,7 @@ export default function App() {
         !isAdminMode &&
         !isMarketingMode &&
         !isTeamMode &&
+        !isGroupMode &&
         !partnerSlug
       ) {
         const missingPhone =
@@ -1350,7 +1396,7 @@ export default function App() {
   };
 
   const silentLiveSync = async (manual = false) => {
-    if (isAdminMode || isMarketingMode || isTeamMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     const now = Date.now();
     if (!manual && now - lastLiveSyncAtRef.current < 2200) return;
     lastLiveSyncAtRef.current = now;
@@ -1750,7 +1796,7 @@ export default function App() {
     );
 
   useEffect(() => {
-    if (isAdminMode || isMarketingMode || isTeamMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     const intervalMs =
       activeTab === "ai_cake" ||
       activeTab === "orders" ||
@@ -1774,7 +1820,7 @@ export default function App() {
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [isAdminMode, isMarketingMode, isTeamMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
+  }, [isAdminMode, isMarketingMode, isTeamMode, isGroupMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
 
   useEffect(() => {
     if (pendingProductLookupRef.current && productsList.length > 0) {
@@ -1852,6 +1898,20 @@ export default function App() {
         description: "Wentric bosh kompaniyasi va SweetMarket strategiya, maqsadlar hamda jamoa boshqaruv paneli.",
         canonicalPath: "/team",
         noindex: true,
+        jsonLd: null,
+      });
+      return;
+    }
+
+    if (isGroupMode) {
+      applyPageSeo({
+        title: groupUsername
+          ? `@${groupUsername} — Wentric × SweetMarket Asoschilar`
+          : "Wentric × SweetMarket — Asoschilar va Portfolio",
+        description: groupUsername
+          ? `@${groupUsername} profili, sharhlari va SweetMarket loyihasidagi faoliyati.`
+          : "Wentric bosh kompaniyasi, SweetMarket loyihasi va asoschilar jamoasining ochiq portfoliosi hamda sharhlari.",
+        canonicalPath: groupUsername ? `/group/${encodeURIComponent(groupUsername)}` : "/group",
         jsonLd: null,
       });
       return;
@@ -2014,6 +2074,8 @@ export default function App() {
     isAdminMode,
     isMarketingMode,
     isTeamMode,
+    isGroupMode,
+    groupUsername,
     isPartnerApplyRoute,
     partnerSlug,
     legalRoute,
@@ -3919,6 +3981,20 @@ export default function App() {
     );
   }
 
+  if (isGroupMode) {
+    return (
+      <>
+        {gmpQuotaBanner}
+        <PublicFoundersPage
+          username={groupUsername}
+          onNavigateGroup={openGroupPage}
+          onBackToMarket={exitTeamPanel}
+          onOpenTeamPanel={openTeamPanel}
+        />
+      </>
+    );
+  }
+
   if (isTeamMode) {
     return (
       <>
@@ -3927,6 +4003,7 @@ export default function App() {
           onExitTeam={exitTeamPanel}
           onOpenAdmin={canAccessAdmin ? openAdminPanel : undefined}
           onOpenMarketing={canAccessAdmin ? openMarketingPanel : undefined}
+          onOpenGroup={openGroupPage}
           initialStorefrontToken={authToken}
         />
       </>
