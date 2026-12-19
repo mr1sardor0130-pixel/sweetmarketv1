@@ -31,6 +31,7 @@ import {
   Send,
   Shield,
   ShieldAlert,
+  Sparkles,
   Target,
   Trash2,
   Unlink,
@@ -38,6 +39,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import SmartLogoCropModal, { PreparedLogoResult } from "./SmartLogoCropModal";
 
 type TeamRole = "owner" | "strategist" | "manager" | "viewer";
 type TeamSection =
@@ -422,11 +424,13 @@ function CompanyLogoTile({
   src,
   alt,
   size = "md",
+  shape = "circle",
   className = "",
 }: {
   src?: string | null;
   alt: string;
   size?: "sm" | "md" | "lg" | "xl";
+  shape?: "circle" | "rounded";
   className?: string;
 }) {
   const [failed, setFailed] = useState(false);
@@ -434,14 +438,23 @@ function CompanyLogoTile({
     setFailed(false);
   }, [src]);
 
-  const sizeClass =
-    size === "sm"
-      ? "w-8 h-8 rounded-lg p-1"
+  const isCircle = shape === "circle";
+
+  const sizeClass = isCircle
+    ? size === "sm"
+      ? "w-8 h-8 rounded-full"
       : size === "lg"
-      ? "w-12 h-12 rounded-xl p-1.5"
+      ? "w-12 h-12 rounded-full"
       : size === "xl"
-      ? "w-16 h-16 rounded-2xl p-2"
-      : "w-10 h-10 rounded-xl p-1";
+      ? "w-16 h-16 rounded-full"
+      : "w-10 h-10 rounded-full"
+    : size === "sm"
+    ? "w-8 h-8 rounded-lg p-1"
+    : size === "lg"
+    ? "w-12 h-12 rounded-xl p-1.5"
+    : size === "xl"
+    ? "w-16 h-16 rounded-2xl p-2"
+    : "w-10 h-10 rounded-xl p-1";
 
   const initial = (alt || "W").trim().slice(0, 2).toUpperCase();
 
@@ -454,7 +467,7 @@ function CompanyLogoTile({
           src={src}
           alt={alt}
           onError={() => setFailed(true)}
-          className="w-full h-full object-contain"
+          className={`w-full h-full ${isCircle ? "object-cover" : "object-contain"}`}
         />
       ) : (
         <span className="font-semibold text-slate-900 text-xs tracking-tight">{initial}</span>
@@ -571,6 +584,21 @@ export default function TeamPanel({
   const logoFileInputRef = useRef<HTMLInputElement | null>(null);
   const directLogoUploadRef = useRef<HTMLInputElement | null>(null);
   const [directLogoUploading, setDirectLogoUploading] = useState(false);
+  const [logoCropper, setLogoCropper] = useState<{
+    open: boolean;
+    sourceUrl: string | null;
+    originalName: string;
+    fromModal: boolean;
+    saving: boolean;
+    error: string | null;
+  }>({
+    open: false,
+    sourceUrl: null,
+    originalName: "wentric-logo.png",
+    fromModal: false,
+    saving: false,
+    error: null,
+  });
 
   // Goal / Task / Plan / Member Modals
   const [goalModal, setGoalModal] = useState<{
@@ -1102,81 +1130,20 @@ export default function TeamPanel({
     });
   };
 
-  const prepareLogoFile = (file: File): Promise<{ dataBase64: string; contentType: string; originalName: string }> => {
-    return new Promise((resolve, reject) => {
-      const allowed = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"];
-      if (!allowed.includes(file.type.toLowerCase())) {
-        reject(new Error("Faqat PNG, JPG, WEBP yoki GIF formatdagi rasm yuklash mumkin (SVG emas)."));
-        return;
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        reject(new Error("Fayl hajmi 10 MB dan oshmasligi kerak."));
-        return;
-      }
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error("Rasmni o‘qib bo‘lmadi."));
-      reader.onload = () => {
-        const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
-        if (!rawDataUrl) {
-          reject(new Error("Rasm bo‘sh."));
-          return;
-        }
-        // Keep animated GIF or small files untouched if valid
-        if (file.type === "image/gif" && file.size <= 450 * 1024) {
-          resolve({ dataBase64: rawDataUrl, contentType: "image/gif", originalName: file.name || "wentric-logo.gif" });
-          return;
-        }
-        const img = new Image();
-        img.onerror = () => reject(new Error("Rasm fayli shikastlangan yoki qo‘llab-quvvatlanmaydi."));
-        img.onload = () => {
-          const maxDim = 512;
-          let { width, height } = img;
-          if (width > maxDim || height > maxDim) {
-            const scale = Math.min(maxDim / width, maxDim / height);
-            width = Math.max(1, Math.round(width * scale));
-            height = Math.max(1, Math.round(height * scale));
-          }
-          const canvas = document.createElement("canvas");
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext("2d");
-          if (!ctx) {
-            resolve({ dataBase64: rawDataUrl, contentType: file.type.toLowerCase(), originalName: file.name || "wentric-logo.png" });
-            return;
-          }
-          ctx.drawImage(img, 0, 0, width, height);
-          const prefersPng = file.type === "image/png" || file.type === "image/webp";
-          const outMime = prefersPng ? "image/png" : "image/jpeg";
-          const outUrl = canvas.toDataURL(outMime, prefersPng ? undefined : 0.9);
-          // Fallback to smaller jpeg if png is still large
-          if (prefersPng && outUrl.length > 520_000) {
-            const webpUrl = canvas.toDataURL("image/webp", 0.88);
-            if (webpUrl.startsWith("data:image/webp") && webpUrl.length <= 520_000) {
-              resolve({ dataBase64: webpUrl, contentType: "image/webp", originalName: file.name.replace(/\.[^.]+$/, "") + ".webp" });
-              return;
-            }
-          }
-          resolve({
-            dataBase64: outUrl,
-            contentType: outMime,
-            originalName: file.name || "wentric-logo.png",
-          });
-        };
-        img.src = rawDataUrl;
-      };
-      reader.readAsDataURL(file);
-    });
-  };
-
-  const handleUploadCompanyLogo = async (file: File | null | undefined, fromModal: boolean) => {
-    if (!file) return;
+  const uploadPreparedLogo = async (
+    prepared: PreparedLogoResult,
+    fromModal: boolean,
+    closeCropper = false
+  ) => {
+    if (closeCropper) {
+      setLogoCropper((p) => ({ ...p, saving: true, error: null }));
+    }
     if (fromModal) {
       setCompanyModal((p) => ({ ...p, uploadingLogo: true, error: null }));
     } else {
       setDirectLogoUploading(true);
     }
     try {
-      const prepared = await prepareLogoFile(file);
       const res = await apiFetch<{ url: string; storage: "blob" | "database"; company: CompanyProfile }>(
         "/api/team/company/logo",
         {
@@ -1193,22 +1160,106 @@ export default function TeamPanel({
         uploadingLogo: false,
         error: null,
       }));
+      if (closeCropper) {
+        setLogoCropper({
+          open: false,
+          sourceUrl: null,
+          originalName: "wentric-logo.png",
+          fromModal: false,
+          saving: false,
+          error: null,
+        });
+      }
       showToast(
         res.storage === "blob"
-          ? "Yangi logo Vercel Blob’ga yuklandi va saqlandi!"
-          : "Yangi logo muvaffaqiyatli yuklandi va saqlandi!"
+          ? "Dumaloq logo Vercel Blob’ga yuklandi va saqlandi!"
+          : "Dumaloq logo muvaffaqiyatli yuklandi va saqlandi!"
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Logoni yuklab bo‘lmadi.";
+      if (closeCropper) {
+        setLogoCropper((p) => ({ ...p, saving: false, error: msg }));
+      }
       if (fromModal) {
         setCompanyModal((p) => ({ ...p, uploadingLogo: false, error: msg }));
       }
       showToast(msg, "error");
     } finally {
       if (!fromModal) setDirectLogoUploading(false);
+    }
+  };
+
+  const handleUploadCompanyLogo = async (file: File | null | undefined, fromModal: boolean) => {
+    if (!file) return;
+    const allowed = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"];
+    if (!allowed.includes(file.type.toLowerCase())) {
+      const msg = "Faqat PNG, JPG, WEBP yoki GIF formatdagi rasm yuklash mumkin (SVG emas).";
+      if (fromModal) setCompanyModal((p) => ({ ...p, error: msg }));
+      showToast(msg, "error");
       if (logoFileInputRef.current) logoFileInputRef.current.value = "";
       if (directLogoUploadRef.current) directLogoUploadRef.current.value = "";
+      return;
     }
+    if (file.size > 10 * 1024 * 1024) {
+      const msg = "Fayl hajmi 10 MB dan oshmasligi kerak.";
+      if (fromModal) setCompanyModal((p) => ({ ...p, error: msg }));
+      showToast(msg, "error");
+      if (logoFileInputRef.current) logoFileInputRef.current.value = "";
+      if (directLogoUploadRef.current) directLogoUploadRef.current.value = "";
+      return;
+    }
+    // Preserve animated GIFs without flattening them to static PNG
+    if (file.type === "image/gif" && file.size <= 450 * 1024) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+        if (rawDataUrl) {
+          void uploadPreparedLogo(
+            { dataBase64: rawDataUrl, contentType: "image/gif", originalName: file.name || "wentric-logo.gif" },
+            fromModal,
+            false
+          );
+        }
+      };
+      reader.readAsDataURL(file);
+      if (logoFileInputRef.current) logoFileInputRef.current.value = "";
+      if (directLogoUploadRef.current) directLogoUploadRef.current.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => {
+      const msg = "Rasmni o‘qib bo‘lmadi.";
+      if (fromModal) setCompanyModal((p) => ({ ...p, error: msg }));
+      showToast(msg, "error");
+    };
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!rawDataUrl) return;
+      setLogoCropper({
+        open: true,
+        sourceUrl: rawDataUrl,
+        originalName: file.name || "wentric-logo.png",
+        fromModal,
+        saving: false,
+        error: null,
+      });
+    };
+    reader.readAsDataURL(file);
+    if (logoFileInputRef.current) logoFileInputRef.current.value = "";
+    if (directLogoUploadRef.current) directLogoUploadRef.current.value = "";
+  };
+
+  const openCropperForCurrentLogo = (fromModal: boolean) => {
+    const src = (fromModal ? companyModal.logoUrl : company.logoUrl) || DEFAULT_COMPANY_PROFILE.logoUrl;
+    if (!src) return;
+    setLogoCropper({
+      open: true,
+      sourceUrl: src,
+      originalName: "wentric-logo.png",
+      fromModal,
+      saving: false,
+      error: null,
+    });
   };
 
   const saveCompanyProfile = async (e: React.FormEvent) => {
@@ -1813,6 +1864,7 @@ export default function TeamPanel({
                   src={company.subsidiaryLogoUrl}
                   alt={company.subsidiaryName}
                   size="md"
+                  shape="rounded"
                   className="border-white/20"
                 />
                 <div className="min-w-0 flex-1">
@@ -2117,6 +2169,7 @@ export default function TeamPanel({
             src={company.subsidiaryLogoUrl}
             alt={company.subsidiaryName}
             size="sm"
+            shape="rounded"
           />
           <div className="min-w-0">
             <div className="text-[11px] text-slate-500 leading-tight">Asosiy bo‘linma</div>
@@ -2422,6 +2475,7 @@ export default function TeamPanel({
                   src={company.subsidiaryLogoUrl}
                   alt={company.subsidiaryName}
                   size="md"
+                  shape="rounded"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-semibold text-slate-900 truncate">
@@ -2892,6 +2946,7 @@ export default function TeamPanel({
                   src={company.subsidiaryLogoUrl}
                   alt={company.subsidiaryName}
                   size="lg"
+                  shape="rounded"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="text-[11px] text-slate-500">
@@ -2994,15 +3049,26 @@ export default function TeamPanel({
                   <div className="text-[11px] font-mono text-slate-500">Bosh brend belgisi</div>
                 </div>
                 {isOwner && (
-                  <button
-                    type="button"
-                    disabled={directLogoUploading}
-                    onClick={() => directLogoUploadRef.current?.click()}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>Yangi rasm tanlash</span>
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={directLogoUploading}
+                      onClick={() => directLogoUploadRef.current?.click()}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>Yangi rasm</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={directLogoUploading}
+                      onClick={() => openCropperForCurrentLogo(false)}
+                      className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-medium text-indigo-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>Dumaloq sozlash</span>
+                    </button>
+                  </div>
                 )}
               </div>
               <div className="p-4 rounded-xl bg-[#F7F8FA] border border-slate-200 flex flex-col items-center text-center gap-3">
@@ -4191,6 +4257,15 @@ export default function TeamPanel({
                   </button>
                   <button
                     type="button"
+                    disabled={companyModal.uploadingLogo}
+                    onClick={() => openCropperForCurrentLogo(true)}
+                    className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Dumaloq / Sozlash</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() =>
                       setCompanyModal((p) => ({
                         ...p,
@@ -5147,6 +5222,28 @@ export default function TeamPanel({
           </div>
         </div>
       )}
+
+      {/* Smart Round Logo Cropper */}
+      <SmartLogoCropModal
+        open={logoCropper.open}
+        sourceUrl={logoCropper.sourceUrl}
+        originalName={logoCropper.originalName}
+        saving={logoCropper.saving}
+        error={logoCropper.error}
+        onClose={() =>
+          setLogoCropper({
+            open: false,
+            sourceUrl: null,
+            originalName: "wentric-logo.png",
+            fromModal: false,
+            saving: false,
+            error: null,
+          })
+        }
+        onConfirm={(prepared) =>
+          uploadPreparedLogo(prepared, logoCropper.fromModal, true)
+        }
+      />
 
       {/* Toast */}
       {toast && (
