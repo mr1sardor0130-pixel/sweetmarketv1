@@ -16,6 +16,7 @@ import {
   Youtube,
 } from "lucide-react";
 import heroArchitectureImg from "../assets/images/wentric_architecture_hero_1797715476923.jpg";
+import GroupMemberDashboard from "./GroupMemberDashboard";
 
 export interface PublicCompany {
   companyName: string;
@@ -97,6 +98,16 @@ export interface PublicAnnouncement {
   authorUsername: string;
   authorName: string;
   authorAvatarUrl?: string | null;
+}
+
+export interface PublicMemberBox {
+  id: number;
+  title: string;
+  category: string;
+  body: string;
+  linkLabel?: string | null;
+  linkUrl?: string | null;
+  sortOrder: number;
 }
 
 interface PublicOverviewPayload {
@@ -467,6 +478,7 @@ export default function PublicFoundersPage({
   const [announcements, setAnnouncements] = useState<PublicAnnouncement[]>([]);
   const [activeMember, setActiveMember] = useState<PublicMember | null>(null);
   const [memberAnnouncements, setMemberAnnouncements] = useState<PublicAnnouncement[]>([]);
+  const [memberBoxes, setMemberBoxes] = useState<PublicMemberBox[]>([]);
   const [stats, setStats] = useState({
     memberCount: 0,
     publicNotesCount: 0,
@@ -479,12 +491,15 @@ export default function PublicFoundersPage({
   const [error, setError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     setActiveMember(null);
+    setMemberBoxes([]);
 
     const url = username
       ? `/api/team/public/members/${encodeURIComponent(username)}`
@@ -506,6 +521,7 @@ export default function PublicFoundersPage({
           setMemberAnnouncements(
             Array.isArray(data.memberAnnouncements) ? data.memberAnnouncements : []
           );
+          setMemberBoxes(Array.isArray(data.boxes) ? data.boxes : []);
         } else {
           const payload = data as PublicOverviewPayload;
           setMembers(Array.isArray(payload.members) ? payload.members : []);
@@ -525,7 +541,7 @@ export default function PublicFoundersPage({
     return () => {
       cancelled = true;
     };
-  }, [username]);
+  }, [username, refreshTick]);
 
   useEffect(() => {
     if (username && activeMember) {
@@ -669,10 +685,10 @@ export default function PublicFoundersPage({
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={onOpenTeamPanel}
+              onClick={() => setDashboardOpen(true)}
               className="px-4 py-2 bg-[#141413] hover:bg-[#2A2926] text-[#F8F6F2] text-xs font-medium tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Kirish
+              O‘z dashboardim
             </button>
           </div>
         </div>
@@ -810,6 +826,57 @@ export default function PublicFoundersPage({
                 </div>
               </section>
 
+              {/* Member Custom Boxes (Sahifa qutilari) */}
+              {memberBoxes.length > 0 && (
+                <section className="space-y-6 border-t border-[#E5E0D8] pt-12">
+                  <div className="flex items-baseline justify-between gap-4">
+                    <h2 className="font-display text-2xl sm:text-3xl font-medium text-[#141413]">
+                      Yo‘nalish va bo‘limlar
+                    </h2>
+                    <span className="text-xs font-mono-num text-[#78716C]">
+                      {memberBoxes.length} ta quti
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {memberBoxes.map((box) => {
+                      const safeHref =
+                        box.linkUrl && /^https?:\/\//i.test(box.linkUrl) ? box.linkUrl : null;
+                      return (
+                        <article
+                          key={box.id}
+                          className="bg-white border border-[#E5E0D8] p-7 flex flex-col justify-between gap-5"
+                        >
+                          <div className="space-y-2.5">
+                            <div className="text-xs font-medium text-[#7C6238]">
+                              {box.category}
+                            </div>
+                            <h3 className="font-display text-xl font-medium text-[#141413]">
+                              {box.title}
+                            </h3>
+                            <p className="text-sm text-[#44403C] leading-[1.7] whitespace-pre-wrap">
+                              {box.body}
+                            </p>
+                          </div>
+                          {safeHref && (
+                            <div className="pt-2">
+                              <a
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#141413] hover:text-[#7C6238] border-b border-[#D8D1C5] hover:border-[#7C6238] pb-0.5 transition-colors"
+                              >
+                                <span>{box.linkLabel || "Batafsil"}</span>
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               {/* Member Publications & Notes */}
               {(memberAnnouncements.length > 0 || entries.length > 0) && (
                 <section className="space-y-6 border-t border-[#E5E0D8] pt-12">
@@ -866,7 +933,7 @@ export default function PublicFoundersPage({
                 <ContactInquiryForm
                   targetMemberUsername={activeMember.username}
                   heading={`${activeMember.displayName}ga murojaat`}
-                  subtitle="Hamkorlik yoki savollaringiz bo‘lsa, xabar qoldiring."
+                  subtitle={`Xabaringiz ${activeMember.displayName}ning Telegrami va saytdagi dashboard qutichasiga yetib boradi.`}
                 />
               </section>
             </div>
@@ -1408,7 +1475,7 @@ export default function PublicFoundersPage({
                 <div className="lg:col-span-7">
                   <ContactInquiryForm
                     heading="Xabar yuborish"
-                    subtitle="Murojaatingiz to‘g‘ridan-to‘g‘ri boshqaruv paneliga yetib boradi."
+                    subtitle="Murojaatingiz Telegram xabarnomasi va boshqaruv paneli qutichasiga darhol yetkaziladi."
                   />
                 </div>
               </div>
@@ -1439,6 +1506,15 @@ export default function PublicFoundersPage({
           </div>
         </div>
       </footer>
+
+      {dashboardOpen && (
+        <GroupMemberDashboard
+          onClose={() => setDashboardOpen(false)}
+          onPublicDataChanged={() => setRefreshTick((n) => n + 1)}
+          onNavigateMemberPage={(uname) => onNavigateGroup(uname)}
+          onOpenFullTeamPanel={onOpenTeamPanel}
+        />
+      )}
     </div>
   );
 }

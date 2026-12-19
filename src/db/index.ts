@@ -316,6 +316,21 @@ export async function ensureTeamSchema(): Promise<void> {
       created_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_member_boxes (
+      id SERIAL PRIMARY KEY,
+      member_id INTEGER NOT NULL REFERENCES team_members(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Yo''nalish',
+      body TEXT NOT NULL,
+      link_label TEXT,
+      link_url TEXT,
+      is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
   await sql`CREATE INDEX IF NOT EXISTS idx_team_journal_member_date ON team_journal_entries(member_id, entry_date DESC)`;
 }
 

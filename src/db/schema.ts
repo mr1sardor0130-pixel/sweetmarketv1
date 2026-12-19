@@ -924,3 +924,19 @@ export const teamInquiries = pgTable("team_inquiries", {
   status: text("status").notNull().default("new"), // new | read | replied
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+export const teamMemberBoxes = pgTable("team_member_boxes", {
+  id: serial("id").primaryKey(),
+  memberId: integer("member_id")
+    .references(() => teamMembers.id, { onDelete: "cascade" })
+    .notNull(),
+  title: text("title").notNull(),
+  category: text("category").notNull().default("Yo‘nalish"),
+  body: text("body").notNull(),
+  linkLabel: text("link_label"),
+  linkUrl: text("link_url"),
+  isVisible: boolean("is_visible").notNull().default(true),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
