@@ -34,6 +34,7 @@ import {
   Target,
   Trash2,
   Unlink,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -540,7 +541,6 @@ export default function TeamPanel({
   const [planStatusFilter, setPlanStatusFilter] = useState("all");
   const [planSearch, setPlanSearch] = useState("");
 
-  // Company profile modal
   const [companyModal, setCompanyModal] = useState<{
     open: boolean;
     companyName: string;
@@ -552,6 +552,8 @@ export default function TeamPanel({
     headquarters: string;
     foundedYear: string;
     saving: boolean;
+    uploadingLogo: boolean;
+    error: string | null;
   }>({
     open: false,
     companyName: DEFAULT_COMPANY_PROFILE.companyName,
@@ -563,7 +565,12 @@ export default function TeamPanel({
     headquarters: DEFAULT_COMPANY_PROFILE.headquarters,
     foundedYear: DEFAULT_COMPANY_PROFILE.foundedYear,
     saving: false,
+    uploadingLogo: false,
+    error: null,
   });
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const directLogoUploadRef = useRef<HTMLInputElement | null>(null);
+  const [directLogoUploading, setDirectLogoUploading] = useState(false);
 
   // Goal / Task / Plan / Member Modals
   const [goalModal, setGoalModal] = useState<{
@@ -1077,7 +1084,7 @@ export default function TeamPanel({
       .slice(0, 6);
   }, [overview?.goals, overview?.tasks]);
 
-  // --- Company Profile edit ---
+  // --- Company Profile edit & real logo upload ---
   const openEditCompany = () => {
     setCompanyModal({
       open: true,
@@ -1090,12 +1097,123 @@ export default function TeamPanel({
       headquarters: company.headquarters || "",
       foundedYear: company.foundedYear || "2026",
       saving: false,
+      uploadingLogo: false,
+      error: null,
     });
+  };
+
+  const prepareLogoFile = (file: File): Promise<{ dataBase64: string; contentType: string; originalName: string }> => {
+    return new Promise((resolve, reject) => {
+      const allowed = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"];
+      if (!allowed.includes(file.type.toLowerCase())) {
+        reject(new Error("Faqat PNG, JPG, WEBP yoki GIF formatdagi rasm yuklash mumkin (SVG emas)."));
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        reject(new Error("Fayl hajmi 10 MB dan oshmasligi kerak."));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Rasmni o‘qib bo‘lmadi."));
+      reader.onload = () => {
+        const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+        if (!rawDataUrl) {
+          reject(new Error("Rasm bo‘sh."));
+          return;
+        }
+        // Keep animated GIF or small files untouched if valid
+        if (file.type === "image/gif" && file.size <= 450 * 1024) {
+          resolve({ dataBase64: rawDataUrl, contentType: "image/gif", originalName: file.name || "wentric-logo.gif" });
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => reject(new Error("Rasm fayli shikastlangan yoki qo‘llab-quvvatlanmaydi."));
+        img.onload = () => {
+          const maxDim = 512;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const scale = Math.min(maxDim / width, maxDim / height);
+            width = Math.max(1, Math.round(width * scale));
+            height = Math.max(1, Math.round(height * scale));
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve({ dataBase64: rawDataUrl, contentType: file.type.toLowerCase(), originalName: file.name || "wentric-logo.png" });
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const prefersPng = file.type === "image/png" || file.type === "image/webp";
+          const outMime = prefersPng ? "image/png" : "image/jpeg";
+          const outUrl = canvas.toDataURL(outMime, prefersPng ? undefined : 0.9);
+          // Fallback to smaller jpeg if png is still large
+          if (prefersPng && outUrl.length > 520_000) {
+            const webpUrl = canvas.toDataURL("image/webp", 0.88);
+            if (webpUrl.startsWith("data:image/webp") && webpUrl.length <= 520_000) {
+              resolve({ dataBase64: webpUrl, contentType: "image/webp", originalName: file.name.replace(/\.[^.]+$/, "") + ".webp" });
+              return;
+            }
+          }
+          resolve({
+            dataBase64: outUrl,
+            contentType: outMime,
+            originalName: file.name || "wentric-logo.png",
+          });
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleUploadCompanyLogo = async (file: File | null | undefined, fromModal: boolean) => {
+    if (!file) return;
+    if (fromModal) {
+      setCompanyModal((p) => ({ ...p, uploadingLogo: true, error: null }));
+    } else {
+      setDirectLogoUploading(true);
+    }
+    try {
+      const prepared = await prepareLogoFile(file);
+      const res = await apiFetch<{ url: string; storage: "blob" | "database"; company: CompanyProfile }>(
+        "/api/team/company/logo",
+        {
+          method: "POST",
+          body: JSON.stringify(prepared),
+        }
+      );
+      const nextCompany = { ...DEFAULT_COMPANY_PROFILE, ...res.company };
+      setAuthStatus((prev) => ({ ...prev, company: nextCompany }));
+      setOverview((prev) => (prev ? { ...prev, company: nextCompany } : prev));
+      setCompanyModal((p) => ({
+        ...p,
+        logoUrl: res.url,
+        uploadingLogo: false,
+        error: null,
+      }));
+      showToast(
+        res.storage === "blob"
+          ? "Yangi logo Vercel Blob’ga yuklandi va saqlandi!"
+          : "Yangi logo muvaffaqiyatli yuklandi va saqlandi!"
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Logoni yuklab bo‘lmadi.";
+      if (fromModal) {
+        setCompanyModal((p) => ({ ...p, uploadingLogo: false, error: msg }));
+      }
+      showToast(msg, "error");
+    } finally {
+      if (!fromModal) setDirectLogoUploading(false);
+      if (logoFileInputRef.current) logoFileInputRef.current.value = "";
+      if (directLogoUploadRef.current) directLogoUploadRef.current.value = "";
+    }
   };
 
   const saveCompanyProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCompanyModal((p) => ({ ...p, saving: true }));
+    setCompanyModal((p) => ({ ...p, saving: true, error: null }));
     try {
       const res = await apiFetch<{ company: CompanyProfile }>("/api/team/company", {
         method: "PATCH",
@@ -1117,11 +1235,12 @@ export default function TeamPanel({
       setOverview((prev) =>
         prev ? { ...prev, company: { ...DEFAULT_COMPANY_PROFILE, ...res.company } } : prev
       );
-      setCompanyModal((p) => ({ ...p, open: false, saving: false }));
-      showToast("Kompaniya profili yangilandi.");
+      setCompanyModal((p) => ({ ...p, open: false, saving: false, error: null }));
+      showToast("Kompaniya profili muvaffaqiyatli yangilandi.");
     } catch (err) {
-      setCompanyModal((p) => ({ ...p, saving: false }));
-      showToast(err instanceof Error ? err.message : "Saqlab bo‘lmadi.", "error");
+      const msg = err instanceof Error ? err.message : "Saqlab bo‘lmadi.";
+      setCompanyModal((p) => ({ ...p, saving: false, error: msg }));
+      showToast(msg, "error");
     }
   };
 
@@ -2716,15 +2835,19 @@ export default function TeamPanel({
               </div>
             </div>
 
-            {isOwner && (
+            {isOwner ? (
               <button
                 type="button"
                 onClick={openEditCompany}
-                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>Tahrirlash (domen, izoh, MChJ, logo)</span>
               </button>
+            ) : (
+              <div className="text-xs text-slate-500 border border-slate-200 rounded-lg px-3 py-2 bg-[#F7F8FA] shrink-0">
+                Faqat Rahbar (Owner) tahrirlay oladi
+              </div>
             )}
           </div>
 
@@ -2796,8 +2919,17 @@ export default function TeamPanel({
         {/* Corporate registry & brand details */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">Kompaniya rekvizitlari</h3>
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={openEditCompany}
+                  className="text-xs font-medium text-indigo-700 hover:underline cursor-pointer"
+                >
+                  Tahrirlash
+                </button>
+              )}
             </div>
             <div className="divide-y divide-slate-200 text-xs">
               {[
@@ -2827,8 +2959,32 @@ export default function TeamPanel({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">Rasmiy logotiplar</h3>
+              {isOwner && (
+                <>
+                  <input
+                    ref={directLogoUploadRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => void handleUploadCompanyLogo(e.target.files?.[0], false)}
+                  />
+                  <button
+                    type="button"
+                    disabled={directLogoUploading}
+                    onClick={() => directLogoUploadRef.current?.click()}
+                    className="text-xs font-medium text-indigo-700 hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    {directLogoUploading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{directLogoUploading ? "Yuklanmoqda..." : "Logo yuklash"}</span>
+                  </button>
+                </>
+              )}
             </div>
             <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="p-4 rounded-xl bg-[#F7F8FA] border border-slate-200 flex flex-col items-center text-center gap-3">
@@ -2837,6 +2993,17 @@ export default function TeamPanel({
                   <div className="text-xs font-semibold text-slate-900">{company.companyName}</div>
                   <div className="text-[11px] font-mono text-slate-500">Bosh brend belgisi</div>
                 </div>
+                {isOwner && (
+                  <button
+                    type="button"
+                    disabled={directLogoUploading}
+                    onClick={() => directLogoUploadRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Yangi rasm tanlash</span>
+                  </button>
+                )}
               </div>
               <div className="p-4 rounded-xl bg-[#F7F8FA] border border-slate-200 flex flex-col items-center text-center gap-3">
                 <div className="h-16 px-3 rounded-2xl bg-white border border-slate-200 flex items-center justify-center">
@@ -3992,25 +4159,60 @@ export default function TeamPanel({
               </button>
             </div>
 
-            <div className="flex items-center gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-slate-200">
+            <div className="flex items-center gap-3.5 p-3.5 rounded-xl bg-[#F7F8FA] border border-slate-200">
               <CompanyLogoTile src={companyModal.logoUrl} alt={companyModal.companyName} size="lg" />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-slate-900">Logo ko‘rinishi</div>
-                <div className="text-[11px] text-slate-500">
-                  Yangi logo URL kiriting yoki standart Wentric belgisiga qaytaring.
+              <div className="min-w-0 flex-1 space-y-2">
+                <div>
+                  <div className="text-xs font-medium text-slate-900">Kompaniya logotipi</div>
+                  <div className="text-[11px] text-slate-500">
+                    PNG, JPG, WebP yoki GIF fayl yuklang (avto-siqiladi, 512px)
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={logoFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => void handleUploadCompanyLogo(e.target.files?.[0], true)}
+                  />
+                  <button
+                    type="button"
+                    disabled={companyModal.uploadingLogo}
+                    onClick={() => logoFileInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {companyModal.uploadingLogo ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Upload className="w-3 h-3" />
+                    )}
+                    <span>{companyModal.uploadingLogo ? "Yuklanmoqda..." : "Qurilmadan yuklash"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCompanyModal((p) => ({
+                        ...p,
+                        logoUrl: DEFAULT_COMPANY_PROFILE.logoUrl,
+                        error: null,
+                      }))
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Standart</span>
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setCompanyModal((p) => ({ ...p, logoUrl: DEFAULT_COMPANY_PROFILE.logoUrl }))
-                }
-                className="px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-[11px] text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Standart</span>
-              </button>
             </div>
+
+            {!authStatus.dbConnected && (
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                Ma’lumotlar bazasi bu preview muhitida ulanmagan. O‘zgarishlarni saqlash va logo yuklash
+                ishchi saytda (`sweetmarket.uz`) ishlaydi.
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -4091,27 +4293,39 @@ export default function TeamPanel({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Logo manzili (URL)</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Yoki logo URL manzilini kiriting (ixtiyoriy)
+              </label>
               <input
                 type="text"
-                value={companyModal.logoUrl}
+                value={companyModal.logoUrl.startsWith("data:") ? "" : companyModal.logoUrl}
                 onChange={(e) => setCompanyModal((p) => ({ ...p, logoUrl: e.target.value }))}
-                placeholder="/assets/wentric-logo.jpg"
+                placeholder={
+                  companyModal.logoUrl.startsWith("data:")
+                    ? "Yuklangan rasm biriktirilgan"
+                    : "/assets/wentric-logo.jpg yoki https://..."
+                }
                 className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
               />
             </div>
 
+            {companyModal.error && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {companyModal.error}
+              </div>
+            )}
+
             <div className="pt-2 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setCompanyModal((p) => ({ ...p, open: false }))}
+                onClick={() => setCompanyModal((p) => ({ ...p, open: false, error: null }))}
                 className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 Bekor qilish
               </button>
               <button
                 type="submit"
-                disabled={companyModal.saving}
+                disabled={companyModal.saving || companyModal.uploadingLogo}
                 className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 {companyModal.saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
@@ -4937,7 +5151,7 @@ export default function TeamPanel({
       {/* Toast */}
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-lg border text-xs font-medium flex items-center gap-2 ${
+          className={`fixed bottom-5 right-5 z-[80] px-4 py-3 rounded-lg border text-xs font-medium flex items-center gap-2 ${
             toast.type === "error"
               ? "bg-rose-50 border-rose-200 text-rose-800"
               : "bg-slate-900 border-slate-900 text-white"

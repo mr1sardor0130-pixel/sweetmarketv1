@@ -11,6 +11,7 @@ import {
 import {
   aiCakes,
   auditLogs,
+  mediaFiles,
   orders,
   partnerApplications,
   products,
@@ -50,6 +51,7 @@ import {
   resolvePublicHttpsOrigin,
 } from "../lib/telegram.ts";
 import { isTolovGoConfiguredAsync } from "../lib/tolovgo.ts";
+import { isBlobConfigured, isValidBinarySignature, uploadImageToBlob } from "../lib/blob.ts";
 
 type TeamRole = "owner" | "strategist" | "manager" | "viewer";
 
@@ -117,16 +119,29 @@ const DEFAULT_COMPANY_PROFILE = {
   updatedAt: null as Date | string | null,
 };
 
+const SAFE_RASTER_DATA_URI_RE =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const ALLOWED_LOGO_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+
 function sanitizeAssetUrl(raw: unknown, fallback: string): string {
   const s = String(raw || "").trim();
   if (!s) return fallback;
   if (s.startsWith("/assets/") || s.startsWith("/")) {
     return s.startsWith("//") ? fallback : s.slice(0, 400);
   }
+  if (s.length <= 700_000 && SAFE_RASTER_DATA_URI_RE.test(s)) {
+    return s;
+  }
   try {
     const parsed = new URL(s);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.toString().slice(0, 400);
+      return parsed.toString().slice(0, 500);
     }
   } catch {
     return fallback;
@@ -887,6 +902,125 @@ export function createTeamRouter() {
     } catch (err) {
       console.error("team company patch error:", err);
       res.status(500).json({ error: "Kompaniya profilini saqlab bo'lmadi." });
+    }
+  });
+
+  router.post("/company/logo", requireTeamOwner, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+      if (!dbReady) {
+        return res.status(503).json({
+          error: "Ma'lumotlar bazasi ulanmagan. Ishchi serverda (sweetmarket.uz) logo yuklash ishlaydi.",
+        });
+      }
+
+      const dataBase64 = typeof req.body?.dataBase64 === "string" ? req.body.dataBase64.trim() : "";
+      const rawMime = typeof req.body?.contentType === "string" ? req.body.contentType.toLowerCase().trim() : "";
+      const originalName = typeof req.body?.originalName === "string" ? req.body.originalName.trim() : "wentric-logo.png";
+
+      if (!dataBase64 || !ALLOWED_LOGO_MIMES.has(rawMime)) {
+        return res.status(400).json({
+          error: "Faqat PNG, JPG, WEBP yoki GIF formatdagi rasm yuklash mumkin (SVG qo'llab-quvvatlanmaydi).",
+        });
+      }
+
+      const base64Body = dataBase64.includes(",") ? dataBase64.split(",")[1] || "" : dataBase64;
+      const buffer = Buffer.from(base64Body, "base64");
+      if (!buffer.length) {
+        return res.status(400).json({ error: "Yuklanayotgan fayl bo'sh." });
+      }
+      if (buffer.length > 3 * 1024 * 1024) {
+        return res.status(400).json({ error: "Logo hajmi 3 MB dan oshmasligi kerak." });
+      }
+      if (!isValidBinarySignature(buffer, rawMime)) {
+        return res.status(400).json({ error: "Fayl tarkibi tanlangan rasm formatiga mos kelmadi." });
+      }
+
+      let storedUrl = "";
+      let storage: "blob" | "database" = "database";
+      const db = getDb();
+
+      if (isBlobConfigured()) {
+        try {
+          const uploaded = await uploadImageToBlob({
+            dataBase64,
+            contentType: rawMime,
+            originalName,
+            purpose: "logo",
+          });
+          storedUrl = uploaded.url;
+          storage = "blob";
+          await db
+            .insert(mediaFiles)
+            .values({
+              userId: null,
+              fileName: uploaded.safeOriginalName,
+              contentType: uploaded.contentType,
+              sizeBytes: uploaded.sizeBytes,
+              blobUrl: uploaded.url,
+              blobPathname: uploaded.pathname,
+              purpose: "logo",
+            })
+            .catch(() => {});
+        } catch (blobErr) {
+          console.warn("Wentric logo Blob upload fallback to database:", blobErr);
+        }
+      }
+
+      if (!storedUrl) {
+        if (buffer.length > 480 * 1024) {
+          return res.status(400).json({
+            error: "Rasm hajmi katta. Iltimos, kichikroq PNG/JPG/WebP logo tanlang (480 KB gacha).",
+          });
+        }
+        const normalizedMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+        storedUrl = `data:${normalizedMime};base64,${buffer.toString("base64")}`;
+        storage = "database";
+      }
+
+      await ensureTeamSchema();
+      const current = await getCompanyProfile(true);
+      const saved = await db
+        .insert(teamCompanyProfile)
+        .values({
+          id: 1,
+          companyName: current.companyName,
+          tagline: current.tagline,
+          domain: current.domain,
+          description: current.description,
+          legalEntity: current.legalEntity,
+          logoUrl: storedUrl,
+          subsidiaryName: current.subsidiaryName || "SweetMarket",
+          subsidiaryDomain: current.subsidiaryDomain || "sweetmarket.uz",
+          subsidiaryLogoUrl: current.subsidiaryLogoUrl || "/assets/aistudio/sweetmarket_icon_trimmed.png",
+          headquarters: current.headquarters,
+          foundedYear: current.foundedYear,
+          updatedBy: req.teamActor!.displayName,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: teamCompanyProfile.id,
+          set: {
+            logoUrl: storedUrl,
+            updatedBy: req.teamActor!.displayName,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+
+      await logTeamAudit(
+        req.teamActor!,
+        "team_company_logo_uploaded",
+        "team_company_profile",
+        1,
+        `${storage} (${Math.round(buffer.length / 1024)} KB)`
+      );
+
+      res.json({ url: storedUrl, storage, company: saved[0] });
+    } catch (err) {
+      console.error("team company logo upload error:", err);
+      res.status(500).json({ error: "Logoni yuklab bo'lmadi." });
     }
   });
 
