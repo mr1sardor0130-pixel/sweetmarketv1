@@ -1,15 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
+  BarChart3,
+  Building2,
   CalendarRange,
   Check,
   CheckCircle2,
   CheckSquare,
+  Columns3,
   Copy,
   Edit3,
   ExternalLink,
   Eye,
+  Globe,
   KeyRound,
   LayoutDashboard,
   Link2,
@@ -17,29 +22,69 @@ import {
   Loader2,
   Lock,
   LogOut,
+  MapPin,
   Menu,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
+  Shield,
   ShieldAlert,
   Target,
   Trash2,
   Unlink,
   Users,
   X,
-  Columns3,
-  BarChart3,
-  Shield,
 } from "lucide-react";
 
 type TeamRole = "owner" | "strategist" | "manager" | "viewer";
-type TeamSection = "overview" | "goals" | "tasks" | "roadmap" | "system" | "team";
+type TeamSection =
+  | "overview"
+  | "goals"
+  | "tasks"
+  | "roadmap"
+  | "system"
+  | "company"
+  | "team";
 type GoalStatus = "planned" | "on_track" | "at_risk" | "completed" | "paused";
 type TaskStatus = "todo" | "in_progress" | "review" | "done";
 type PlanStatus = "planned" | "active" | "completed" | "on_hold";
 type Priority = "low" | "medium" | "high" | "critical";
 type TelegramLinkMode = "later" | "id" | "username";
+
+interface CompanyProfile {
+  id: number;
+  companyName: string;
+  tagline: string;
+  domain: string;
+  description: string;
+  legalEntity: string | null;
+  logoUrl: string;
+  subsidiaryName: string;
+  subsidiaryDomain: string;
+  subsidiaryLogoUrl: string;
+  headquarters: string;
+  foundedYear: string;
+  updatedBy?: string | null;
+  updatedAt?: string | null;
+}
+
+const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
+  id: 1,
+  companyName: "Wentric",
+  tagline: "Raqamli tijorat va texnologik ekotizim bosh kompaniyasi",
+  domain: "wentric.uz",
+  description:
+    "Wentric — zamonaviy raqamli xizmatlar, marketplace va texnologik mahsulotlarni birlashtiruvchi bosh kompaniya. SweetMarket ushbu ekotizimning asosiy bo'linmasi hisoblanadi.",
+  legalEntity: null,
+  logoUrl: "/assets/wentric-logo.jpg",
+  subsidiaryName: "SweetMarket",
+  subsidiaryDomain: "sweetmarket.uz",
+  subsidiaryLogoUrl: "/assets/aistudio/sweetmarket_icon_trimmed.png",
+  headquarters: "Toshkent, O'zbekiston",
+  foundedYear: "2026",
+};
 
 interface TeamActor {
   kind: "admin" | "member";
@@ -137,6 +182,7 @@ interface AuditLogRow {
 
 interface OverviewData {
   actor: TeamActor;
+  company: CompanyProfile;
   platform: {
     platformPaused: boolean;
     platformPauseMessage: string | null;
@@ -233,22 +279,45 @@ const ROLE_LABELS: Record<TeamRole, string> = {
   owner: "Rahbar (Owner)",
   strategist: "Strategist",
   manager: "Menejer",
-  viewer: "Kuzatuvchi (Faqat ko'rish)",
+  viewer: "Kuzatuvchi (Faqat ko‘rish)",
 };
 
 const GOAL_STATUS_META: Record<GoalStatus, { label: string; textClass: string }> = {
   planned: { label: "Rejada", textClass: "text-slate-600" },
-  on_track: { label: "Reja bo'yicha", textClass: "text-emerald-700" },
+  on_track: { label: "Reja bo‘yicha", textClass: "text-emerald-700" },
   at_risk: { label: "Xavf ostida", textClass: "text-rose-700" },
   completed: { label: "Bajarildi", textClass: "text-emerald-700" },
-  paused: { label: "To'xtatilgan", textClass: "text-amber-700" },
+  paused: { label: "To‘xtatilgan", textClass: "text-amber-700" },
 };
 
-const TASK_STATUS_META: Record<TaskStatus, { label: string; textClass: string }> = {
-  todo: { label: "Rejada", textClass: "text-slate-600" },
-  in_progress: { label: "Jarayonda", textClass: "text-amber-700" },
-  review: { label: "Tekshiruvda", textClass: "text-indigo-700" },
-  done: { label: "Bajarildi", textClass: "text-emerald-700" },
+const TASK_STATUS_META: Record<
+  TaskStatus,
+  { label: string; textClass: string; strokeColor: string; barBg: string }
+> = {
+  todo: {
+    label: "Rejada",
+    textClass: "text-slate-600",
+    strokeColor: "#94A3B8",
+    barBg: "bg-slate-400",
+  },
+  in_progress: {
+    label: "Jarayonda",
+    textClass: "text-amber-700",
+    strokeColor: "#D97706",
+    barBg: "bg-amber-600",
+  },
+  review: {
+    label: "Tekshiruvda",
+    textClass: "text-indigo-700",
+    strokeColor: "#4338CA",
+    barBg: "bg-indigo-700",
+  },
+  done: {
+    label: "Bajarildi",
+    textClass: "text-emerald-700",
+    strokeColor: "#059669",
+    barBg: "bg-emerald-600",
+  },
 };
 
 const PLAN_STATUS_META: Record<PlanStatus, { label: string; textClass: string }> = {
@@ -260,7 +329,7 @@ const PLAN_STATUS_META: Record<PlanStatus, { label: string; textClass: string }>
 
 const PRIORITY_META: Record<Priority, { label: string; textClass: string }> = {
   low: { label: "Past", textClass: "text-slate-500" },
-  medium: { label: "O'rta", textClass: "text-slate-700" },
+  medium: { label: "O‘rta", textClass: "text-slate-700" },
   high: { label: "Yuqori", textClass: "text-amber-700" },
   critical: { label: "Muhim", textClass: "text-rose-700" },
 };
@@ -281,18 +350,19 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
   hint?: string;
 }> = [
-  { id: "overview", label: "Umumiy ko'rinish", icon: LayoutDashboard },
+  { id: "overview", label: "Umumiy ko‘rinish", icon: LayoutDashboard },
   { id: "goals", label: "Strategiya va maqsadlar", icon: Target },
   { id: "tasks", label: "Vazifalar", icon: CheckSquare },
-  { id: "roadmap", label: "Yo'l xaritasi", icon: CalendarRange },
-  { id: "system", label: "Tizim ko'rinishi", icon: Eye, hint: "Preview" },
+  { id: "roadmap", label: "Yo‘l xaritasi", icon: CalendarRange },
+  { id: "system", label: "Tizim ko‘rinishi", icon: Eye, hint: "Preview" },
+  { id: "company", label: "Kompaniya va brend", icon: Building2 },
   { id: "team", label: "Jamoa va Telegram", icon: Users },
 ];
 
 const SECTION_META: Record<TeamSection, { title: string; subtitle: string }> = {
   overview: {
-    title: "Umumiy ko'rinish",
-    subtitle: "SweetMarket platforma ko'rsatkichlari va SweetTeam strategik boshqaruv xulosasi",
+    title: "Umumiy ko‘rinish",
+    subtitle: "Holding portfeli, SweetMarket ko‘rsatkichlari va jamoa strategiyasi",
   },
   goals: {
     title: "Strategiya va maqsadlar",
@@ -300,15 +370,19 @@ const SECTION_META: Record<TeamSection, { title: string; subtitle: string }> = {
   },
   tasks: {
     title: "Vazifalar boshqaruvi",
-    subtitle: "Jamoa topshiriqlari, mas'ullar va bajarilish bosqichlari",
+    subtitle: "Jamoa topshiriqlari, mas‘ullar va bajarilish bosqichlari",
   },
   roadmap: {
-    title: "Yo'l xaritasi va rejalar",
+    title: "Yo‘l xaritasi va rejalar",
     subtitle: "Strategik tashabbuslar, muddatlar va asosiy bosqichlar",
   },
   system: {
-    title: "Tizim ko'rinishi",
-    subtitle: "SweetMarket operatsion holati va tizim diagnostikasi (faqat ko'rish rejimi)",
+    title: "Tizim ko‘rinishi",
+    subtitle: "SweetMarket operatsion holati va tizim diagnostikasi (faqat ko‘rish rejimi)",
+  },
+  company: {
+    title: "Kompaniya va brend",
+    subtitle: "Bosh kompaniya profili, domen, tavsif, logotip va ixtiyoriy MChJ rekvizitlari",
   },
   team: {
     title: "Jamoa va Telegram",
@@ -321,7 +395,7 @@ function formatNumber(n: number | null | undefined): string {
 }
 
 function formatMoney(n: number | null | undefined): string {
-  return `${formatNumber(Math.round(Number(n || 0)))} so'm`;
+  return `${formatNumber(Math.round(Number(n || 0)))} so‘m`;
 }
 
 function formatDateTime(raw: string | null | undefined): string {
@@ -343,6 +417,51 @@ function isTaskOverdue(t: TeamTask): boolean {
   return t.dueDate < todayIso;
 }
 
+function CompanyLogoTile({
+  src,
+  alt,
+  size = "md",
+  className = "",
+}: {
+  src?: string | null;
+  alt: string;
+  size?: "sm" | "md" | "lg" | "xl";
+  className?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  const sizeClass =
+    size === "sm"
+      ? "w-8 h-8 rounded-lg p-1"
+      : size === "lg"
+      ? "w-12 h-12 rounded-xl p-1.5"
+      : size === "xl"
+      ? "w-16 h-16 rounded-2xl p-2"
+      : "w-10 h-10 rounded-xl p-1";
+
+  const initial = (alt || "W").trim().slice(0, 2).toUpperCase();
+
+  return (
+    <div
+      className={`bg-white border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden ${sizeClass} ${className}`}
+    >
+      {!failed && src ? (
+        <img
+          src={src}
+          alt={alt}
+          onError={() => setFailed(true)}
+          className="w-full h-full object-contain"
+        />
+      ) : (
+        <span className="font-semibold text-slate-900 text-xs tracking-tight">{initial}</span>
+      )}
+    </div>
+  );
+}
+
 export default function TeamPanel({
   onExitTeam,
   onOpenAdmin,
@@ -355,6 +474,7 @@ export default function TeamPanel({
     authenticated: boolean;
     actor: TeamActor | null;
     memberCount: number;
+    company: CompanyProfile;
     telegramConfigured: boolean;
     botUsername: string | null;
     envAdminConfigured: boolean;
@@ -365,6 +485,7 @@ export default function TeamPanel({
     authenticated: false,
     actor: null,
     memberCount: 0,
+    company: DEFAULT_COMPANY_PROFILE,
     telegramConfigured: false,
     botUsername: null,
     envAdminConfigured: false,
@@ -419,7 +540,32 @@ export default function TeamPanel({
   const [planStatusFilter, setPlanStatusFilter] = useState("all");
   const [planSearch, setPlanSearch] = useState("");
 
-  // Modals
+  // Company profile modal
+  const [companyModal, setCompanyModal] = useState<{
+    open: boolean;
+    companyName: string;
+    tagline: string;
+    domain: string;
+    description: string;
+    legalEntity: string;
+    logoUrl: string;
+    headquarters: string;
+    foundedYear: string;
+    saving: boolean;
+  }>({
+    open: false,
+    companyName: DEFAULT_COMPANY_PROFILE.companyName,
+    tagline: DEFAULT_COMPANY_PROFILE.tagline,
+    domain: DEFAULT_COMPANY_PROFILE.domain,
+    description: DEFAULT_COMPANY_PROFILE.description,
+    legalEntity: "",
+    logoUrl: DEFAULT_COMPANY_PROFILE.logoUrl,
+    headquarters: DEFAULT_COMPANY_PROFILE.headquarters,
+    foundedYear: DEFAULT_COMPANY_PROFILE.foundedYear,
+    saving: false,
+  });
+
+  // Goal / Task / Plan / Member Modals
   const [goalModal, setGoalModal] = useState<{
     open: boolean;
     editing: TeamGoal | null;
@@ -604,7 +750,7 @@ export default function TeamPanel({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data?.error || `So'rovda xatolik (${res.status}).`);
+        throw new Error(data?.error || `So‘rovda xatolik (${res.status}).`);
       }
       return data as T;
     },
@@ -636,6 +782,7 @@ export default function TeamPanel({
         authenticated: Boolean(data.authenticated),
         actor: data.actor || null,
         memberCount: Number(data.memberCount || 0),
+        company: data.company ? { ...DEFAULT_COMPANY_PROFILE, ...data.company } : DEFAULT_COMPANY_PROFILE,
         telegramConfigured: Boolean(data.telegramConfigured),
         botUsername: data.botUsername || null,
         envAdminConfigured: Boolean(data.envAdminConfigured),
@@ -661,8 +808,14 @@ export default function TeamPanel({
     try {
       const data = await apiFetch<OverviewData>("/api/team/overview");
       setOverview(data);
+      if (data.company) {
+        setAuthStatus((prev) => ({
+          ...prev,
+          company: { ...DEFAULT_COMPANY_PROFILE, ...data.company },
+        }));
+      }
     } catch (err) {
-      setDataError(err instanceof Error ? err.message : "Ma'lumotlarni yuklab bo'lmadi.");
+      setDataError(err instanceof Error ? err.message : "Ma‘lumotlarni yuklab bo‘lmadi.");
     } finally {
       setDataLoading(false);
     }
@@ -674,7 +827,7 @@ export default function TeamPanel({
       const data = await apiFetch<SystemPreviewData>("/api/team/system-preview");
       setSystemPreview(data);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Tizim holatini yuklab bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Tizim holatini yuklab bo‘lmadi.", "error");
     } finally {
       setSystemLoading(false);
     }
@@ -691,6 +844,10 @@ export default function TeamPanel({
       void loadSystemPreview();
     }
   }, [authStatus.authenticated, authStatus.dbConnected, activeSection, systemPreview, loadSystemPreview]);
+
+  const company: CompanyProfile = overview?.company
+    ? { ...DEFAULT_COMPANY_PROFILE, ...overview.company }
+    : authStatus.company;
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -766,7 +923,7 @@ export default function TeamPanel({
             setTgLoginState((prev) => ({
               ...prev,
               status: "denied",
-              error: pData.error || "Bu Telegram hisobi SweetTeam ga biriktirilmagan.",
+              error: pData.error || `Bu Telegram hisobi ${company.companyName} jamoasiga biriktirilmagan.`,
             }));
           } else if (pData.status === "expired" || poll.status === 404) {
             stopPolling();
@@ -777,7 +934,7 @@ export default function TeamPanel({
             }));
           }
         } catch {
-          // Keep polling quietly on transient network hiccups
+          // keep polling
         }
       }, 2000);
     } catch (err) {
@@ -786,7 +943,7 @@ export default function TeamPanel({
         deepLink: null,
         code: null,
         sessionToken: null,
-        error: err instanceof Error ? err.message : "Telegram havolasini yaratib bo'lmadi.",
+        error: err instanceof Error ? err.message : "Telegram havolasini yaratib bo‘lmadi.",
       });
     }
   };
@@ -815,7 +972,7 @@ export default function TeamPanel({
       showToast(label);
       window.setTimeout(() => setCopiedText((prev) => (prev === val ? null : prev)), 2000);
     } catch {
-      showToast("Nusxalab bo'lmadi — matnni qo'lda belgilang.", "error");
+      showToast("Nusxalab bo‘lmadi — matnni qo‘lda belgilang.", "error");
     }
   };
 
@@ -877,6 +1034,96 @@ export default function TeamPanel({
       return true;
     });
   }, [overview?.plans, planStatusFilter, planSearch]);
+
+  // Real-data analytics for overview charts (zero demo data)
+  const taskDistribution = useMemo(() => {
+    const tasks = overview?.tasks || [];
+    const counts: Record<TaskStatus, number> = {
+      todo: 0,
+      in_progress: 0,
+      review: 0,
+      done: 0,
+    };
+    for (const t of tasks) {
+      if (counts[t.status] !== undefined) counts[t.status] += 1;
+    }
+    const total = tasks.length;
+    return (["todo", "in_progress", "review", "done"] as TaskStatus[]).map((status) => ({
+      status,
+      label: TASK_STATUS_META[status].label,
+      textClass: TASK_STATUS_META[status].textClass,
+      strokeColor: TASK_STATUS_META[status].strokeColor,
+      barBg: TASK_STATUS_META[status].barBg,
+      count: counts[status],
+      pct: total > 0 ? Math.round((counts[status] / total) * 100) : 0,
+    }));
+  }, [overview?.tasks]);
+
+  const departmentBreakdown = useMemo(() => {
+    const map = new Map<string, { dept: string; goals: number; tasks: number; doneTasks: number }>();
+    for (const g of overview?.goals || []) {
+      const entry = map.get(g.department) || { dept: g.department, goals: 0, tasks: 0, doneTasks: 0 };
+      entry.goals += 1;
+      map.set(g.department, entry);
+    }
+    for (const t of overview?.tasks || []) {
+      const entry = map.get(t.department) || { dept: t.department, goals: 0, tasks: 0, doneTasks: 0 };
+      entry.tasks += 1;
+      if (t.status === "done") entry.doneTasks += 1;
+      map.set(t.department, entry);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.goals + b.tasks - (a.goals + a.tasks))
+      .slice(0, 6);
+  }, [overview?.goals, overview?.tasks]);
+
+  // --- Company Profile edit ---
+  const openEditCompany = () => {
+    setCompanyModal({
+      open: true,
+      companyName: company.companyName || "Wentric",
+      tagline: company.tagline || "",
+      domain: company.domain || "",
+      description: company.description || "",
+      legalEntity: company.legalEntity || "",
+      logoUrl: company.logoUrl || DEFAULT_COMPANY_PROFILE.logoUrl,
+      headquarters: company.headquarters || "",
+      foundedYear: company.foundedYear || "2026",
+      saving: false,
+    });
+  };
+
+  const saveCompanyProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCompanyModal((p) => ({ ...p, saving: true }));
+    try {
+      const res = await apiFetch<{ company: CompanyProfile }>("/api/team/company", {
+        method: "PATCH",
+        body: JSON.stringify({
+          companyName: companyModal.companyName.trim(),
+          tagline: companyModal.tagline.trim(),
+          domain: companyModal.domain.trim(),
+          description: companyModal.description.trim(),
+          legalEntity: companyModal.legalEntity.trim() || null,
+          logoUrl: companyModal.logoUrl.trim() || DEFAULT_COMPANY_PROFILE.logoUrl,
+          headquarters: companyModal.headquarters.trim(),
+          foundedYear: companyModal.foundedYear.trim(),
+        }),
+      });
+      setAuthStatus((prev) => ({
+        ...prev,
+        company: { ...DEFAULT_COMPANY_PROFILE, ...res.company },
+      }));
+      setOverview((prev) =>
+        prev ? { ...prev, company: { ...DEFAULT_COMPANY_PROFILE, ...res.company } } : prev
+      );
+      setCompanyModal((p) => ({ ...p, open: false, saving: false }));
+      showToast("Kompaniya profili yangilandi.");
+    } catch (err) {
+      setCompanyModal((p) => ({ ...p, saving: false }));
+      showToast(err instanceof Error ? err.message : "Saqlab bo‘lmadi.", "error");
+    }
+  };
 
   // --- Goal CRUD ---
   const openCreateGoal = () => {
@@ -949,13 +1196,13 @@ export default function TeamPanel({
           method: "POST",
           body: JSON.stringify(payload),
         });
-        showToast("Yangi maqsad qo'shildi.");
+        showToast("Yangi maqsad qo‘shildi.");
       }
       setGoalModal((p) => ({ ...p, open: false, saving: false }));
       await loadOverview();
     } catch (err) {
       setGoalModal((p) => ({ ...p, saving: false }));
-      showToast(err instanceof Error ? err.message : "Maqsadni saqlab bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Maqsadni saqlab bo‘lmadi.", "error");
     }
   };
 
@@ -970,20 +1217,20 @@ export default function TeamPanel({
       });
       await loadOverview();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Progressni yangilab bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Progressni yangilab bo‘lmadi.", "error");
     }
   };
 
   const confirmDeleteGoal = (g: TeamGoal) => {
     setConfirmState({
       open: true,
-      title: "Maqsadni o'chirish",
-      message: `"${g.title}" strategik maqsadini o'chirmoqchimisiz?`,
-      confirmLabel: "O'chirish",
+      title: "Maqsadni o‘chirish",
+      message: `"${g.title}" strategik maqsadini o‘chirmoqchimisiz?`,
+      confirmLabel: "O‘chirish",
       busy: false,
       onConfirm: async () => {
         await apiFetch(`/api/team/goals/${g.id}`, { method: "DELETE" });
-        showToast("Maqsad o'chirildi.");
+        showToast("Maqsad o‘chirildi.");
         await loadOverview();
       },
     });
@@ -1060,7 +1307,7 @@ export default function TeamPanel({
       await loadOverview();
     } catch (err) {
       setTaskModal((p) => ({ ...p, saving: false }));
-      showToast(err instanceof Error ? err.message : "Vazifani saqlab bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Vazifani saqlab bo‘lmadi.", "error");
     }
   };
 
@@ -1073,20 +1320,20 @@ export default function TeamPanel({
       });
       await loadOverview();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Holatni o'zgartirib bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Holatni o‘zgartirib bo‘lmadi.", "error");
     }
   };
 
   const confirmDeleteTask = (t: TeamTask) => {
     setConfirmState({
       open: true,
-      title: "Vazifani o'chirish",
-      message: `"${t.title}" vazifasini o'chirmoqchimisiz?`,
-      confirmLabel: "O'chirish",
+      title: "Vazifani o‘chirish",
+      message: `"${t.title}" vazifasini o‘chirmoqchimisiz?`,
+      confirmLabel: "O‘chirish",
       busy: false,
       onConfirm: async () => {
         await apiFetch(`/api/team/tasks/${t.id}`, { method: "DELETE" });
-        showToast("Vazifa o'chirildi.");
+        showToast("Vazifa o‘chirildi.");
         await loadOverview();
       },
     });
@@ -1160,13 +1407,13 @@ export default function TeamPanel({
           method: "POST",
           body: JSON.stringify(payload),
         });
-        showToast("Yangi reja qo'shildi.");
+        showToast("Yangi reja qo‘shildi.");
       }
       setPlanModal((prev) => ({ ...prev, open: false, saving: false }));
       await loadOverview();
     } catch (err) {
       setPlanModal((prev) => ({ ...prev, saving: false }));
-      showToast(err instanceof Error ? err.message : "Rejani saqlab bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Rejani saqlab bo‘lmadi.", "error");
     }
   };
 
@@ -1182,20 +1429,20 @@ export default function TeamPanel({
       });
       await loadOverview();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Reja progressini yangilab bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Reja progressini yangilab bo‘lmadi.", "error");
     }
   };
 
   const confirmDeletePlan = (p: TeamPlan) => {
     setConfirmState({
       open: true,
-      title: "Rejani o'chirish",
-      message: `"${p.title}" strategik rejasini o'chirmoqchimisiz?`,
-      confirmLabel: "O'chirish",
+      title: "Rejani o‘chirish",
+      message: `"${p.title}" strategik rejasini o‘chirmoqchimisiz?`,
+      confirmLabel: "O‘chirish",
       busy: false,
       onConfirm: async () => {
         await apiFetch(`/api/team/plans/${p.id}`, { method: "DELETE" });
-        showToast("Reja o'chirildi.");
+        showToast("Reja o‘chirildi.");
         await loadOverview();
       },
     });
@@ -1261,7 +1508,7 @@ export default function TeamPanel({
           body: JSON.stringify(patch),
         });
         setMemberModal((p) => ({ ...p, open: false, saving: false }));
-        showToast("Xodim ma'lumotlari yangilandi.");
+        showToast("Xodim ma‘lumotlari yangilandi.");
         await loadOverview();
       } else {
         const payload: Record<string, unknown> = {
@@ -1291,7 +1538,7 @@ export default function TeamPanel({
         await loadOverview();
 
         if (res.autoResolvedFromUsername) {
-          showToast(`@${res.member.username} Telegram @username orqali darhol bog'landi!`);
+          showToast(`@${res.member.username} Telegram @username orqali darhol bog‘landi!`);
         } else if (res.telegramLinkUrl) {
           setLinkModal({
             open: true,
@@ -1299,8 +1546,8 @@ export default function TeamPanel({
             username: res.member.username,
             deepLink: res.telegramLinkUrl,
             note: res.member.pendingTelegramUsername
-              ? `@${res.member.pendingTelegramUsername} bazadan topilmadi. Xodim botga /start bosishi bilan avtomatik bog'lanadi yoki quyidagi havola orqali darhol ulashi mumkin.`
-              : "Login yaratildi. Quyidagi bir martalik havolani xodimga yuboring — Telegram botda Start bosishi bilan bog'lanadi (24 soat amal qiladi).",
+              ? `@${res.member.pendingTelegramUsername} bazadan topilmadi. Xodim botga /start bosishi bilan avtomatik bog‘lanadi yoki quyidagi havola orqali darhol ulashi mumkin.`
+              : "Login yaratildi. Quyidagi bir martalik havolani xodimga yuboring — Telegram botda Start bosishi bilan bog‘lanadi (24 soat amal qiladi).",
           });
         } else {
           showToast(`@${res.member.username} hisobi yaratildi.`);
@@ -1308,7 +1555,7 @@ export default function TeamPanel({
       }
     } catch (err) {
       setMemberModal((p) => ({ ...p, saving: false }));
-      showToast(err instanceof Error ? err.message : "Xodimni saqlab bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Xodimni saqlab bo‘lmadi.", "error");
     }
   };
 
@@ -1322,11 +1569,11 @@ export default function TeamPanel({
         memberName,
         username,
         deepLink: res.telegramLinkUrl,
-        note: "Ushbu havola 24 soat amal qiladi va bir marta ishlatilgandan so'ng avtomatik yopiladi.",
+        note: "Ushbu havola 24 soat amal qiladi va bir marta ishlatilgandan so‘ng avtomatik yopiladi.",
       });
       await loadOverview();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Telegram havolasini yaratib bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "Telegram havolasini yaratib bo‘lmadi.", "error");
     }
   };
 
@@ -1351,13 +1598,13 @@ export default function TeamPanel({
   const confirmDeleteMember = (m: TeamMember) => {
     setConfirmState({
       open: true,
-      title: "Xodim loginini o'chirish",
-      message: `@${m.username} (${m.displayName}) hisobini butunlay o'chirmoqchimisiz?`,
-      confirmLabel: "O'chirish",
+      title: "Xodim loginini o‘chirish",
+      message: `@${m.username} (${m.displayName}) hisobini butunlay o‘chirmoqchimisiz?`,
+      confirmLabel: "O‘chirish",
       busy: false,
       onConfirm: async () => {
         await apiFetch(`/api/team/members/${m.id}`, { method: "DELETE" });
-        showToast("Xodim hisobi o'chirildi.");
+        showToast("Xodim hisobi o‘chirildi.");
         await loadOverview();
       },
     });
@@ -1372,7 +1619,7 @@ export default function TeamPanel({
       showToast(m.isActive ? "Hisob vaqtincha faolsizlantirildi." : "Hisob qayta faollashtirildi.");
       await loadOverview();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "O'zgartirib bo'lmadi.", "error");
+      showToast(err instanceof Error ? err.message : "O‘zgartirib bo‘lmadi.", "error");
     }
   };
 
@@ -1383,92 +1630,127 @@ export default function TeamPanel({
     return (
       <div className="min-h-screen bg-[#F7F8FA] text-slate-900 flex items-center justify-center p-6">
         <div className="flex items-center gap-3 text-sm text-slate-600">
+          <CompanyLogoTile src={company.logoUrl} alt={company.companyName} size="sm" />
           <Loader2 className="w-4 h-4 animate-spin text-slate-900" />
-          <span>SweetTeam Group Inc. yuklanmoqda...</span>
+          <span>{company.companyName} HQ yuklanmoqda...</span>
         </div>
       </div>
     );
   }
 
   // ============================================================
-  // RENDER: AUTH / LOGIN SCREEN
+  // RENDER: AUTH / LOGIN SCREEN (Wentric Holding × SweetMarket)
   // ============================================================
   if (!authStatus.authenticated) {
     return (
       <div className="min-h-screen bg-[#F7F8FA] text-slate-900 flex flex-col lg:flex-row">
-        {/* Left corporate panel */}
-        <div className="lg:w-[44%] bg-[#0F172A] text-white p-8 lg:p-14 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-white text-slate-900 flex items-center justify-center font-bold text-sm">
-                ST
-              </div>
-              <div>
-                <div className="text-base font-semibold tracking-tight">SweetTeam Group Inc.</div>
-                <div className="text-xs text-slate-400">SweetMarket boshqaruv tizimi</div>
+        {/* Left corporate holding panel */}
+        <div className="relative lg:w-[46%] bg-[#0F172A] text-white p-8 lg:p-14 flex flex-col justify-between overflow-hidden">
+          {/* Subtle Swiss architectural grid */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 opacity-[0.07]"
+            style={{
+              backgroundImage:
+                "linear-gradient(to right, #ffffff 1px, transparent 1px), linear-gradient(to bottom, #ffffff 1px, transparent 1px)",
+              backgroundSize: "48px 48px",
+            }}
+          />
+
+          <div className="relative z-10">
+            {/* Wentric parent mark */}
+            <div className="flex items-center gap-3.5">
+              <CompanyLogoTile
+                src={company.logoUrl}
+                alt={company.companyName}
+                size="lg"
+                className="border-white/20"
+              />
+              <div className="min-w-0">
+                <div className="text-lg font-semibold tracking-tight leading-tight">
+                  {company.companyName}
+                </div>
+                <div className="text-xs text-slate-300 font-mono truncate">
+                  {company.domain || "Group HQ"}
+                  {company.legalEntity ? ` · ${company.legalEntity}` : ""}
+                </div>
               </div>
             </div>
 
-            <h1 className="mt-12 text-3xl lg:text-4xl font-semibold tracking-tight leading-tight">
-              Strategiya, maqsadlar va jamoa rejalari — bir joyda.
+            <h1 className="mt-12 text-3xl lg:text-[40px] font-semibold tracking-tight leading-[1.12]">
+              {company.tagline}
             </h1>
             <p className="mt-4 text-sm text-slate-300 leading-relaxed max-w-md">
-              SweetMarket platformasi uchun yopiq korporativ boshqaruv markazi. Tizim ko‘rsatkichlari faqat
-              ko‘rish (preview) rejimida taqdim etiladi; maqsadlar, vazifalar va yo‘l xaritalari esa jamoa
-              tomonidan boshqariladi.
+              {company.description}
             </p>
 
-            <div className="mt-10 space-y-4 border-t border-slate-800 pt-8 text-sm">
-              <div className="flex items-start gap-3">
-                <Target className="w-4 h-4 text-indigo-300 mt-0.5 shrink-0" />
-                <div>
-                  <div className="font-medium text-white">OKR va choraklik maqsadlar</div>
-                  <div className="text-xs text-slate-400">Aniq ko‘rsatkichlar va mas‘ul rahbarlar</div>
-                </div>
+            {/* Portfolio / subsidiary hierarchy card */}
+            <div className="mt-10 rounded-xl border border-white/15 bg-white/[0.04] p-5 max-w-md space-y-4">
+              <div className="text-[11px] font-medium text-slate-400 tracking-wide">
+                Ekotizim portfeli
               </div>
-              <div className="flex items-start gap-3">
-                <CheckSquare className="w-4 h-4 text-indigo-300 mt-0.5 shrink-0" />
-                <div>
-                  <div className="font-medium text-white">Vazifalar doskasi va yo‘l xaritasi</div>
-                  <div className="text-xs text-slate-400">Rejada, jarayonda, tekshiruvda va bajarildi</div>
-                </div>
-              </div>
-              <div className="flex items-start gap-3">
-                <Send className="w-4 h-4 text-indigo-300 mt-0.5 shrink-0" />
-                <div>
-                  <div className="font-medium text-white">Moslashuvchan Telegram bog‘lash</div>
-                  <div className="text-xs text-slate-400">
-                    Bot havolasi, Telegram ID / Admin ID yoki @username orqali
+              <div className="flex items-center gap-3.5">
+                <CompanyLogoTile
+                  src={company.subsidiaryLogoUrl}
+                  alt={company.subsidiaryName}
+                  size="md"
+                  className="border-white/20"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold text-white truncate">
+                    {company.subsidiaryName}
                   </div>
+                  <div className="text-xs text-slate-300 font-mono truncate">
+                    {company.subsidiaryDomain} · a {company.companyName} company
+                  </div>
+                </div>
+                <ArrowRight className="w-4 h-4 text-indigo-300 shrink-0" />
+              </div>
+              <div className="pt-3 border-t border-white/10 grid grid-cols-3 gap-3 text-xs">
+                <div>
+                  <div className="text-slate-400">OKR</div>
+                  <div className="text-white font-medium mt-0.5">Maqsadlar</div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Ijro</div>
+                  <div className="text-white font-medium mt-0.5">Vazifalar</div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Tizim</div>
+                  <div className="text-white font-medium mt-0.5">Preview</div>
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="mt-12 pt-6 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-            <span>SweetTeam HQ · Ichki tizim</span>
+          <div className="relative z-10 mt-12 pt-6 border-t border-white/10 flex items-center justify-between gap-4 text-xs text-slate-400">
+            <span className="truncate">
+              {company.companyName} · {company.headquarters} · {company.foundedYear}
+            </span>
             <button
               type="button"
               onClick={onExitTeam}
-              className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white transition cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 text-slate-200 hover:text-white transition cursor-pointer whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>SweetMarket</span>
+              <span>{company.subsidiaryName}</span>
             </button>
           </div>
         </div>
 
         {/* Right sign-in panel */}
         <div className="flex-1 flex items-center justify-center p-6 lg:p-14">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-7 lg:p-8">
-            <div className="flex items-center justify-between">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-7 lg:p-9">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-xl font-semibold tracking-tight text-slate-900">Tizimga kirish</h2>
+                <h2 className="text-xl font-semibold tracking-tight text-slate-900">
+                  Boshqaruv paneliga kirish
+                </h2>
                 <p className="text-xs text-slate-500 mt-1">
                   Jamoa logini, Master Admin kodi yoki Telegram orqali kiring
                 </p>
               </div>
-              <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+              <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
             </div>
 
             {!authStatus.dbConnected && (
@@ -1478,7 +1760,6 @@ export default function TeamPanel({
               </div>
             )}
 
-            {/* Segmented login method toggle */}
             <div className="mt-6 grid grid-cols-2 p-1 rounded-lg bg-slate-100 border border-slate-200">
               <button
                 type="button"
@@ -1563,8 +1844,8 @@ export default function TeamPanel({
             ) : (
               <div className="mt-6 space-y-4">
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Telegram hisobingiz SweetTeam loginiga biriktirilgan bo‘lsa (yoki Admin Telegram ID bo‘lsa),
-                  bir bosishda bot orqali kirishingiz mumkin.
+                  Telegram hisobingiz {company.companyName} jamoa loginiga biriktirilgan bo‘lsa (yoki Admin ID
+                  bo‘lsa), bir bosishda bot orqali kirishingiz mumkin.
                 </p>
 
                 {!authStatus.telegramConfigured ? (
@@ -1578,7 +1859,9 @@ export default function TeamPanel({
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-700" />
                         Telegram tasdiqlash kutilmoqda...
                       </span>
-                      <span className="font-mono text-slate-500">{authStatus.botUsername ? `@${authStatus.botUsername}` : ""}</span>
+                      <span className="font-mono text-slate-500">
+                        {authStatus.botUsername ? `@${authStatus.botUsername}` : ""}
+                      </span>
                     </div>
                     <a
                       href={tgLoginState.deepLink}
@@ -1642,7 +1925,11 @@ export default function TeamPanel({
             )}
 
             <div className="mt-6 pt-5 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
-              <span>{authStatus.dbConnected ? `${formatNumber(authStatus.memberCount)} ta jamoa logini` : "Baza ulanmagan"}</span>
+              <span>
+                {authStatus.dbConnected
+                  ? `${formatNumber(authStatus.memberCount)} ta jamoa logini`
+                  : "Baza ulanmagan"}
+              </span>
               <button
                 type="button"
                 onClick={onExitTeam}
@@ -1677,17 +1964,23 @@ export default function TeamPanel({
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
-      {/* Brand */}
-      <div className="px-5 h-16 border-b border-slate-200 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center font-semibold text-xs shrink-0">
-            ST
-          </div>
+      {/* Parent Company Brand */}
+      <div className="px-4 h-16 border-b border-slate-200 flex items-center justify-between shrink-0">
+        <button
+          type="button"
+          onClick={() => setActiveSection("company")}
+          className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+        >
+          <CompanyLogoTile src={company.logoUrl} alt={company.companyName} size="sm" />
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-900 truncate">SweetTeam</div>
-            <div className="text-[11px] text-slate-500 truncate">Group Inc.</div>
+            <div className="text-sm font-semibold text-slate-900 truncate group-hover:text-indigo-700 transition">
+              {company.companyName}
+            </div>
+            <div className="text-[11px] font-mono text-slate-500 truncate">
+              {company.domain || "Group HQ"}
+            </div>
           </div>
-        </div>
+        </button>
         <button
           type="button"
           onClick={() => setMobileNavOpen(false)}
@@ -1696,6 +1989,23 @@ export default function TeamPanel({
         >
           <X className="w-4 h-4" />
         </button>
+      </div>
+
+      {/* Subsidiary indicator */}
+      <div className="px-3 pt-3 pb-1 shrink-0">
+        <div className="px-3 py-2.5 rounded-lg bg-[#F7F8FA] border border-slate-200 flex items-center gap-2.5">
+          <CompanyLogoTile
+            src={company.subsidiaryLogoUrl}
+            alt={company.subsidiaryName}
+            size="sm"
+          />
+          <div className="min-w-0">
+            <div className="text-[11px] text-slate-500 leading-tight">Asosiy bo‘linma</div>
+            <div className="text-xs font-semibold text-slate-900 truncate">
+              {company.subsidiaryName}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Nav */}
@@ -1773,7 +2083,7 @@ export default function TeamPanel({
           className="w-full px-3 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Mijozlar do‘koni</span>
+          <span>{company.subsidiaryName} do‘koni</span>
         </button>
         <button
           type="button"
@@ -1824,6 +2134,18 @@ export default function TeamPanel({
         </button>
       );
     }
+    if (activeSection === "company" && isOwner) {
+      return (
+        <button
+          type="button"
+          onClick={openEditCompany}
+          className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+        >
+          <Edit3 className="w-3.5 h-3.5" />
+          <span>Profilni tahrirlash</span>
+        </button>
+      );
+    }
     if (activeSection === "team" && isOwner) {
       return (
         <button
@@ -1852,6 +2174,67 @@ export default function TeamPanel({
   };
 
   // ============================================================
+  // SVG DONUT FOR TASK STATUS (100% real data)
+  // ============================================================
+  const renderTaskDonut = () => {
+    const total = overview?.tasks.length || 0;
+    const radius = 38;
+    const circumference = 2 * Math.PI * radius;
+    let cumulative = 0;
+
+    return (
+      <div className="flex items-center gap-6">
+        <div className="relative w-28 h-28 shrink-0">
+          <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+            <circle cx="50" cy="50" r={radius} fill="none" stroke="#F1F5F9" strokeWidth="10" />
+            {total > 0 &&
+              taskDistribution.map((seg) => {
+                if (seg.count <= 0) return null;
+                const dash = (seg.count / total) * circumference;
+                const offset = -cumulative;
+                cumulative += dash;
+                return (
+                  <circle
+                    key={seg.status}
+                    cx="50"
+                    cy="50"
+                    r={radius}
+                    fill="none"
+                    stroke={seg.strokeColor}
+                    strokeWidth="10"
+                    strokeDasharray={`${dash} ${circumference}`}
+                    strokeDashoffset={offset}
+                  />
+                );
+              })}
+          </svg>
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <span className="text-xl font-semibold text-slate-900 font-mono tabular-nums">
+              {formatNumber(total)}
+            </span>
+            <span className="text-[10px] text-slate-500">vazifa</span>
+          </div>
+        </div>
+
+        <div className="flex-1 space-y-2 min-w-0">
+          {taskDistribution.map((seg) => (
+            <div key={seg.status} className="flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className={`w-2.5 h-2.5 rounded-sm shrink-0 ${seg.barBg}`} />
+                <span className="text-slate-700 truncate">{seg.label}</span>
+              </div>
+              <span className="font-mono tabular-nums text-slate-900 shrink-0">
+                {formatNumber(seg.count)}{" "}
+                <span className="text-slate-400">({seg.pct}%)</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  // ============================================================
   // SECTION: OVERVIEW
   // ============================================================
   const renderOverview = () => {
@@ -1862,13 +2245,92 @@ export default function TeamPanel({
 
     return (
       <div className="space-y-6">
+        {/* Executive Wentric Holding Banner */}
+        <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <div className="p-6 lg:p-7 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-6">
+            <div className="flex items-start gap-4 min-w-0">
+              <CompanyLogoTile src={company.logoUrl} alt={company.companyName} size="xl" />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <h2 className="text-xl lg:text-2xl font-semibold tracking-tight text-slate-900">
+                    {company.companyName}
+                  </h2>
+                  {company.domain && (
+                    <span className="text-xs font-mono text-indigo-700 font-medium">
+                      {company.domain}
+                    </span>
+                  )}
+                  {company.legalEntity && (
+                    <span className="text-xs text-slate-500">· {company.legalEntity}</span>
+                  )}
+                </div>
+                <p className="text-sm text-slate-700 mt-1">{company.tagline}</p>
+                <p className="text-xs text-slate-500 mt-1.5 max-w-2xl leading-relaxed">
+                  {company.description}
+                </p>
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                  <span>{company.headquarters}</span>
+                  <span>· Tashkil etilgan: {company.foundedYear}</span>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={openEditCompany}
+                      className="text-indigo-700 hover:underline font-medium cursor-pointer"
+                    >
+                      · Profilni tahrirlash
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Parent → Subsidiary visual card */}
+            <div className="xl:w-[340px] shrink-0 rounded-xl bg-[#F7F8FA] border border-slate-200 p-4 space-y-3">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span className="font-medium text-slate-700">Guruh tuzilmasi</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("company")}
+                  className="text-indigo-700 hover:underline cursor-pointer"
+                >
+                  Batafsil
+                </button>
+              </div>
+              <div className="flex items-center gap-3">
+                <CompanyLogoTile src={company.logoUrl} alt={company.companyName} size="md" />
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+                <CompanyLogoTile
+                  src={company.subsidiaryLogoUrl}
+                  alt={company.subsidiaryName}
+                  size="md"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold text-slate-900 truncate">
+                    {company.subsidiaryName}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 truncate">
+                    {company.subsidiaryDomain}
+                  </div>
+                  <div
+                    className={`text-[11px] font-medium mt-0.5 ${
+                      platform.platformPaused ? "text-rose-700" : "text-emerald-700"
+                    }`}
+                  >
+                    {platform.platformPaused ? "Vaqtincha to‘xtatilgan" : "Faol bo‘linma"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         {platform.platformPaused && (
           <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 flex items-start justify-between gap-4">
             <div className="flex items-start gap-3">
               <ShieldAlert className="w-4 h-4 text-rose-700 mt-0.5 shrink-0" />
               <div>
                 <div className="text-sm font-medium text-rose-900">
-                  SweetMarket faoliyati vaqtincha to‘xtatilgan (Preview)
+                  {company.subsidiaryName} faoliyati vaqtincha to‘xtatilgan (Preview)
                 </div>
                 <div className="text-xs text-rose-700 mt-0.5">
                   {platform.platformPauseMessage || "Holatni o‘zgartirish uchun Admin CRM paneliga o‘ting."}
@@ -1888,28 +2350,55 @@ export default function TeamPanel({
         )}
 
         {/* Read-only SweetMarket snapshot bar */}
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">SweetMarket ko‘rsatkichlari</h2>
-              <p className="text-xs text-slate-500">Ma’lumotlar bazasidan olingan real holat · Faqat ko‘rish</p>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src="/assets/aistudio/sweetmarket_logo_trimmed.png"
+                alt={company.subsidiaryName}
+                className="h-6 w-auto object-contain shrink-0"
+              />
+              <span className="text-xs text-slate-400 hidden sm:inline">·</span>
+              <span className="text-xs text-slate-500 truncate hidden sm:inline">
+                Real vaqt ko‘rsatkichlari · Faqat ko‘rish
+              </span>
             </div>
             <button
               type="button"
               onClick={() => setActiveSection("system")}
               className="text-xs font-medium text-indigo-700 hover:text-indigo-800 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <span>Batafsil ko‘rish</span>
+              <span>Tizim preview</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 divide-y md:divide-y-0 md:divide-x divide-slate-200">
             {[
-              { label: "Jami buyurtmalar", value: formatNumber(platform.totalOrders), sub: `${formatNumber(platform.activeOrders)} ta faol` },
-              { label: "Umumiy tushum", value: formatMoney(platform.totalRevenue), sub: "Bekor qilingansiz" },
-              { label: "Faol mahsulotlar", value: formatNumber(platform.activeProducts), sub: `${formatNumber(platform.draftProducts)} ta qoralama` },
-              { label: "Hamkorlar", value: formatNumber(platform.activePartners), sub: `${formatNumber(platform.totalPartners)} tadan faol` },
-              { label: "Mijozlar", value: formatNumber(platform.totalCustomers), sub: `${formatNumber(platform.telegramCustomers)} ta Telegram` },
+              {
+                label: "Jami buyurtmalar",
+                value: formatNumber(platform.totalOrders),
+                sub: `${formatNumber(platform.activeOrders)} ta faol`,
+              },
+              {
+                label: "Umumiy tushum",
+                value: formatMoney(platform.totalRevenue),
+                sub: "Bekor qilingansiz",
+              },
+              {
+                label: "Faol mahsulotlar",
+                value: formatNumber(platform.activeProducts),
+                sub: `${formatNumber(platform.draftProducts)} ta qoralama`,
+              },
+              {
+                label: "Hamkorlar",
+                value: formatNumber(platform.activePartners),
+                sub: `${formatNumber(platform.totalPartners)} tadan faol`,
+              },
+              {
+                label: "Mijozlar",
+                value: formatNumber(platform.totalCustomers),
+                sub: `${formatNumber(platform.telegramCustomers)} ta Telegram`,
+              },
               {
                 label: "Platforma holati",
                 value: platform.platformPaused ? "To‘xtatilgan" : "Faol",
@@ -1919,7 +2408,11 @@ export default function TeamPanel({
             ].map((item) => (
               <div key={item.label} className="p-4 lg:p-5">
                 <div className="text-xs text-slate-500">{item.label}</div>
-                <div className={`mt-1.5 text-lg font-semibold tracking-tight font-mono tabular-nums ${item.valueClass || "text-slate-900"}`}>
+                <div
+                  className={`mt-1.5 text-lg font-semibold tracking-tight font-mono tabular-nums ${
+                    item.valueClass || "text-slate-900"
+                  }`}
+                >
                   {item.value}
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500 tabular-nums">{item.sub}</div>
@@ -1928,7 +2421,7 @@ export default function TeamPanel({
           </div>
         </section>
 
-        {/* SweetTeam KPI row */}
+        {/* Executive KPI summary cards */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[
             {
@@ -1964,7 +2457,7 @@ export default function TeamPanel({
               key={k.label}
               type="button"
               onClick={k.onClick}
-              className="text-left bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 transition cursor-pointer"
+              className="text-left bg-white border border-slate-200 hover:border-slate-300 rounded-2xl p-5 transition cursor-pointer"
             >
               <div className="text-xs font-medium text-slate-500">{k.label}</div>
               <div className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 font-mono tabular-nums">
@@ -1978,10 +2471,73 @@ export default function TeamPanel({
           ))}
         </section>
 
+        {/* Real-data Executive Analytics Strip */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="bg-white border border-slate-200 rounded-2xl p-5 lg:p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Vazifalar taqsimoti</h2>
+                <p className="text-xs text-slate-500">Bosqichlar bo‘yicha real holat</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSection("tasks")}
+                className="text-xs font-medium text-indigo-700 hover:underline cursor-pointer"
+              >
+                Doskani ochish
+              </button>
+            </div>
+            {renderTaskDonut()}
+          </section>
+
+          <section className="bg-white border border-slate-200 rounded-2xl p-5 lg:p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Bo‘limlar bo‘yicha faollik</h2>
+                <p className="text-xs text-slate-500">Biriktirilgan maqsadlar va vazifalar kesimida</p>
+              </div>
+              <span className="text-xs font-mono text-slate-500 tabular-nums">
+                {departmentBreakdown.length} bo‘lim
+              </span>
+            </div>
+            {departmentBreakdown.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                Hali bo‘limlar bo‘yicha maqsad yoki vazifa kiritilmagan.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {departmentBreakdown.map((d) => {
+                  const total = d.goals + d.tasks;
+                  const max = Math.max(
+                    1,
+                    ...departmentBreakdown.map((x) => x.goals + x.tasks)
+                  );
+                  const widthPct = Math.round((total / max) * 100);
+                  return (
+                    <div key={d.dept} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-800">{d.dept}</span>
+                        <span className="font-mono tabular-nums text-slate-500">
+                          {d.goals} maqsad · {d.tasks} vazifa ({d.doneTasks} tayyor)
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-slate-900 transition-all"
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+
         {/* Balanced two-column executive digest */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-          {/* Active goals */}
-          <section className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <section className="xl:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-900">Strategik maqsadlar</h2>
               <button
@@ -2024,8 +2580,12 @@ export default function TeamPanel({
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="text-sm font-semibold text-slate-900 font-mono tabular-nums">{pct}%</div>
-                          <div className={`text-[11px] font-medium ${meta.textClass}`}>{meta.label}</div>
+                          <div className="text-sm font-semibold text-slate-900 font-mono tabular-nums">
+                            {pct}%
+                          </div>
+                          <div className={`text-[11px] font-medium ${meta.textClass}`}>
+                            {meta.label}
+                          </div>
                         </div>
                       </div>
                       <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
@@ -2041,9 +2601,8 @@ export default function TeamPanel({
             )}
           </section>
 
-          {/* Upcoming tasks + Recent logs */}
           <div className="xl:col-span-5 space-y-6">
-            <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900">Navbatdagi vazifalar</h2>
                 <button
@@ -2055,9 +2614,7 @@ export default function TeamPanel({
                 </button>
               </div>
               {upcomingTasks.length === 0 ? (
-                <div className="p-6 text-center">
-                  <p className="text-xs text-slate-500">Ochiq vazifalar yo‘q.</p>
-                </div>
+                <div className="p-6 text-center text-xs text-slate-500">Ochiq vazifalar yo‘q.</div>
               ) : (
                 <div className="divide-y divide-slate-200">
                   {upcomingTasks.map((t) => {
@@ -2072,7 +2629,11 @@ export default function TeamPanel({
                             {assignee ? ` · ${assignee.displayName}` : ""}
                           </div>
                         </div>
-                        <div className={`text-xs font-mono tabular-nums shrink-0 ${overdue ? "text-rose-700 font-medium" : "text-slate-500"}`}>
+                        <div
+                          className={`text-xs font-mono tabular-nums shrink-0 ${
+                            overdue ? "text-rose-700 font-medium" : "text-slate-500"
+                          }`}
+                        >
                           {t.dueDate || "—"}
                         </div>
                       </div>
@@ -2082,7 +2643,7 @@ export default function TeamPanel({
               )}
             </section>
 
-            <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900">So‘nggi tizim harakatlari</h2>
                 <button
@@ -2121,13 +2682,192 @@ export default function TeamPanel({
   };
 
   // ============================================================
+  // SECTION: COMPANY & BRAND (Wentric → SweetMarket)
+  // ============================================================
+  const renderCompany = () => {
+    const platformPaused = Boolean(overview?.platform.platformPaused);
+
+    return (
+      <div className="space-y-6">
+        {/* Holding Architecture Showcase */}
+        <section className="bg-white border border-slate-200 rounded-2xl p-6 lg:p-8">
+          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-6">
+            <div className="flex items-start gap-5 min-w-0">
+              <CompanyLogoTile src={company.logoUrl} alt={company.companyName} size="xl" />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-indigo-700">Bosh kompaniya (Holding)</div>
+                <h2 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+                  {company.companyName}
+                </h2>
+                <p className="text-sm text-slate-600 mt-1">{company.tagline}</p>
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-slate-900">
+                    <Globe className="w-3.5 h-3.5 text-slate-400" />
+                    {company.domain || "Domen kiritilmagan"}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                    {company.headquarters}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-500">
+                    Tashkil topgan: {company.foundedYear}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {isOwner && (
+              <button
+                type="button"
+                onClick={openEditCompany}
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Tahrirlash (domen, izoh, MChJ, logo)</span>
+              </button>
+            )}
+          </div>
+
+          <p className="mt-6 pt-6 border-t border-slate-200 text-sm text-slate-700 leading-relaxed max-w-3xl">
+            {company.description}
+          </p>
+
+          {/* Visual Ecosystem Tree */}
+          <div className="mt-8 pt-6 border-t border-slate-200">
+            <div className="text-xs font-semibold text-slate-900 mb-4">
+              Korporativ ekotizim va bo‘linmalar tuzilmasi
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+              <div className="md:col-span-5 p-5 rounded-xl bg-[#0F172A] text-white flex items-center gap-4">
+                <CompanyLogoTile
+                  src={company.logoUrl}
+                  alt={company.companyName}
+                  size="lg"
+                  className="border-white/20"
+                />
+                <div className="min-w-0">
+                  <div className="text-[11px] text-indigo-300">Bosh kompaniya</div>
+                  <div className="text-base font-semibold truncate">{company.companyName}</div>
+                  <div className="text-xs font-mono text-slate-300 truncate">
+                    {company.domain || "—"}
+                    {company.legalEntity ? ` · ${company.legalEntity}` : ""}
+                  </div>
+                </div>
+              </div>
+
+              <div className="md:col-span-2 flex items-center justify-center text-slate-400">
+                <div className="hidden md:flex items-center w-full">
+                  <div className="flex-1 h-px bg-slate-300" />
+                  <ArrowRight className="w-4 h-4 text-slate-400 mx-1 shrink-0" />
+                  <div className="flex-1 h-px bg-slate-300" />
+                </div>
+                <span className="md:hidden text-xs">↓ asosiy bo‘linma</span>
+              </div>
+
+              <div className="md:col-span-5 p-5 rounded-xl bg-[#F7F8FA] border border-slate-200 flex items-center gap-4">
+                <CompanyLogoTile
+                  src={company.subsidiaryLogoUrl}
+                  alt={company.subsidiaryName}
+                  size="lg"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] text-slate-500">
+                    {company.companyName} ekotizimi bo‘linmasi
+                  </div>
+                  <div className="text-base font-semibold text-slate-900 truncate">
+                    {company.subsidiaryName}
+                  </div>
+                  <div className="text-xs font-mono text-slate-600 truncate">
+                    {company.subsidiaryDomain}
+                  </div>
+                  <div
+                    className={`text-[11px] font-medium mt-0.5 ${
+                      platformPaused ? "text-rose-700" : "text-emerald-700"
+                    }`}
+                  >
+                    {platformPaused ? "Vaqtincha to‘xtatilgan" : "Faol ishlamoqda"}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Corporate registry & brand details */}
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-slate-900">Kompaniya rekvizitlari</h3>
+            </div>
+            <div className="divide-y divide-slate-200 text-xs">
+              {[
+                { label: "Kompaniya nomi", value: company.companyName },
+                { label: "Domen", value: company.domain || "Kiritilmagan", mono: true },
+                {
+                  label: "Yuridik shaxs / MChJ (ixtiyoriy)",
+                  value: company.legalEntity || "Hali kiritilmagan — keyinroq qo‘shish mumkin",
+                  muted: !company.legalEntity,
+                },
+                { label: "Bosh ofis", value: company.headquarters },
+                { label: "Tashkil topgan yil", value: company.foundedYear, mono: true },
+                { label: "Oxirgi yangilanish", value: formatDateTime(company.updatedAt), mono: true },
+              ].map((row) => (
+                <div key={row.label} className="px-5 py-3.5 flex items-center justify-between gap-4">
+                  <span className="text-slate-500">{row.label}</span>
+                  <span
+                    className={`text-right ${row.mono ? "font-mono tabular-nums" : ""} ${
+                      row.muted ? "text-slate-400" : "text-slate-900 font-medium"
+                    }`}
+                  >
+                    {row.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-slate-900">Rasmiy logotiplar</h3>
+            </div>
+            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-[#F7F8FA] border border-slate-200 flex flex-col items-center text-center gap-3">
+                <CompanyLogoTile src={company.logoUrl} alt={company.companyName} size="xl" />
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">{company.companyName}</div>
+                  <div className="text-[11px] font-mono text-slate-500">Bosh brend belgisi</div>
+                </div>
+              </div>
+              <div className="p-4 rounded-xl bg-[#F7F8FA] border border-slate-200 flex flex-col items-center text-center gap-3">
+                <div className="h-16 px-3 rounded-2xl bg-white border border-slate-200 flex items-center justify-center">
+                  <img
+                    src="/assets/aistudio/sweetmarket_logo_trimmed.png"
+                    alt={company.subsidiaryName}
+                    className="h-10 w-auto object-contain"
+                  />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">{company.subsidiaryName}</div>
+                  <div className="text-[11px] font-mono text-slate-500">
+                    a {company.companyName} company
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  };
+
+  // ============================================================
   // SECTION: GOALS (OKR)
   // ============================================================
   const renderGoals = () => {
     if (!overview) return null;
     return (
       <div className="space-y-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
+        <div className="bg-white border border-slate-200 rounded-2xl p-3.5 flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
           <div className="relative flex-1 max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -2167,7 +2907,7 @@ export default function TeamPanel({
         </div>
 
         {filteredGoals.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+          <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center">
             <Target className="w-6 h-6 text-slate-400 mx-auto" />
             <h3 className="mt-3 text-sm font-semibold text-slate-900">Maqsadlar topilmadi</h3>
             <p className="mt-1 text-xs text-slate-500">
@@ -2185,7 +2925,7 @@ export default function TeamPanel({
             )}
           </div>
         ) : (
-          <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-200 overflow-hidden">
             {filteredGoals.map((g) => {
               const pct = goalPercent(g);
               const owner = g.ownerMemberId ? memberMap.get(g.ownerMemberId) : null;
@@ -2197,7 +2937,9 @@ export default function TeamPanel({
                     <div className="min-w-0">
                       <div className="text-base font-semibold text-slate-900">{g.title}</div>
                       {g.description && (
-                        <p className="text-xs text-slate-600 mt-1 max-w-3xl leading-relaxed">{g.description}</p>
+                        <p className="text-xs text-slate-600 mt-1 max-w-3xl leading-relaxed">
+                          {g.description}
+                        </p>
                       )}
                       <div className="mt-2 text-xs text-slate-500 tabular-nums">
                         {g.quarter} · {g.department}
@@ -2209,7 +2951,9 @@ export default function TeamPanel({
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
                       <div className="text-right">
-                        <div className="text-lg font-semibold text-slate-900 font-mono tabular-nums">{pct}%</div>
+                        <div className="text-lg font-semibold text-slate-900 font-mono tabular-nums">
+                          {pct}%
+                        </div>
                         <div className="text-xs text-slate-500 font-mono tabular-nums">
                           {formatNumber(g.currentValue)} / {formatNumber(g.targetValue)} {g.unit}
                         </div>
@@ -2248,14 +2992,24 @@ export default function TeamPanel({
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={() => quickUpdateGoalValue(g, Number(g.currentValue) - Math.max(1, Math.round(Number(g.targetValue) * 0.05)))}
+                          onClick={() =>
+                            quickUpdateGoalValue(
+                              g,
+                              Number(g.currentValue) - Math.max(1, Math.round(Number(g.targetValue) * 0.05))
+                            )
+                          }
                           className="px-2 py-1 text-xs font-mono border border-slate-200 rounded-md hover:bg-slate-50 text-slate-700 cursor-pointer"
                         >
                           −5%
                         </button>
                         <button
                           type="button"
-                          onClick={() => quickUpdateGoalValue(g, Number(g.currentValue) + Math.max(1, Math.round(Number(g.targetValue) * 0.05)))}
+                          onClick={() =>
+                            quickUpdateGoalValue(
+                              g,
+                              Number(g.currentValue) + Math.max(1, Math.round(Number(g.targetValue) * 0.05))
+                            )
+                          }
                           className="px-2 py-1 text-xs font-mono border border-slate-200 rounded-md hover:bg-slate-50 text-slate-700 cursor-pointer"
                         >
                           +5%
@@ -2281,7 +3035,7 @@ export default function TeamPanel({
 
     return (
       <div className="space-y-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col xl:flex-row gap-3 xl:items-center xl:justify-between">
+        <div className="bg-white border border-slate-200 rounded-2xl p-3.5 flex flex-col xl:flex-row gap-3 xl:items-center xl:justify-between">
           <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
             <div className="relative flex-1 max-w-xs">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -2358,13 +3112,13 @@ export default function TeamPanel({
 
         {taskView === "list" ? (
           filteredTasks.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+            <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center">
               <CheckSquare className="w-6 h-6 text-slate-400 mx-auto" />
               <h3 className="mt-3 text-sm font-semibold text-slate-900">Vazifalar topilmadi</h3>
               <p className="mt-1 text-xs text-slate-500">Yangi topshiriq yarating yoki filtrlarni tozalang.</p>
             </div>
           ) : (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+            <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
               <table className="w-full text-left text-sm min-w-[780px]">
                 <thead className="border-b border-slate-200 bg-[#F7F8FA] text-xs font-medium text-slate-600">
                   <tr>
@@ -2388,7 +3142,9 @@ export default function TeamPanel({
                           <div className="font-medium text-slate-900">
                             {t.title}
                             {t.isMilestone && (
-                              <span className="ml-2 text-[11px] font-medium text-indigo-700">Asosiy bosqich</span>
+                              <span className="ml-2 text-[11px] font-medium text-indigo-700">
+                                Asosiy bosqich
+                              </span>
                             )}
                           </div>
                           {goal && (
@@ -2399,7 +3155,11 @@ export default function TeamPanel({
                         <td className="py-3 px-3 text-xs text-slate-700 whitespace-nowrap">
                           {assignee ? assignee.displayName : "—"}
                         </td>
-                        <td className={`py-3 px-3 text-xs font-medium whitespace-nowrap ${PRIORITY_META[t.priority].textClass}`}>
+                        <td
+                          className={`py-3 px-3 text-xs font-medium whitespace-nowrap ${
+                            PRIORITY_META[t.priority].textClass
+                          }`}
+                        >
                           {PRIORITY_META[t.priority].label}
                         </td>
                         <td className="py-3 px-3 whitespace-nowrap">
@@ -2407,7 +3167,9 @@ export default function TeamPanel({
                             <select
                               value={t.status}
                               onChange={(e) => quickUpdateTaskStatus(t, e.target.value as TaskStatus)}
-                              className={`text-xs font-medium bg-white border border-slate-200 rounded-md px-2 py-1 ${TASK_STATUS_META[t.status].textClass}`}
+                              className={`text-xs font-medium bg-white border border-slate-200 rounded-md px-2 py-1 ${
+                                TASK_STATUS_META[t.status].textClass
+                              }`}
                             >
                               {statuses.map((s) => (
                                 <option key={s} value={s} className="text-slate-900">
@@ -2421,7 +3183,11 @@ export default function TeamPanel({
                             </span>
                           )}
                         </td>
-                        <td className={`py-3 px-3 text-xs font-mono tabular-nums whitespace-nowrap ${overdue ? "text-rose-700 font-medium" : "text-slate-500"}`}>
+                        <td
+                          className={`py-3 px-3 text-xs font-mono tabular-nums whitespace-nowrap ${
+                            overdue ? "text-rose-700 font-medium" : "text-slate-500"
+                          }`}
+                        >
                           {t.dueDate || "—"}
                         </td>
                         {canWrite && (
@@ -2454,7 +3220,7 @@ export default function TeamPanel({
             {statuses.map((st) => {
               const colTasks = filteredTasks.filter((t) => t.status === st);
               return (
-                <div key={st} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div key={st} className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-200 bg-[#F7F8FA] flex items-center justify-between">
                     <span className={`text-xs font-semibold ${TASK_STATUS_META[st].textClass}`}>
                       {TASK_STATUS_META[st].label}
@@ -2483,7 +3249,7 @@ export default function TeamPanel({
                         return (
                           <div
                             key={t.id}
-                            className="p-3.5 rounded-lg border border-slate-200 bg-white hover:border-slate-300 transition space-y-2"
+                            className="p-3.5 rounded-xl border border-slate-200 bg-white hover:border-slate-300 transition space-y-2"
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="text-sm font-medium text-slate-900 leading-snug">{t.title}</div>
@@ -2502,13 +3268,19 @@ export default function TeamPanel({
                               <span className={PRIORITY_META[t.priority].textClass}>
                                 {PRIORITY_META[t.priority].label}
                               </span>
-                              {t.isMilestone && <span className="text-indigo-700 font-medium"> · Bosqich</span>}
+                              {t.isMilestone && (
+                                <span className="text-indigo-700 font-medium"> · Bosqich</span>
+                              )}
                             </div>
                             <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
                               <span className="text-slate-600 truncate">
                                 {assignee ? assignee.displayName : "Biriktirilmagan"}
                               </span>
-                              <span className={`font-mono tabular-nums shrink-0 ${overdue ? "text-rose-700 font-medium" : "text-slate-400"}`}>
+                              <span
+                                className={`font-mono tabular-nums shrink-0 ${
+                                  overdue ? "text-rose-700 font-medium" : "text-slate-400"
+                                }`}
+                              >
                                 {t.dueDate || "—"}
                               </span>
                             </div>
@@ -2556,7 +3328,7 @@ export default function TeamPanel({
     if (!overview) return null;
     return (
       <div className="space-y-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
+        <div className="bg-white border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
           <div className="relative flex-1 max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -2582,7 +3354,7 @@ export default function TeamPanel({
         </div>
 
         {filteredPlans.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+          <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center">
             <CalendarRange className="w-6 h-6 text-slate-400 mx-auto" />
             <h3 className="mt-3 text-sm font-semibold text-slate-900">Yo‘l xaritasi bo‘sh</h3>
             <p className="mt-1 text-xs text-slate-500">
@@ -2600,7 +3372,7 @@ export default function TeamPanel({
             )}
           </div>
         ) : (
-          <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200 overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-200 overflow-hidden">
             {filteredPlans.map((p) => {
               const owner = p.ownerMemberId ? memberMap.get(p.ownerMemberId) : null;
               const goal = p.goalId ? goalMap.get(p.goalId) : null;
@@ -2615,7 +3387,9 @@ export default function TeamPanel({
                       </div>
                       <h3 className="mt-1 text-base font-semibold text-slate-900">{p.title}</h3>
                       {p.summary && (
-                        <p className="mt-1 text-xs text-slate-600 leading-relaxed max-w-3xl">{p.summary}</p>
+                        <p className="mt-1 text-xs text-slate-600 leading-relaxed max-w-3xl">
+                          {p.summary}
+                        </p>
                       )}
                       <div className="mt-2 text-xs text-slate-500">
                         {p.department}
@@ -2689,7 +3463,7 @@ export default function TeamPanel({
   const renderSystemPreview = () => {
     if (systemLoading && !systemPreview) {
       return (
-        <div className="bg-white border border-slate-200 rounded-xl p-12 flex items-center justify-center gap-2 text-sm text-slate-500">
+        <div className="bg-white border border-slate-200 rounded-2xl p-12 flex items-center justify-center gap-2 text-sm text-slate-500">
           <Loader2 className="w-4 h-4 animate-spin" />
           <span>Tizim holati yuklanmoqda...</span>
         </div>
@@ -2697,7 +3471,7 @@ export default function TeamPanel({
     }
     if (!systemPreview) {
       return (
-        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+        <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center">
           <p className="text-sm text-slate-600">Tizim ma’lumotlarini yuklab bo‘lmadi.</p>
           <button
             type="button"
@@ -2714,31 +3488,28 @@ export default function TeamPanel({
 
     return (
       <div className="space-y-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-start gap-2.5">
             <Eye className="w-4 h-4 text-slate-600 mt-0.5 shrink-0" />
             <div>
               <div className="text-sm font-medium text-slate-900">Faqat ko‘rish rejimi (Preview)</div>
               <div className="text-xs text-slate-500">
-                Bu sahifada tizim sozlamalari, to‘lovlar yoki do‘kon faoliyatini o‘zgartirish mumkin emas.
+                Bu sahifada {company.subsidiaryName} sozlamalari, to‘lovlar yoki do‘kon faoliyatini o‘zgartirish mumkin emas.
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={loadSystemPreview}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${systemLoading ? "animate-spin" : ""}`} />
-              <span>Yangilash</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={loadSystemPreview}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${systemLoading ? "animate-spin" : ""}`} />
+            <span>Yangilash</span>
+          </button>
         </div>
 
-        {/* Operations summary */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200">
               <h2 className="text-sm font-semibold text-slate-900">Platforma konfiguratsiyasi</h2>
             </div>
@@ -2797,7 +3568,7 @@ export default function TeamPanel({
             </div>
           </section>
 
-          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200">
               <h2 className="text-sm font-semibold text-slate-900">Katalog va operatsion navbatlar</h2>
             </div>
@@ -2812,7 +3583,10 @@ export default function TeamPanel({
                 { label: "Yakunlangan buyurtmalar", value: formatNumber(queues.completedOrders) },
                 { label: "AI tort arizalari (kutilmoqda)", value: formatNumber(queues.pendingAiCakes) },
                 { label: "Hamkorlik arizalari", value: formatNumber(queues.pendingPartnerApps) },
-                { label: "Ochiq mijoz chatlari", value: `${formatNumber(queues.openSupportChats)} (O‘qilmagan: ${formatNumber(queues.unreadChatMessages)})` },
+                {
+                  label: "Ochiq mijoz chatlari",
+                  value: `${formatNumber(queues.openSupportChats)} (O‘qilmagan: ${formatNumber(queues.unreadChatMessages)})`,
+                },
                 { label: "Faol promokodlar", value: formatNumber(queues.activePromos) },
               ].map((row) => (
                 <div key={row.label} className="px-5 py-2.5 flex items-center justify-between gap-4">
@@ -2824,8 +3598,7 @@ export default function TeamPanel({
           </section>
         </div>
 
-        {/* Partners read-only directory */}
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900">Hamkor restoran va qandolatxonalar</h2>
             <span className="text-xs font-mono tabular-nums text-slate-500">{formatNumber(partners.length)} ta</span>
@@ -2866,8 +3639,7 @@ export default function TeamPanel({
           )}
         </section>
 
-        {/* Audit logs */}
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200">
             <h2 className="text-sm font-semibold text-slate-900">So‘nggi tizim harakatlari (Audit log)</h2>
           </div>
@@ -2916,9 +3688,8 @@ export default function TeamPanel({
     if (!overview) return null;
     return (
       <div className="space-y-6">
-        {/* Personal self-link banner for team members without linked Telegram */}
         {actor?.kind === "member" && !actor.telegramId && (
-          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
               <div className="text-sm font-semibold text-slate-900">Telegram hisobingizni bog‘lang</div>
               <p className="text-xs text-slate-600 mt-1">
@@ -2936,8 +3707,7 @@ export default function TeamPanel({
           </div>
         )}
 
-        {/* Quiet 3-mode guide */}
-        <section className="bg-white border border-slate-200 rounded-xl grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+        <section className="bg-white border border-slate-200 rounded-2xl grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200">
           <div className="p-4 lg:p-5">
             <div className="text-xs font-semibold text-slate-900">1. Login yaratib keyin bog‘lash</div>
             <p className="text-xs text-slate-500 mt-1 leading-relaxed">
@@ -2958,11 +3728,10 @@ export default function TeamPanel({
           </div>
         </section>
 
-        {/* Members table */}
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Jamoa a’zolari</h2>
+              <h2 className="text-sm font-semibold text-slate-900">{company.companyName} jamoasi</h2>
               <p className="text-xs text-slate-500 tabular-nums">
                 Jami {formatNumber(overview.members.length)} ta login ·{" "}
                 {formatNumber(overview.members.filter((m) => m.telegramLinked).length)} tasi Telegramga ulangan
@@ -3010,7 +3779,9 @@ export default function TeamPanel({
                       <td className="py-3.5 px-5">
                         <div className="font-medium text-slate-900">
                           {m.displayName}
-                          {!m.isActive && <span className="ml-2 text-[11px] text-rose-700 font-medium">Noaktiv</span>}
+                          {!m.isActive && (
+                            <span className="ml-2 text-[11px] text-rose-700 font-medium">Noaktiv</span>
+                          )}
                         </div>
                         <div className="text-xs font-mono text-slate-500">@{m.username}</div>
                       </td>
@@ -3081,7 +3852,6 @@ export default function TeamPanel({
                               type="button"
                               onClick={() => toggleMemberActive(m)}
                               className="px-2 py-1 rounded-md text-xs text-slate-600 hover:bg-slate-100 cursor-pointer"
-                              title={m.isActive ? "Faolsizlantirish" : "Faollashtirish"}
                             >
                               {m.isActive ? "To‘xtatish" : "Yoqish"}
                             </button>
@@ -3110,7 +3880,7 @@ export default function TeamPanel({
   return (
     <div className="min-h-screen bg-[#F7F8FA] text-slate-900 flex">
       {/* Desktop sidebar */}
-      <aside className="hidden lg:block w-[248px] shrink-0 sticky top-0 h-screen">
+      <aside className="hidden lg:block w-[256px] shrink-0 sticky top-0 h-screen">
         {renderSidebarContent()}
       </aside>
 
@@ -3118,7 +3888,7 @@ export default function TeamPanel({
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMobileNavOpen(false)} />
-          <div className="relative w-[264px] max-w-[82vw] h-full z-10">{renderSidebarContent()}</div>
+          <div className="relative w-[268px] max-w-[82vw] h-full z-10">{renderSidebarContent()}</div>
         </div>
       )}
 
@@ -3137,7 +3907,9 @@ export default function TeamPanel({
             </button>
             <div className="min-w-0">
               <div className="text-sm lg:text-base font-semibold text-slate-900 truncate flex items-center gap-2">
-                <span className="text-slate-400 font-normal hidden sm:inline">SweetTeam /</span>
+                <span className="text-slate-400 font-normal hidden sm:inline">
+                  {company.companyName} /
+                </span>
                 <span>{SECTION_META[activeSection].title}</span>
               </div>
               <div className="text-[11px] text-slate-500 truncate hidden md:block">
@@ -3159,7 +3931,7 @@ export default function TeamPanel({
                 if (activeSection === "system") void loadSystemPreview();
               }}
               className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 cursor-pointer"
-              title="Ma’lumotlarni yangilash"
+              title="Ma‘lumotlarni yangilash"
             >
               <RefreshCw className={`w-4 h-4 ${dataLoading ? "animate-spin" : ""}`} />
             </button>
@@ -3185,7 +3957,7 @@ export default function TeamPanel({
           {dataLoading && !overview ? (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               {[1, 2, 3, 4].map((i) => (
-                <div key={i} className="h-28 rounded-xl bg-white border border-slate-200 animate-pulse" />
+                <div key={i} className="h-28 rounded-2xl bg-white border border-slate-200 animate-pulse" />
               ))}
             </div>
           ) : (
@@ -3195,18 +3967,167 @@ export default function TeamPanel({
               {activeSection === "tasks" && renderTasks()}
               {activeSection === "roadmap" && renderRoadmap()}
               {activeSection === "system" && renderSystemPreview()}
+              {activeSection === "company" && renderCompany()}
               {activeSection === "team" && renderTeam()}
             </>
           )}
         </main>
       </div>
 
+      {/* Company Profile Modal */}
+      {companyModal.open && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={saveCompanyProfile}
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">Kompaniya profilini tahrirlash</h3>
+              <button
+                type="button"
+                onClick={() => setCompanyModal((p) => ({ ...p, open: false }))}
+                className="p-1.5 rounded-md text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-slate-200">
+              <CompanyLogoTile src={companyModal.logoUrl} alt={companyModal.companyName} size="lg" />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-slate-900">Logo ko‘rinishi</div>
+                <div className="text-[11px] text-slate-500">
+                  Yangi logo URL kiriting yoki standart Wentric belgisiga qaytaring.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setCompanyModal((p) => ({ ...p, logoUrl: DEFAULT_COMPANY_PROFILE.logoUrl }))
+                }
+                className="px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-[11px] text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Standart</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Kompaniya nomi</label>
+                <input
+                  type="text"
+                  required
+                  value={companyModal.companyName}
+                  onChange={(e) => setCompanyModal((p) => ({ ...p, companyName: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Domen</label>
+                <input
+                  type="text"
+                  value={companyModal.domain}
+                  onChange={(e) => setCompanyModal((p) => ({ ...p, domain: e.target.value }))}
+                  placeholder="wentric.uz"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Qisqa shior (Tagline)</label>
+              <input
+                type="text"
+                value={companyModal.tagline}
+                onChange={(e) => setCompanyModal((p) => ({ ...p, tagline: e.target.value }))}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Tavsif / Izoh</label>
+              <textarea
+                rows={3}
+                value={companyModal.description}
+                onChange={(e) => setCompanyModal((p) => ({ ...p, description: e.target.value }))}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Yuridik shaxs / MChJ nomi (ixtiyoriy)
+              </label>
+              <input
+                type="text"
+                value={companyModal.legalEntity}
+                onChange={(e) => setCompanyModal((p) => ({ ...p, legalEntity: e.target.value }))}
+                placeholder="Masalan: «Wentric Group» MChJ"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Bosh ofis</label>
+                <input
+                  type="text"
+                  value={companyModal.headquarters}
+                  onChange={(e) => setCompanyModal((p) => ({ ...p, headquarters: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Tashkil topgan yil</label>
+                <input
+                  type="text"
+                  maxLength={4}
+                  value={companyModal.foundedYear}
+                  onChange={(e) => setCompanyModal((p) => ({ ...p, foundedYear: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Logo manzili (URL)</label>
+              <input
+                type="text"
+                value={companyModal.logoUrl}
+                onChange={(e) => setCompanyModal((p) => ({ ...p, logoUrl: e.target.value }))}
+                placeholder="/assets/wentric-logo.jpg"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCompanyModal((p) => ({ ...p, open: false }))}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="submit"
+                disabled={companyModal.saving}
+                className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {companyModal.saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Saqlash</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Goal Modal */}
       {goalModal.open && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <form
             onSubmit={saveGoal}
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900">
@@ -3387,7 +4308,7 @@ export default function TeamPanel({
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <form
             onSubmit={saveTask}
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900">
@@ -3549,7 +4470,7 @@ export default function TeamPanel({
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <form
             onSubmit={savePlan}
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900">
@@ -3720,11 +4641,13 @@ export default function TeamPanel({
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <form
             onSubmit={saveMember}
-            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900">
-                {memberModal.editing ? `Tahrirlash: @${memberModal.editing.username}` : "Yangi jamoa logini yaratish"}
+                {memberModal.editing
+                  ? `Tahrirlash: @${memberModal.editing.username}`
+                  : "Yangi jamoa logini yaratish"}
               </h3>
               <button
                 type="button"
@@ -3817,7 +4740,6 @@ export default function TeamPanel({
               </div>
             </div>
 
-            {/* 3-mode Telegram linking */}
             <div className="pt-2 border-t border-slate-200 space-y-3">
               <label className="block text-xs font-semibold text-slate-900">Telegram bog‘lash usuli</label>
               <div className="grid grid-cols-3 p-1 rounded-lg bg-slate-100 border border-slate-200 text-xs">
@@ -3903,7 +4825,7 @@ export default function TeamPanel({
       {/* Generated Telegram Link Modal */}
       {linkModal.open && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-base font-semibold text-slate-900">Telegram bog‘lash havolasi</h3>
@@ -3966,10 +4888,10 @@ export default function TeamPanel({
         </div>
       )}
 
-      {/* Confirmation Modal (no window.confirm) */}
+      {/* Confirmation Modal */}
       {confirmState.open && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
             <h3 className="text-base font-semibold text-slate-900">{confirmState.title}</h3>
             <p className="text-xs text-slate-600 leading-relaxed">{confirmState.message}</p>
             <div className="flex justify-end gap-2 pt-2">
@@ -3989,10 +4911,17 @@ export default function TeamPanel({
                   setConfirmState((p) => ({ ...p, busy: true }));
                   try {
                     await confirmState.onConfirm();
-                    setConfirmState({ open: false, title: "", message: "", confirmLabel: "Tasdiqlash", busy: false, onConfirm: null });
+                    setConfirmState({
+                      open: false,
+                      title: "",
+                      message: "",
+                      confirmLabel: "Tasdiqlash",
+                      busy: false,
+                      onConfirm: null,
+                    });
                   } catch (err) {
                     setConfirmState((p) => ({ ...p, busy: false }));
-                    showToast(err instanceof Error ? err.message : "Amalni bajarib bo'lmadi.", "error");
+                    showToast(err instanceof Error ? err.message : "Amalni bajarib bo‘lmadi.", "error");
                   }
                 }}
                 className="px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"

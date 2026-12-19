@@ -819,3 +819,27 @@ export const teamPlans = pgTable("team_plans", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
+export const teamCompanyProfile = pgTable("team_company_profile", {
+  id: integer("id").primaryKey(),
+  companyName: text("company_name").notNull().default("Wentric"),
+  tagline: text("tagline")
+    .notNull()
+    .default("Raqamli tijorat va texnologik ekotizim bosh kompaniyasi"),
+  domain: text("domain").notNull().default("wentric.uz"),
+  description: text("description")
+    .notNull()
+    .default(
+      "Wentric — zamonaviy raqamli xizmatlar, marketplace va texnologik mahsulotlarni birlashtiruvchi bosh kompaniya. SweetMarket ushbu ekotizimning asosiy bo'linmasi hisoblanadi."
+    ),
+  legalEntity: text("legal_entity"),
+  logoUrl: text("logo_url").notNull().default("/assets/wentric-logo.jpg"),
+  subsidiaryName: text("subsidiary_name").notNull().default("SweetMarket"),
+  subsidiaryDomain: text("subsidiary_domain").notNull().default("sweetmarket.uz"),
+  subsidiaryLogoUrl: text("subsidiary_logo_url")
+    .notNull()
+    .default("/assets/aistudio/sweetmarket_icon_trimmed.png"),
+  headquarters: text("headquarters").notNull().default("Toshkent, O'zbekiston"),
+  foundedYear: text("founded_year").notNull().default("2026"),
+  updatedBy: text("updated_by"),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});

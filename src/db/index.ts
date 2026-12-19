@@ -214,6 +214,24 @@ export async function ensureTeamSchema(): Promise<void> {
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_company_profile (
+      id INTEGER PRIMARY KEY,
+      company_name TEXT NOT NULL DEFAULT 'Wentric',
+      tagline TEXT NOT NULL DEFAULT 'Raqamli tijorat va texnologik ekotizim bosh kompaniyasi',
+      domain TEXT NOT NULL DEFAULT 'wentric.uz',
+      description TEXT NOT NULL DEFAULT 'Wentric — zamonaviy raqamli xizmatlar, marketplace va texnologik mahsulotlarni birlashtiruvchi bosh kompaniya. SweetMarket ushbu ekotizimning asosiy bo''linmasi hisoblanadi.',
+      legal_entity TEXT,
+      logo_url TEXT NOT NULL DEFAULT '/assets/wentric-logo.jpg',
+      subsidiary_name TEXT NOT NULL DEFAULT 'SweetMarket',
+      subsidiary_domain TEXT NOT NULL DEFAULT 'sweetmarket.uz',
+      subsidiary_logo_url TEXT NOT NULL DEFAULT '/assets/aistudio/sweetmarket_icon_trimmed.png',
+      headquarters TEXT NOT NULL DEFAULT 'Toshkent, O''zbekiston',
+      founded_year TEXT NOT NULL DEFAULT '2026',
+      updated_by TEXT,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
 }
 
 export async function ensureDatabaseReady(): Promise<boolean> {

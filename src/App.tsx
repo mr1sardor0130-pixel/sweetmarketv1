@@ -1821,8 +1821,8 @@ export default function App() {
 
     if (isTeamMode) {
       applyPageSeo({
-        title: "SweetTeam Group Inc. | SweetMarket",
-        description: "SweetMarket jamoasi strategiya, maqsadlar va tizim boshqaruv paneli.",
+        title: "Wentric Group HQ | SweetMarket Boshqaruv Markazi",
+        description: "Wentric bosh kompaniyasi va SweetMarket strategiya, maqsadlar hamda jamoa boshqaruv paneli.",
         canonicalPath: "/team",
         noindex: true,
         jsonLd: null,

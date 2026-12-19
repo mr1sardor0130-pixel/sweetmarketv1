@@ -18,6 +18,7 @@ import {
   restaurants,
   supportThreads,
   teamAuthSessions,
+  teamCompanyProfile,
   teamGoals,
   teamMembers,
   teamPlans,
@@ -96,6 +97,76 @@ function sanitizeTelegramUsername(raw: unknown): string | null {
 function sanitizeTelegramId(raw: unknown): string | null {
   const cleaned = String(raw || "").trim().replace(/[^\d]/g, "");
   return /^\d{5,20}$/.test(cleaned) ? cleaned : null;
+}
+
+const DEFAULT_COMPANY_PROFILE = {
+  id: 1,
+  companyName: "Wentric",
+  tagline: "Raqamli tijorat va texnologik ekotizim bosh kompaniyasi",
+  domain: "wentric.uz",
+  description:
+    "Wentric — zamonaviy raqamli xizmatlar, marketplace va texnologik mahsulotlarni birlashtiruvchi bosh kompaniya. SweetMarket ushbu ekotizimning asosiy bo'linmasi hisoblanadi.",
+  legalEntity: null as string | null,
+  logoUrl: "/assets/wentric-logo.jpg",
+  subsidiaryName: "SweetMarket",
+  subsidiaryDomain: "sweetmarket.uz",
+  subsidiaryLogoUrl: "/assets/aistudio/sweetmarket_icon_trimmed.png",
+  headquarters: "Toshkent, O'zbekiston",
+  foundedYear: "2026",
+  updatedBy: null as string | null,
+  updatedAt: null as Date | string | null,
+};
+
+function sanitizeAssetUrl(raw: unknown, fallback: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return fallback;
+  if (s.startsWith("/assets/") || s.startsWith("/")) {
+    return s.startsWith("//") ? fallback : s.slice(0, 400);
+  }
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString().slice(0, 400);
+    }
+  } catch {
+    return fallback;
+  }
+  return fallback;
+}
+
+function sanitizeDomain(raw: unknown, fallback: string): string {
+  const s = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/[^a-z0-9.-]/g, "")
+    .slice(0, 120);
+  return s || fallback;
+}
+
+async function getCompanyProfile(dbReady: boolean) {
+  if (!dbReady) return DEFAULT_COMPANY_PROFILE;
+  try {
+    await ensureTeamSchema();
+    const rows = await getDb()
+      .select()
+      .from(teamCompanyProfile)
+      .where(eq(teamCompanyProfile.id, 1))
+      .limit(1);
+    if (!rows[0]) return DEFAULT_COMPANY_PROFILE;
+    return {
+      ...DEFAULT_COMPANY_PROFILE,
+      ...rows[0],
+      logoUrl: sanitizeAssetUrl(rows[0].logoUrl, DEFAULT_COMPANY_PROFILE.logoUrl),
+      subsidiaryLogoUrl: sanitizeAssetUrl(
+        rows[0].subsidiaryLogoUrl,
+        DEFAULT_COMPANY_PROFILE.subsidiaryLogoUrl
+      ),
+    };
+  } catch {
+    return DEFAULT_COMPANY_PROFILE;
+  }
 }
 
 function sanitizeTeamMember(m: typeof teamMembers.$inferSelect) {
@@ -328,11 +399,14 @@ export function createTeamRouter() {
         memberCount = Number(cntRes[0]?.cnt || 0);
       }
 
+      const company = await getCompanyProfile(dbReady);
+
       res.json({
         dbConnected: dbReady,
         authenticated: Boolean(actor),
         actor,
         memberCount,
+        company,
         telegramConfigured: isTelegramConfigured(),
         botUsername: getTelegramBotUsername() || null,
         envAdminConfigured: getEnvAdminTelegramIds().length > 0,
@@ -660,8 +734,11 @@ export function createTeamRouter() {
           )
         : 0;
 
+      const company = await getCompanyProfile(dbReady);
+
       res.json({
         actor: req.teamActor,
+        company,
         platform: {
           platformPaused: Boolean(canonicalSettings?.platformPaused),
           platformPauseMessage: canonicalSettings?.platformPauseMessage || null,
@@ -702,6 +779,114 @@ export function createTeamRouter() {
     } catch (err) {
       console.error("team overview error:", err);
       res.status(500).json({ error: "Umumiy ma'lumotlarni yuklab bo'lmadi." });
+    }
+  });
+
+  // ============================================================
+  // PARENT COMPANY / HOLDING PROFILE (Wentric)
+  // ============================================================
+  router.get("/company", async (_req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+      const company = await getCompanyProfile(dbReady);
+      res.json({ company });
+    } catch (err) {
+      console.error("team company get error:", err);
+      res.status(500).json({ error: "Kompaniya profilini yuklab bo'lmadi." });
+    }
+  });
+
+  router.patch("/company", requireTeamOwner, async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+      if (!dbReady) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureTeamSchema();
+      const current = await getCompanyProfile(true);
+
+      const companyName =
+        typeof req.body?.companyName === "string" && req.body.companyName.trim()
+          ? req.body.companyName.trim().slice(0, 80)
+          : current.companyName;
+      const tagline =
+        typeof req.body?.tagline === "string"
+          ? req.body.tagline.trim().slice(0, 160) || DEFAULT_COMPANY_PROFILE.tagline
+          : current.tagline;
+      const domain =
+        req.body?.domain !== undefined
+          ? sanitizeDomain(req.body.domain, "")
+          : current.domain;
+      const description =
+        typeof req.body?.description === "string"
+          ? req.body.description.trim().slice(0, 1200) || DEFAULT_COMPANY_PROFILE.description
+          : current.description;
+      const legalEntity =
+        req.body?.legalEntity !== undefined
+          ? String(req.body.legalEntity || "").trim().slice(0, 160) || null
+          : current.legalEntity;
+      const logoUrl =
+        req.body?.logoUrl !== undefined
+          ? sanitizeAssetUrl(req.body.logoUrl, DEFAULT_COMPANY_PROFILE.logoUrl)
+          : current.logoUrl;
+      const headquarters =
+        typeof req.body?.headquarters === "string"
+          ? req.body.headquarters.trim().slice(0, 120) || DEFAULT_COMPANY_PROFILE.headquarters
+          : current.headquarters;
+      const foundedYear =
+        typeof req.body?.foundedYear === "string"
+          ? req.body.foundedYear.trim().replace(/[^\d]/g, "").slice(0, 4) || "2026"
+          : current.foundedYear;
+
+      const db = getDb();
+      const saved = await db
+        .insert(teamCompanyProfile)
+        .values({
+          id: 1,
+          companyName,
+          tagline,
+          domain,
+          description,
+          legalEntity,
+          logoUrl,
+          subsidiaryName: current.subsidiaryName || "SweetMarket",
+          subsidiaryDomain: current.subsidiaryDomain || "sweetmarket.uz",
+          subsidiaryLogoUrl: current.subsidiaryLogoUrl || "/assets/aistudio/sweetmarket_icon_trimmed.png",
+          headquarters,
+          foundedYear,
+          updatedBy: req.teamActor!.displayName,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: teamCompanyProfile.id,
+          set: {
+            companyName,
+            tagline,
+            domain,
+            description,
+            legalEntity,
+            logoUrl,
+            headquarters,
+            foundedYear,
+            updatedBy: req.teamActor!.displayName,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+
+      await logTeamAudit(
+        req.teamActor!,
+        "team_company_updated",
+        "team_company_profile",
+        1,
+        `${companyName}${domain ? ` · ${domain}` : ""}`
+      );
+      res.json({ company: saved[0] });
+    } catch (err) {
+      console.error("team company patch error:", err);
+      res.status(500).json({ error: "Kompaniya profilini saqlab bo'lmadi." });
     }
   });
 

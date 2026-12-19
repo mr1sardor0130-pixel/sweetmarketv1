@@ -1641,8 +1641,12 @@ export default function AdminPanel({
               onClick={onOpenTeam}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
             >
-              <Users className="w-3.5 h-3.5" />
-              <span>SweetTeam HQ (/team)</span>
+              <img
+                src="/assets/wentric-logo.jpg"
+                alt="Wentric"
+                className="w-4 h-4 rounded-sm bg-white object-contain p-[1px]"
+              />
+              <span>Wentric Group HQ (/team)</span>
             </button>
           )}
           <button
