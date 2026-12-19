@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   BarChart3,
+  BookOpen,
   Building2,
   CalendarRange,
   Check,
@@ -40,6 +41,7 @@ import {
   X,
 } from "lucide-react";
 import SmartLogoCropModal, { PreparedLogoResult } from "./SmartLogoCropModal";
+import TeamJournalSection from "./TeamJournalSection";
 
 type TeamRole = "owner" | "strategist" | "manager" | "viewer";
 type TeamSection =
@@ -47,6 +49,7 @@ type TeamSection =
   | "goals"
   | "tasks"
   | "roadmap"
+  | "journal"
   | "system"
   | "company"
   | "team";
@@ -357,6 +360,7 @@ const NAV_ITEMS: Array<{
   { id: "goals", label: "Strategiya va maqsadlar", icon: Target },
   { id: "tasks", label: "Vazifalar", icon: CheckSquare },
   { id: "roadmap", label: "Yo‘l xaritasi", icon: CalendarRange },
+  { id: "journal", label: "Jurnal va profil", icon: BookOpen },
   { id: "system", label: "Tizim ko‘rinishi", icon: Eye, hint: "Preview" },
   { id: "company", label: "Kompaniya va brend", icon: Building2 },
   { id: "team", label: "Jamoa va Telegram", icon: Users },
@@ -378,6 +382,10 @@ const SECTION_META: Record<TeamSection, { title: string; subtitle: string }> = {
   roadmap: {
     title: "Yo‘l xaritasi va rejalar",
     subtitle: "Strategik tashabbuslar, muddatlar va asosiy bosqichlar",
+  },
+  journal: {
+    title: "Jurnal va profil",
+    subtitle: "Har bir jamoa a’zosining qisqacha profili, holati va kundalik ish jurnali",
   },
   system: {
     title: "Tizim ko‘rinishi",
@@ -508,6 +516,7 @@ export default function TeamPanel({
 
   const [teamToken, setTeamToken] = useState<string | null>(initialStorefrontToken);
   const [activeSection, setActiveSection] = useState<TeamSection>("overview");
+  const [journalMemberId, setJournalMemberId] = useState<number | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Login screen state
@@ -4056,6 +4065,18 @@ export default function TeamPanel({
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
+                              onClick={() => {
+                                setJournalMemberId(m.id);
+                                setActiveSection("journal");
+                              }}
+                              className="px-2 py-1 rounded-md border border-slate-200 text-xs font-medium text-indigo-700 hover:bg-indigo-50 inline-flex items-center gap-1 cursor-pointer"
+                              title="A'zo jurnali va profilini ochish"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                              <span>Jurnal</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => generateTelegramLink(m.id, m.displayName, m.username)}
                               className="px-2 py-1 rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
                               title="Bot ulash havolasini yaratish"
@@ -4199,6 +4220,24 @@ export default function TeamPanel({
               {activeSection === "goals" && renderGoals()}
               {activeSection === "tasks" && renderTasks()}
               {activeSection === "roadmap" && renderRoadmap()}
+              {activeSection === "journal" && (
+                <TeamJournalSection
+                  actor={
+                    authStatus.actor
+                      ? {
+                          memberId: authStatus.actor.memberId,
+                          username: authStatus.actor.username,
+                          displayName: authStatus.actor.displayName,
+                          role: authStatus.actor.role,
+                        }
+                      : null
+                  }
+                  dbConnected={authStatus.dbConnected}
+                  initialMemberId={journalMemberId}
+                  apiFetch={apiFetch}
+                  showToast={showToast}
+                />
+              )}
               {activeSection === "system" && renderSystemPreview()}
               {activeSection === "company" && renderCompany()}
               {activeSection === "team" && renderTeam()}

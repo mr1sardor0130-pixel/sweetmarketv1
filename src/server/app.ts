@@ -93,7 +93,7 @@ import {
   enforceAuthIpLockdown,
   recordFailedAuthAttempt,
 } from "../lib/intrusionDefense.ts";
-import { extractCoordsFromAddress, isValidLatLng } from "../lib/locationGeo.ts";
+import { extractCoordsFromAddress, isValidLatLng, reverseGeocodeUzbekCoords } from "../lib/locationGeo.ts";
 import { getAllValidAuthPayloads } from "../lib/auth.ts";
 import { resolveLegalDocuments } from "../lib/legalDocuments.ts";
 import {
@@ -1995,6 +1995,35 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
     } catch (error) {
       console.error("Checkout preview error:", error);
       res.status(500).json({ error: "Buyurtma hisob-kitobini tayyorlab bo'lmadi." });
+    }
+  });
+
+  // Reverse-geocode GPS coordinates via server (Google Geocoding -> Nominatim -> district fallback)
+  const reverseGeoLimiter = createRateLimiter({
+    name: "location_reverse",
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: "Juda ko‘p joylashuv so‘rovi. Biroz kuting.",
+  });
+  app.get("/api/location/reverse", reverseGeoLimiter, async (req, res) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng ?? req.query.lon);
+      if (!isValidLatLng(lat, lng)) {
+        res.status(400).json({ error: "Noto‘g‘ri GPS koordinatalari." });
+        return;
+      }
+      const geo = await reverseGeocodeUzbekCoords(lat, lng);
+      res.json({
+        latitude: Number(lat.toFixed(6)),
+        longitude: Number(lng.toFixed(6)),
+        formattedAddress: geo.formattedAddress,
+        district: geo.district,
+        source: geo.source,
+      });
+    } catch (error) {
+      console.error("Reverse geocode error:", error);
+      res.status(502).json({ error: "Joylashuv manzilini aniqlab bo‘lmadi." });
     }
   });
 

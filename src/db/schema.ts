@@ -736,6 +736,9 @@ export const teamMembers = pgTable("team_members", {
   title: text("title").notNull().default("Jamoa a'zosi"),
   department: text("department").notNull().default("Boshqaruv"),
   role: text("role").notNull().default("viewer"), // owner | strategist | manager | viewer
+  bio: text("bio"),
+  journalTitle: text("journal_title"),
+  statusNote: text("status_note"),
   passwordHash: text("password_hash"),
   telegramId: text("telegram_id").unique(),
   telegramUsername: text("telegram_username"),
@@ -841,5 +844,21 @@ export const teamCompanyProfile = pgTable("team_company_profile", {
   headquarters: text("headquarters").notNull().default("Toshkent, O'zbekiston"),
   foundedYear: text("founded_year").notNull().default("2026"),
   updatedBy: text("updated_by"),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const teamJournalEntries = pgTable("team_journal_entries", {
+  id: serial("id").primaryKey(),
+  memberId: integer("member_id").references(() => teamMembers.id, { onDelete: "cascade" }),
+  authorUsername: text("author_username").notNull(),
+  authorName: text("author_name").notNull(),
+  authorDepartment: text("author_department").notNull().default("Boshqaruv"),
+  authorRole: text("author_role").notNull().default("viewer"),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  entryDate: text("entry_date").notNull(),
+  category: text("category").notNull().default("update"), // update | decision | blocker | idea | win
+  visibility: text("visibility").notNull().default("team"), // team | private
+  createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

@@ -169,6 +169,8 @@ export interface OrderEntry {
   dateLabel: string;
   image: string;
   deliveryAddress: string;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
   deliverySpeed?: string;
   scheduledDeliveryAt?: string | null;
   pickupBonusAwarded?: number;

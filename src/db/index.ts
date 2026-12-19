@@ -232,6 +232,27 @@ export async function ensureTeamSchema(): Promise<void> {
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS bio TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS journal_title TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS status_note TEXT`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS team_journal_entries (
+      id SERIAL PRIMARY KEY,
+      member_id INTEGER REFERENCES team_members(id) ON DELETE CASCADE,
+      author_username TEXT NOT NULL,
+      author_name TEXT NOT NULL,
+      author_department TEXT NOT NULL DEFAULT 'Boshqaruv',
+      author_role TEXT NOT NULL DEFAULT 'viewer',
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      entry_date TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'update',
+      visibility TEXT NOT NULL DEFAULT 'team',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS idx_team_journal_member_date ON team_journal_entries(member_id, entry_date DESC)`;
 }
 
 export async function ensureDatabaseReady(): Promise<boolean> {

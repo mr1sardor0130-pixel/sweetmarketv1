@@ -25,6 +25,7 @@ import {
   MapPin,
   Megaphone,
   Minus,
+  Navigation,
   Package,
   Paperclip,
   Pencil,
@@ -57,6 +58,12 @@ import {
   UNIFIED_PAYMENT_METHOD,
 } from "../lib/cakeRules";
 import { toSafeHref } from "../lib/safeUrl";
+import {
+  buildGoogleMapsUrl,
+  buildYandexMapsUrl,
+  extractCoordsFromAddress,
+  isValidLatLng,
+} from "../lib/locationGeo";
 import AiCakeStudioWizard from "./AiCakeStudioWizard";
 import BirthdayRemindersCard from "./BirthdayRemindersCard";
 import CakeDesignerPreview from "./CakeDesignerPreview";
@@ -263,6 +270,10 @@ export interface DesktopStorefrontProps {
   deliveryPhone: string;
   setDeliveryPhone: (v: string) => void;
   userAddress: string;
+  userLatitude?: number | null;
+  userLongitude?: number | null;
+  isDetectingGps?: boolean;
+  onDetectGps?: (opts?: { silent?: boolean; force?: boolean }) => void;
   userBirthDate: string;
   favoriteFlavor: string;
   userAvatar: string;
@@ -489,6 +500,10 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     deliveryPhone,
     setDeliveryPhone,
     userAddress,
+    userLatitude = null,
+    userLongitude = null,
+    isDetectingGps = false,
+    onDetectGps,
     userBirthDate,
     favoriteFlavor,
     userAvatar,
@@ -561,6 +576,17 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
       setIsCartDrawerOpen(true);
     }
   }, [openCartSignal]);
+
+  useEffect(() => {
+    if (
+      isCartDrawerOpen &&
+      deliverySpeed !== "pickup" &&
+      !isValidLatLng(userLatitude, userLongitude) &&
+      onDetectGps
+    ) {
+      onDetectGps({ silent: true });
+    }
+  }, [isCartDrawerOpen, deliverySpeed, userLatitude, userLongitude, onDetectGps]);
   const [catalogSort, setCatalogSort] = useState<"default" | "price_asc" | "price_desc" | "rating">("default");
   const [onlySpecialOffers, setOnlySpecialOffers] = useState(false);
   const [partnerTypeFilter, setPartnerTypeFilter] = useState<"all" | "Pishiriqchi" | "Restoran" | "Sexchi">("all");
@@ -791,24 +817,96 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               )}
             </div>
 
-            {/* Delivery Address */}
-            <div className="bg-[#FAF6F0] rounded-xl p-4 border border-[#E6DACB] flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
-                  Yetkazib berish manzili
-                </p>
-                <p className="text-[13.5px] font-semibold text-[#23140B] truncate mt-0.5">
-                  {userAddress}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={openAddressModal}
-                className="text-[12px] font-bold text-[#4B2510] hover:underline shrink-0 cursor-pointer"
-              >
-                O&apos;zgartirish
-              </button>
-            </div>
+            {/* Delivery Address & Live GPS */}
+            {(() => {
+              const hasGps = isValidLatLng(userLatitude, userLongitude);
+              return (
+                <div className="bg-[#FAF6F0] rounded-xl p-4 border border-[#E6DACB] space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B]">
+                          Yetkazib berish manzili
+                        </p>
+                        {isDetectingGps ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>GPS aniqlanmoqda...</span>
+                          </span>
+                        ) : hasGps ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>GPS aniqlandi</span>
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-amber-700">
+                            GPS aniqlanmagan
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[13.5px] font-semibold text-[#23140B] truncate mt-0.5">
+                        {hasGps || userAddress !== "Toshkent sh., Amir Temur ko'chasi 15-uy"
+                          ? userAddress
+                          : "Joylashuv hali belgilanmagan"}
+                      </p>
+                      {hasGps && (
+                        <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-semibold">
+                          <span className="font-mono text-[#6E5647] tabular-nums">
+                            {Number(userLatitude).toFixed(5)}, {Number(userLongitude).toFixed(5)}
+                          </span>
+                          <a
+                            href={buildGoogleMapsUrl(Number(userLatitude), Number(userLongitude))}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-emerald-700 hover:underline inline-flex items-center gap-0.5"
+                          >
+                            <span>Google Maps</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                          <a
+                            href={buildYandexMapsUrl(Number(userLatitude), Number(userLongitude))}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-indigo-700 hover:underline inline-flex items-center gap-0.5"
+                          >
+                            <span>Yandex</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openAddressModal}
+                      className="text-[12px] font-bold text-[#4B2510] hover:underline shrink-0 cursor-pointer"
+                    >
+                      Xarita
+                    </button>
+                  </div>
+                  {onDetectGps && (
+                    <button
+                      type="button"
+                      disabled={isDetectingGps}
+                      onClick={() => onDetectGps({ force: true })}
+                      className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11.5px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
+                    >
+                      {isDetectingGps ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Navigation className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isDetectingGps
+                          ? "GPS aniqlanmoqda..."
+                          : hasGps
+                          ? "GPS joylashuvni yangilash"
+                          : "Hozirgi GPS joylashuvni aniqlash"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Required Active Delivery Phone Number */}
             <div className="bg-[#FAF6F0] rounded-xl p-4 border border-[#E6DACB] space-y-2">
@@ -3246,6 +3344,43 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                               <p className="text-[12.5px] text-[#6E5647] mt-1 truncate">
                                 {ord.deliveryAddress}
                               </p>
+                              {(() => {
+                                const ordCoords = isValidLatLng(
+                                  ord.deliveryLatitude,
+                                  ord.deliveryLongitude
+                                )
+                                  ? {
+                                      latitude: Number(ord.deliveryLatitude),
+                                      longitude: Number(ord.deliveryLongitude),
+                                    }
+                                  : extractCoordsFromAddress(ord.deliveryAddress);
+                                if (!ordCoords) return null;
+                                return (
+                                  <div className="flex flex-wrap items-center gap-2.5 mt-1 text-[11px] font-semibold">
+                                    <span className="font-mono text-[#6E5647] tabular-nums">
+                                      GPS: {ordCoords.latitude.toFixed(5)}, {ordCoords.longitude.toFixed(5)}
+                                    </span>
+                                    <a
+                                      href={buildGoogleMapsUrl(ordCoords.latitude, ordCoords.longitude)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-emerald-700 hover:underline inline-flex items-center gap-0.5"
+                                    >
+                                      <span>Google Maps</span>
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                    <a
+                                      href={buildYandexMapsUrl(ordCoords.latitude, ordCoords.longitude)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-indigo-700 hover:underline inline-flex items-center gap-0.5"
+                                    >
+                                      <span>Yandex</span>
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                  </div>
+                                );
+                              })()}
                               {ord.scheduledDeliveryAt && (
                                 <p className="text-[12px] text-amber-800 font-semibold mt-1">
                                   Belgilangan vaqt: {ord.scheduledDeliveryAt}

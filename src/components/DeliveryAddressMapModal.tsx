@@ -63,6 +63,8 @@ export default function DeliveryAddressMapModal({
   const [landmarkNote, setLandmarkNote] = useState<string>("");
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [gpsLoading, setGpsLoading] = useState<boolean>(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -87,9 +89,59 @@ export default function DeliveryAddressMapModal({
       }
     }
     const cleaned = initialAddress.replace(/\s*\[-?\d{1,3}\.\d+,\s*-?\d{1,3}\.\d+\]\s*$/, "").trim();
-    setStreetAddress(cleaned || "Toshkent sh., Amir Temur xiyoboni");
+    const isDefaultPlaceholder =
+      cleaned === "Toshkent sh., Amir Temur ko'chasi 15-uy" ||
+      cleaned === "Toshkent sh., Amir Temur xiyoboni";
+    setStreetAddress(
+      isDefaultPlaceholder && initialLatitude == null && initialLongitude == null
+        ? ""
+        : cleaned
+    );
     setStatusNote(null);
+    setGpsError(null);
   }, [isOpen, initialAddress, initialLatitude, initialLongitude]);
+
+  const handleQuickGps = () => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGpsError("Brauzeringizda GPS aniqlash qo‘llab-quvvatlanmaydi.");
+      return;
+    }
+    setGpsLoading(true);
+    setGpsError(null);
+    setStatusNote(null);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        setPinLat(lat);
+        setPinLng(lng);
+        try {
+          const resp = await fetch(`/api/location/reverse?lat=${lat}&lng=${lng}`);
+          if (resp.ok) {
+            const data = (await resp.json()) as { formattedAddress?: string; district?: string };
+            const cleanAddr = String(data.formattedAddress || "")
+              .replace(/\s*\[-?\d{1,3}\.\d+,\s*-?\d{1,3}\.\d+\]\s*$/, "")
+              .trim();
+            if (cleanAddr) {
+              setStreetAddress(cleanAddr.slice(0, 140));
+            }
+            setStatusNote(`GPS aniqlandi ✓ (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
+          } else {
+            setStatusNote(`GPS nuqta belgilandi ✓ (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
+          }
+        } catch {
+          setStatusNote(`GPS nuqta belgilandi ✓ (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
+        } finally {
+          setGpsLoading(false);
+        }
+      },
+      () => {
+        setGpsLoading(false);
+        setGpsError("GPS ruxsati berilmadi. Brauzer ruxsatini yoqing yoki xaritadan nuqta tanlang.");
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+    );
+  };
 
   if (!isOpen) return null;
 
@@ -152,6 +204,28 @@ export default function DeliveryAddressMapModal({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* One-Tap GPS Button */}
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={gpsLoading}
+            onClick={handleQuickGps}
+            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition shadow-xs"
+          >
+            {gpsLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Navigation className="w-4 h-4" />
+            )}
+            <span>{gpsLoading ? "GPS aniqlanmoqda..." : "Hozirgi GPS joylashuvimni aniqlash"}</span>
+          </button>
+          {gpsError && (
+            <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+              {gpsError}
+            </p>
+          )}
         </div>
 
         {/* District Quick Chips (1-line horizontal scroll) */}

@@ -26,6 +26,7 @@ import {
   LogOut,
   MapPin,
   Minus,
+  Navigation,
   Package,
   PackageOpen,
   Paperclip,
@@ -80,6 +81,12 @@ import {
 } from "./lib/securityLockdownClient";
 import { downloadOfficialReceiptPdf } from "./lib/receiptPdf";
 import { toSafeHref } from "./lib/safeUrl";
+import {
+  buildGoogleMapsUrl,
+  buildYandexMapsUrl,
+  extractCoordsFromAddress,
+  isValidLatLng,
+} from "./lib/locationGeo";
 import {
   applyPageSeo,
   buildAiCakeStudioJsonLd,
@@ -427,9 +434,13 @@ export default function App() {
   const [userName, setUserName] = useState<string>("Mehmon");
   const [userPhone, setUserPhone] = useState<string>("Kiritilmagan");
   const [deliveryPhone, setDeliveryPhone] = useState<string>("");
-  const [userAddress, setUserAddress] = useState<string>("Toshkent sh., Amir Temur ko'chasi 15-uy");
+  const DEFAULT_PLACEHOLDER_ADDRESS = "Toshkent sh., Amir Temur ko'chasi 15-uy";
+  const [userAddress, setUserAddress] = useState<string>(DEFAULT_PLACEHOLDER_ADDRESS);
   const [userLatitude, setUserLatitude] = useState<number | null>(null);
   const [userLongitude, setUserLongitude] = useState<number | null>(null);
+  const [isDetectingGps, setIsDetectingGps] = useState<boolean>(false);
+  const autoGpsAttemptedRef = useRef<boolean>(false);
+  const gpsInFlightRef = useRef<boolean>(false);
   const [userBirthDate, setUserBirthDate] = useState<string>("");
   const [favoriteFlavor, setFavoriteFlavor] = useState<string>("Belgiya shokoladi");
   const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(false);
@@ -1248,6 +1259,14 @@ export default function App() {
                 : "Bugun",
               image: parsedItems[0]?.image || DEFAULT_FOOD_IMAGE,
               deliveryAddress: o.deliveryAddress || userAddress,
+              deliveryLatitude:
+                typeof o.deliveryLatitude === "number" && Number.isFinite(o.deliveryLatitude)
+                  ? o.deliveryLatitude
+                  : null,
+              deliveryLongitude:
+                typeof o.deliveryLongitude === "number" && Number.isFinite(o.deliveryLongitude)
+                  ? o.deliveryLongitude
+                  : null,
               paymentMethod: normalizeOnlinePaymentMethod(o.paymentMethod),
               paymentStatus: o.paymentStatus || "pending",
               tolovgoOrderId: o.tolovgoOrderId || null,
@@ -1471,6 +1490,14 @@ export default function App() {
                 : "Bugun",
               image: parsedItems[0]?.image || DEFAULT_FOOD_IMAGE,
               deliveryAddress: o.deliveryAddress || userAddress,
+              deliveryLatitude:
+                typeof o.deliveryLatitude === "number" && Number.isFinite(o.deliveryLatitude)
+                  ? o.deliveryLatitude
+                  : null,
+              deliveryLongitude:
+                typeof o.deliveryLongitude === "number" && Number.isFinite(o.deliveryLongitude)
+                  ? o.deliveryLongitude
+                  : null,
               paymentMethod: normalizeOnlinePaymentMethod(o.paymentMethod),
               paymentStatus: o.paymentStatus || "pending",
               tolovgoOrderId: o.tolovgoOrderId || null,
@@ -2656,6 +2683,97 @@ export default function App() {
     }
   };
 
+  const detectCurrentGpsLocation = async (options?: { silent?: boolean; force?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    const force = Boolean(options?.force);
+    if (gpsInFlightRef.current) return;
+    if (!force && isValidLatLng(userLatitude, userLongitude)) return;
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      if (!silent) {
+        showToastMsg("Brauzeringizda GPS aniqlash qo'llab-quvvatlanmaydi.");
+      }
+      return;
+    }
+
+    gpsInFlightRef.current = true;
+    setIsDetectingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        let nextAddr = `GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+        try {
+          const resp = await fetch(`/api/location/reverse?lat=${lat}&lng=${lng}`);
+          if (resp.ok) {
+            const data = (await resp.json()) as { formattedAddress?: string };
+            if (data.formattedAddress && data.formattedAddress.trim()) {
+              nextAddr = data.formattedAddress.trim();
+            }
+          }
+        } catch {
+          // Keep compact GPS coordinate label cleanly
+        }
+        setUserLatitude(lat);
+        setUserLongitude(lng);
+        setUserAddress(nextAddr);
+        setIsDetectingGps(false);
+        gpsInFlightRef.current = false;
+
+        if (authTokenRef.current || hasCookieSessionRef.current || !silent) {
+          void patchProfileFields({
+            address: nextAddr,
+            latitude: lat,
+            longitude: lng,
+          });
+        }
+        if (!silent) {
+          showToastMsg("GPS joylashuvingiz aniqlandi va saqlandi!");
+        }
+      },
+      () => {
+        setIsDetectingGps(false);
+        gpsInFlightRef.current = false;
+        if (!silent) {
+          showToastMsg(
+            "GPS ruxsati berilmadi. Brauzer ruxsatini yoqing yoki xaritadan nuqtani belgilang."
+          );
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  };
+
+  // Silently grab GPS on initial load ONLY if browser permission is already granted
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !navigator.permissions?.query) return;
+    navigator.permissions
+      .query({ name: "geolocation" as PermissionName })
+      .then((status) => {
+        if (
+          status.state === "granted" &&
+          !isValidLatLng(userLatitude, userLongitude) &&
+          !autoGpsAttemptedRef.current
+        ) {
+          autoGpsAttemptedRef.current = true;
+          void detectCurrentGpsLocation({ silent: true });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Automatically request GPS when user opens the Cart / Checkout tab without coordinates
+  useEffect(() => {
+    if (
+      activeTab === "cart" &&
+      deliverySpeed !== "pickup" &&
+      !isValidLatLng(userLatitude, userLongitude) &&
+      !autoGpsAttemptedRef.current
+    ) {
+      autoGpsAttemptedRef.current = true;
+      void detectCurrentGpsLocation({ silent: true });
+    }
+  }, [activeTab, deliverySpeed, userLatitude, userLongitude]);
+
   // Sync authoritative checkout preview (delivery, service, bonus, server promo) whenever cart/promo changes
   useEffect(() => {
     if (cartItemsList.length === 0) {
@@ -3384,6 +3502,16 @@ export default function App() {
       return;
     }
 
+    if (
+      deliverySpeed !== "pickup" &&
+      !isValidLatLng(userLatitude, userLongitude) &&
+      (!userAddress.trim() || userAddress.trim() === DEFAULT_PLACEHOLDER_ADDRESS)
+    ) {
+      showToastMsg("Buyurtma uchun GPS joylashuvingizni aniqlang yoki xaritadan manzilni belgilang.");
+      setShowAddressModal(true);
+      return;
+    }
+
     if (cakeInscription.trim()) {
       const check = validateConfectioneryPrompt({ inscriptionText: cakeInscription });
       if (!check.ok) {
@@ -3494,6 +3622,16 @@ export default function App() {
             dateLabel: "Hozirgina",
             image: leadImage,
             deliveryAddress: data.order.deliveryAddress || userAddress,
+            deliveryLatitude:
+              typeof data.order.deliveryLatitude === "number" &&
+              Number.isFinite(data.order.deliveryLatitude)
+                ? data.order.deliveryLatitude
+                : userLatitude,
+            deliveryLongitude:
+              typeof data.order.deliveryLongitude === "number" &&
+              Number.isFinite(data.order.deliveryLongitude)
+                ? data.order.deliveryLongitude
+                : userLongitude,
             paymentMethod: data.order.paymentMethod || normalizeOnlinePaymentMethod(paymentMethod),
             paymentStatus: data.order.paymentStatus || "paid",
             tolovgoOrderId: data.order.tolovgoOrderId || null,
@@ -4630,6 +4768,10 @@ export default function App() {
           deliveryPhone={deliveryPhone}
           setDeliveryPhone={setDeliveryPhone}
           userAddress={userAddress}
+          userLatitude={userLatitude}
+          userLongitude={userLongitude}
+          isDetectingGps={isDetectingGps}
+          onDetectGps={(opts) => void detectCurrentGpsLocation(opts)}
           userBirthDate={userBirthDate}
           favoriteFlavor={favoriteFlavor}
           userAvatar={userAvatar}
@@ -4746,9 +4888,24 @@ export default function App() {
                   onClick={() => setShowAddressModal(true)}
                   className="mt-1 inline-flex items-center gap-1 text-left hover:opacity-85 transition cursor-pointer max-w-full"
                 >
-                  <MapPin className="w-3 h-3 text-[#F5C29A] shrink-0" />
+                  {isDetectingGps ? (
+                    <Loader2 className="w-3 h-3 text-amber-200 animate-spin shrink-0" />
+                  ) : (
+                    <MapPin
+                      className={`w-3 h-3 shrink-0 ${
+                        isValidLatLng(userLatitude, userLongitude)
+                          ? "text-emerald-300"
+                          : "text-[#F5C29A]"
+                      }`}
+                    />
+                  )}
                   <span className="text-[11px] font-semibold text-amber-100/90 truncate">
-                    {userAddress}
+                    {isDetectingGps
+                      ? "GPS aniqlanmoqda..."
+                      : isValidLatLng(userLatitude, userLongitude) ||
+                        userAddress !== DEFAULT_PLACEHOLDER_ADDRESS
+                      ? userAddress
+                      : "GPS joylashuvni belgilash"}
                   </span>
                 </button>
               </div>
@@ -6258,24 +6415,114 @@ export default function App() {
 
                   {/* Delivery Address & Payment Quick Card */}
                   <div className="bg-white rounded-[24px] p-4 border border-[#EADBC9] shadow-xs space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                          <MapPin className="w-4 h-4" />
+                    {(() => {
+                      const hasGps = isValidLatLng(userLatitude, userLongitude);
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                              <div
+                                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                                  hasGps
+                                    ? "bg-emerald-50 text-emerald-600"
+                                    : "bg-amber-50 text-amber-700"
+                                }`}
+                              >
+                                {isDetectingGps ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <MapPin className="w-4 h-4" />
+                                )}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">
+                                    Yetkazib berish manzili
+                                  </p>
+                                  {isDetectingGps ? (
+                                    <span className="text-[9px] font-extrabold text-amber-700">
+                                      GPS aniqlanmoqda...
+                                    </span>
+                                  ) : hasGps ? (
+                                    <span className="text-[9px] font-extrabold text-emerald-700 inline-flex items-center gap-0.5">
+                                      <CheckCircle2 className="w-2.5 h-2.5" />
+                                      <span>GPS aniqlandi</span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] font-extrabold text-amber-700">
+                                      GPS kutilmoqda
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs font-bold text-gray-800 truncate mt-0.5">
+                                  {hasGps || userAddress !== DEFAULT_PLACEHOLDER_ADDRESS
+                                    ? userAddress
+                                    : "Joylashuv hali belgilanmagan"}
+                                </p>
+                                {hasGps && (
+                                  <div className="flex flex-wrap items-center gap-2 mt-1 text-[10px] font-bold">
+                                    <span className="font-mono text-gray-500 tabular-nums">
+                                      {Number(userLatitude).toFixed(5)},{" "}
+                                      {Number(userLongitude).toFixed(5)}
+                                    </span>
+                                    <a
+                                      href={buildGoogleMapsUrl(
+                                        Number(userLatitude),
+                                        Number(userLongitude)
+                                      )}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-emerald-700 hover:underline inline-flex items-center gap-0.5"
+                                    >
+                                      <span>Google</span>
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                    <a
+                                      href={buildYandexMapsUrl(
+                                        Number(userLatitude),
+                                        Number(userLongitude)
+                                      )}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-indigo-700 hover:underline inline-flex items-center gap-0.5"
+                                    >
+                                      <span>Yandex</span>
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setShowAddressModal(true)}
+                              className="text-[11px] font-extrabold text-[#6F3A17] bg-amber-50 hover:bg-amber-100 px-2.5 py-1 rounded-xl shrink-0 cursor-pointer transition"
+                            >
+                              Xarita
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isDetectingGps}
+                            onClick={() => void detectCurrentGpsLocation({ force: true })}
+                            className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
+                          >
+                            {isDetectingGps ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Navigation className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {isDetectingGps
+                                ? "GPS aniqlanmoqda..."
+                                : hasGps
+                                ? "GPS joylashuvni yangilash"
+                                : "Hozirgi GPS joylashuvni aniqlash"}
+                            </span>
+                          </button>
                         </div>
-                        <div className="min-w-0">
-                          <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Yetkazib berish manzili</p>
-                          <p className="text-xs font-bold text-gray-800 truncate">{userAddress}</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowAddressModal(true)}
-                        className="text-[11px] font-extrabold text-[#6F3A17] bg-amber-50 hover:bg-amber-100 px-2.5 py-1 rounded-xl shrink-0 cursor-pointer transition"
-                      >
-                        O'zgartirish
-                      </button>
-                    </div>
+                      );
+                    })()}
 
                     {/* Working Delivery Phone Number (Required at Checkout) */}
                     <div className="border-t border-gray-100 pt-3 space-y-1.5">
@@ -6972,6 +7219,49 @@ export default function App() {
                                 <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
                                 <span className="truncate">{ord.deliveryAddress}</span>
                               </p>
+                              {(() => {
+                                const ordCoords = isValidLatLng(
+                                  ord.deliveryLatitude,
+                                  ord.deliveryLongitude
+                                )
+                                  ? {
+                                      latitude: Number(ord.deliveryLatitude),
+                                      longitude: Number(ord.deliveryLongitude),
+                                    }
+                                  : extractCoordsFromAddress(ord.deliveryAddress);
+                                if (!ordCoords) return null;
+                                return (
+                                  <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[10px] font-bold">
+                                    <span className="font-mono text-gray-500 tabular-nums">
+                                      {ordCoords.latitude.toFixed(5)}, {ordCoords.longitude.toFixed(5)}
+                                    </span>
+                                    <a
+                                      href={buildGoogleMapsUrl(
+                                        ordCoords.latitude,
+                                        ordCoords.longitude
+                                      )}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-emerald-700 hover:underline inline-flex items-center gap-0.5"
+                                    >
+                                      <span>Google Maps</span>
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                    <a
+                                      href={buildYandexMapsUrl(
+                                        ordCoords.latitude,
+                                        ordCoords.longitude
+                                      )}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-indigo-700 hover:underline inline-flex items-center gap-0.5"
+                                    >
+                                      <span>Yandex</span>
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                  </div>
+                                );
+                              })()}
                               {ord.scheduledDeliveryAt && (
                                 <p className="text-[10px] text-amber-800 font-semibold mt-0.5 flex items-center gap-1">
                                   <Calendar className="w-3 h-3 shrink-0" />

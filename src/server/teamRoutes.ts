@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { Router, type NextFunction, type Response } from "express";
-import { and, desc, eq, ilike, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
 import {
   ensureDatabaseReady,
   ensureTeamSchema,
@@ -21,6 +21,7 @@ import {
   teamAuthSessions,
   teamCompanyProfile,
   teamGoals,
+  teamJournalEntries,
   teamMembers,
   teamPlans,
   teamTasks,
@@ -192,6 +193,9 @@ function sanitizeTeamMember(m: typeof teamMembers.$inferSelect) {
     title: m.title,
     department: m.department,
     role: m.role as TeamRole,
+    bio: m.bio || null,
+    journalTitle: m.journalTitle || null,
+    statusNote: m.statusNote || null,
     telegramId: m.telegramId,
     telegramUsername: m.telegramUsername,
     pendingTelegramUsername: m.pendingTelegramUsername,
@@ -1796,6 +1800,301 @@ export function createTeamRouter() {
     } catch (err) {
       console.error("team member delete error:", err);
       res.status(500).json({ error: "Xodimni o'chirib bo'lmadi." });
+    }
+  });
+
+  // ============================================================
+  // TEAM MEMBER SELF-PROFILE & SHORT JOURNALS
+  // ============================================================
+  const JOURNAL_CATEGORIES = new Set(["update", "decision", "blocker", "idea", "win"]);
+  const JOURNAL_VISIBILITIES = new Set(["team", "private"]);
+
+  router.patch("/me/profile", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const actor = req.teamActor!;
+      if (!actor.memberId) {
+        return res.status(400).json({
+          error:
+            "Bu hisob tizim admini (Master Admin) sessiyasi. O'zingizga shaxsiy profil ochish uchun Jamoa bo'limida a'zo yarating.",
+        });
+      }
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      if (typeof req.body?.displayName === "string" && req.body.displayName.trim()) {
+        patch.displayName = req.body.displayName.trim().slice(0, 80);
+      }
+      if (typeof req.body?.title === "string") {
+        patch.title = (req.body.title.trim() || "Jamoa a'zosi").slice(0, 80);
+      }
+      if (typeof req.body?.department === "string") {
+        patch.department = (req.body.department.trim() || "Boshqaruv").slice(0, 60);
+      }
+      if (req.body?.bio !== undefined) {
+        patch.bio =
+          typeof req.body.bio === "string" && req.body.bio.trim()
+            ? req.body.bio.trim().slice(0, 400)
+            : null;
+      }
+      if (req.body?.journalTitle !== undefined) {
+        patch.journalTitle =
+          typeof req.body.journalTitle === "string" && req.body.journalTitle.trim()
+            ? req.body.journalTitle.trim().slice(0, 100)
+            : null;
+      }
+      if (req.body?.statusNote !== undefined) {
+        patch.statusNote =
+          typeof req.body.statusNote === "string" && req.body.statusNote.trim()
+            ? req.body.statusNote.trim().slice(0, 120)
+            : null;
+      }
+
+      const updated = await getDb()
+        .update(teamMembers)
+        .set(patch)
+        .where(eq(teamMembers.id, actor.memberId))
+        .returning();
+
+      if (!updated.length) {
+        return res.status(404).json({ error: "Profil topilmadi." });
+      }
+      await logTeamAudit(actor, "team_profile_updated", "team_members", actor.memberId);
+      res.json({ member: sanitizeTeamMember(updated[0]) });
+    } catch (err) {
+      console.error("team me profile update error:", err);
+      res.status(500).json({ error: "Profilni saqlab bo'lmadi." });
+    }
+  });
+
+  router.get("/journals", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!isDatabaseConfigured()) {
+        return res.json({ entries: [], memberProfiles: [], dbConnected: false });
+      }
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+      const actor = req.teamActor!;
+
+      const filterMemberIdRaw = req.query.memberId ? Number(req.query.memberId) : null;
+      const filterCategory =
+        typeof req.query.category === "string" && JOURNAL_CATEGORIES.has(req.query.category)
+          ? req.query.category
+          : null;
+      const searchQ = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
+
+      const [memberRows, rawEntries] = await Promise.all([
+        db.select().from(teamMembers).orderBy(teamMembers.id),
+        db
+          .select()
+          .from(teamJournalEntries)
+          .where(
+            actor.memberId
+              ? or(
+                  eq(teamJournalEntries.visibility, "team"),
+                  eq(teamJournalEntries.memberId, actor.memberId)
+                )
+              : or(
+                  eq(teamJournalEntries.visibility, "team"),
+                  eq(teamJournalEntries.authorUsername, actor.username)
+                )
+          )
+          .orderBy(desc(teamJournalEntries.entryDate), desc(teamJournalEntries.createdAt))
+          .limit(200),
+      ]);
+
+      const countsByMember = new Map<number, number>();
+      for (const entry of rawEntries) {
+        if (entry.memberId) {
+          countsByMember.set(entry.memberId, (countsByMember.get(entry.memberId) || 0) + 1);
+        }
+      }
+
+      const entries = rawEntries.filter((entry) => {
+        if (filterMemberIdRaw && Number.isInteger(filterMemberIdRaw) && filterMemberIdRaw > 0) {
+          if (entry.memberId !== filterMemberIdRaw) return false;
+        }
+        if (filterCategory && entry.category !== filterCategory) return false;
+        if (searchQ) {
+          const hay = `${entry.title} ${entry.body} ${entry.authorName} ${entry.authorDepartment}`.toLowerCase();
+          if (!hay.includes(searchQ)) return false;
+        }
+        return true;
+      });
+
+      const memberProfiles = memberRows.map((m) => ({
+        ...sanitizeTeamMember(m),
+        entryCount: countsByMember.get(m.id) || 0,
+      }));
+
+      res.json({ entries, memberProfiles, dbConnected: true });
+    } catch (err) {
+      console.error("team journals list error:", err);
+      res.status(500).json({ error: "Jurnallarni yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/journals", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const actor = req.teamActor!;
+      const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 140) : "";
+      const body = typeof req.body?.body === "string" ? req.body.body.trim().slice(0, 2000) : "";
+      if (!title || !body) {
+        return res.status(400).json({ error: "Sarlavha va qisqa yozuv matnini kiriting." });
+      }
+      const rawCat = typeof req.body?.category === "string" ? req.body.category.trim() : "update";
+      const category = JOURNAL_CATEGORIES.has(rawCat) ? rawCat : "update";
+      const rawVis = typeof req.body?.visibility === "string" ? req.body.visibility.trim() : "team";
+      const visibility = JOURNAL_VISIBILITIES.has(rawVis) ? rawVis : "team";
+      const rawDate = typeof req.body?.entryDate === "string" ? req.body.entryDate.trim() : "";
+      const entryDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+        ? rawDate
+        : new Date().toISOString().slice(0, 10);
+
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+
+      let authorDepartment = "Boshqaruv";
+      if (actor.memberId) {
+        const mRows = await db
+          .select({ department: teamMembers.department })
+          .from(teamMembers)
+          .where(eq(teamMembers.id, actor.memberId))
+          .limit(1);
+        if (mRows[0]?.department) authorDepartment = mRows[0].department;
+      }
+
+      const inserted = await db
+        .insert(teamJournalEntries)
+        .values({
+          memberId: actor.memberId || null,
+          authorUsername: actor.username,
+          authorName: actor.displayName,
+          authorDepartment,
+          authorRole: actor.role,
+          title,
+          body,
+          entryDate,
+          category,
+          visibility,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .returning();
+
+      await logTeamAudit(actor, "team_journal_created", "team_journal_entries", inserted[0].id, title);
+      res.status(201).json({ entry: inserted[0] });
+    } catch (err) {
+      console.error("team journal create error:", err);
+      res.status(500).json({ error: "Jurnal yozuvini saqlab bo'lmadi." });
+    }
+  });
+
+  router.patch("/journals/:id", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID noto'g'ri." });
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+      const actor = req.teamActor!;
+
+      const existing = await db
+        .select()
+        .from(teamJournalEntries)
+        .where(eq(teamJournalEntries.id, id))
+        .limit(1);
+      if (!existing.length) return res.status(404).json({ error: "Yozuv topilmadi." });
+      const row = existing[0];
+      const isAuthor = actor.memberId
+        ? row.memberId === actor.memberId
+        : row.authorUsername === actor.username;
+      if (!isAuthor && !(actor.role === "owner" && row.visibility === "team")) {
+        return res.status(403).json({ error: "Faqat muallif o'z yozuvini tahrirlashi mumkin." });
+      }
+
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      if (typeof req.body?.title === "string" && req.body.title.trim()) {
+        patch.title = req.body.title.trim().slice(0, 140);
+      }
+      if (typeof req.body?.body === "string" && req.body.body.trim()) {
+        patch.body = req.body.body.trim().slice(0, 2000);
+      }
+      if (typeof req.body?.category === "string" && JOURNAL_CATEGORIES.has(req.body.category)) {
+        patch.category = req.body.category;
+      }
+      if (
+        typeof req.body?.visibility === "string" &&
+        JOURNAL_VISIBILITIES.has(req.body.visibility) &&
+        isAuthor
+      ) {
+        patch.visibility = req.body.visibility;
+      }
+      if (typeof req.body?.entryDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.body.entryDate)) {
+        patch.entryDate = req.body.entryDate;
+      }
+
+      const updated = await db
+        .update(teamJournalEntries)
+        .set(patch)
+        .where(eq(teamJournalEntries.id, id))
+        .returning();
+
+      res.json({ entry: updated[0] });
+    } catch (err) {
+      console.error("team journal update error:", err);
+      res.status(500).json({ error: "Yozuvni yangilab bo'lmadi." });
+    }
+  });
+
+  router.delete("/journals/:id", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID noto'g'ri." });
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+      const actor = req.teamActor!;
+
+      const existing = await db
+        .select()
+        .from(teamJournalEntries)
+        .where(eq(teamJournalEntries.id, id))
+        .limit(1);
+      if (!existing.length) return res.status(404).json({ error: "Yozuv topilmadi." });
+      const row = existing[0];
+      const isAuthor = actor.memberId
+        ? row.memberId === actor.memberId
+        : row.authorUsername === actor.username;
+      if (!isAuthor && !(actor.role === "owner" && row.visibility === "team")) {
+        return res.status(403).json({ error: "Faqat muallif o'z yozuvini o'chirishi mumkin." });
+      }
+
+      await db.delete(teamJournalEntries).where(eq(teamJournalEntries.id, id));
+      await logTeamAudit(actor, "team_journal_deleted", "team_journal_entries", id);
+      res.json({ deleted: true });
+    } catch (err) {
+      console.error("team journal delete error:", err);
+      res.status(500).json({ error: "Yozuvni o'chirib bo'lmadi." });
     }
   });
 
