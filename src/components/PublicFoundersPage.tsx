@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import heroArchitectureImg from "../assets/images/wentric_architecture_hero_1797715476923.jpg";
 import GroupMemberDashboard from "./GroupMemberDashboard";
+import { applyPageSeo, buildGroupJsonLd, clampSeoText } from "../lib/seoClient";
 
 export interface PublicCompany {
   companyName: string;
@@ -544,12 +545,75 @@ export default function PublicFoundersPage({
   }, [username, refreshTick]);
 
   useEffect(() => {
+    const companyName = company.companyName || "Wentric";
     if (username && activeMember) {
-      document.title = `${activeMember.displayName} — ${company.companyName}`;
+      const pagePath = `/group/${encodeURIComponent(activeMember.username)}`;
+      const title = clampSeoText(
+        `${activeMember.displayName} – ${activeMember.title} | ${companyName}`,
+        60
+      );
+      const description = clampSeoText(
+        activeMember.bio ||
+          `${activeMember.displayName} — ${companyName} jamoasi a'zosi (${activeMember.department}).`,
+        160
+      );
+      applyPageSeo({
+        title,
+        description,
+        canonicalPath: pagePath,
+        keywords: `${companyName}, ${activeMember.displayName}, ${activeMember.title}, SweetMarket jamoa`,
+        ogType: "profile",
+        imageUrl: activeMember.avatarUrl,
+        jsonLd: buildGroupJsonLd({
+          companyName,
+          description,
+          member: activeMember,
+        }),
+      });
+    } else if (username && error) {
+      applyPageSeo({
+        title: clampSeoText(`Jamoa a'zosi topilmadi | ${companyName}`, 60),
+        description: clampSeoText(
+          `${companyName} bosh kompaniyasi va ${company.subsidiaryName} jamoasi rasmiy sahifasi.`,
+          160
+        ),
+        canonicalPath: "/group",
+        robots: "noindex, follow",
+        jsonLd: buildGroupJsonLd({ companyName }),
+      });
     } else {
-      document.title = `${company.companyName} — ${company.subsidiaryName}`;
+      const title = clampSeoText(`${companyName} — ${company.subsidiaryName} Jamoasi`, 60);
+      const description = clampSeoText(
+        company.description ||
+          `${companyName} bosh kompaniyasi, ${company.subsidiaryName} yo'nalishi, jamoa, tariflar, yangiliklar va rasmiy aloqa sahifasi.`,
+        160
+      );
+      applyPageSeo({
+        title,
+        description,
+        canonicalPath: username ? `/group/${encodeURIComponent(username)}` : "/group",
+        keywords: `${companyName}, ${company.subsidiaryName}, jamoa, tariflar, aloqa`,
+        ogType: "website",
+        jsonLd: buildGroupJsonLd({
+          companyName,
+          description,
+          members: members.map((m) => ({
+            username: m.username,
+            displayName: m.displayName,
+            title: m.title,
+          })),
+        }),
+      });
     }
-  }, [activeMember, company.companyName, company.subsidiaryName, username]);
+  }, [
+    activeMember,
+    company.companyName,
+    company.description,
+    company.subsidiaryName,
+    error,
+    members,
+    username,
+  ]);
 
   const copyShareUrl = (path: string) => {
     const full = `${window.location.origin}${path}`;
@@ -710,26 +774,34 @@ export default function PublicFoundersPage({
               <p className="text-sm text-[#57534E] leading-relaxed">
                 {error || "Bu profil mavjud emas yoki egasi tomonidan yashirilgan."}
               </p>
-              <button
-                type="button"
-                onClick={() => onNavigateGroup(null)}
+              <a
+                href="/group"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  onNavigateGroup(null);
+                }}
                 className="px-5 py-2.5 bg-[#141413] text-[#F8F6F2] text-xs font-medium inline-flex items-center gap-2 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>{company.companyName} sahifasiga qaytish</span>
-              </button>
+              </a>
             </div>
           ) : (
             <div className="max-w-5xl mx-auto px-5 sm:px-8 py-12 sm:py-16 space-y-16">
               <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E5E0D8] pb-5">
-                <button
-                  type="button"
-                  onClick={() => onNavigateGroup(null)}
+                <a
+                  href="/group"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    onNavigateGroup(null);
+                  }}
                   className="text-xs font-medium text-[#57534E] hover:text-[#141413] inline-flex items-center gap-2 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>{company.companyName} jamoasi</span>
-                </button>
+                </a>
                 <button
                   type="button"
                   onClick={() => copyShareUrl(`/group/${activeMember.username}`)}
@@ -1156,14 +1228,18 @@ export default function PublicFoundersPage({
                             <span className="text-xs font-mono-num text-[#78716C]">
                               /group/{m.username}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => onNavigateGroup(m.username)}
+                            <a
+                              href={`/group/${encodeURIComponent(m.username)}`}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                                e.preventDefault();
+                                onNavigateGroup(m.username);
+                              }}
                               className="text-xs font-medium text-[#141413] hover:text-[#7C6238] inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <span>Sahifasi</span>
                               <ArrowUpRight className="w-3.5 h-3.5" />
-                            </button>
+                            </a>
                           </div>
                         </div>
                       </article>
@@ -1496,13 +1572,17 @@ export default function PublicFoundersPage({
           </div>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
             <span className="font-mono-num">{company.domain}</span>
-            <button
-              type="button"
-              onClick={onBackToMarket}
+            <a
+              href="/"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onBackToMarket();
+              }}
               className="hover:text-[#141413] font-mono-num cursor-pointer"
             >
               {company.subsidiaryDomain}
-            </button>
+            </a>
           </div>
         </div>
       </footer>

@@ -2027,7 +2027,7 @@ export default function App() {
 
   // Dynamic Client-Side SEO Metadata & Schema.org JSON-LD Synchronization
   useEffect(() => {
-    if (isPartnerApplyRoute || legalRoute) return;
+    if (isPartnerApplyRoute || legalRoute || isGroupMode) return;
 
     if (isAdminMode) {
       applyPageSeo({
@@ -8680,12 +8680,23 @@ export default function App() {
 
               {/* Quiet Partner Onboarding & Legal Links at bottom */}
               <div className="text-center pt-1 space-y-2">
-                <div>
+                <div className="flex items-center justify-center flex-wrap gap-4 text-[11px]">
                   <a
                     href="/hamkor-bolish"
-                    className="text-[11px] font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2"
+                    className="font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2"
                   >
                     Hamkor bo&apos;ling (Qandolatxonalar uchun)
+                  </a>
+                  <a
+                    href="/group"
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      openGroupPage(null);
+                    }}
+                    className="font-semibold text-[#6E5647] hover:text-[#5B2E10] underline underline-offset-2"
+                  >
+                    Jamoa (Wentric)
                   </a>
                 </div>
                 <div className="flex items-center justify-center gap-4 text-[11px]">

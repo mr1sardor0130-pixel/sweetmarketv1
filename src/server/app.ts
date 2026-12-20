@@ -23,6 +23,7 @@ import {
   restaurants,
   reviews,
   storeSettings,
+  teamMembers,
   telegramAuthSessions,
   users,
 } from "../db/schema.ts";
@@ -393,6 +394,8 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       "Disallow: /team$",
       "Disallow: /partner/",
       "Disallow: /partner$",
+      "Disallow: /kabinet",
+      "Disallow: /login",
       "Disallow: /api/",
     ];
     const publicAllowRules = [
@@ -403,9 +406,11 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       "Allow: /product/",
       "Allow: /partner-store/",
       "Allow: /hamkor-bolish",
-      "Allow: /become-partner",
+      "Allow: /group",
       "Allow: /privacy",
+      "Allow: /maxfiylik",
       "Allow: /offer",
+      "Allow: /oferta",
       "Allow: /llms.txt",
       "Allow: /llms-full.txt",
     ];
@@ -568,7 +573,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
     pushUrl({ loc: `${origin}/ai-tort`, lastmod: todayIso, changefreq: "weekly", priority: "0.9" });
     pushUrl({ loc: `${origin}/restoranlar`, lastmod: todayIso, changefreq: "daily", priority: "0.9" });
     pushUrl({ loc: `${origin}/hamkor-bolish`, lastmod: todayIso, changefreq: "weekly", priority: "0.8" });
-    pushUrl({ loc: `${origin}/become-partner`, lastmod: todayIso, changefreq: "monthly", priority: "0.6" });
+    pushUrl({ loc: `${origin}/group`, lastmod: todayIso, changefreq: "weekly", priority: "0.7" });
     pushUrl({ loc: `${origin}/privacy`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" });
     pushUrl({ loc: `${origin}/offer`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" });
 
@@ -638,6 +643,34 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
             imageLoc: toAbsoluteMediaUrl(origin, r.bannerImageUrl || r.logoUrl),
             imageTitle: r.name,
           });
+        }
+
+        // Public Wentric team member profile pages (/group/:username)
+        try {
+          const publicMembers = await db
+            .select({
+              username: teamMembers.username,
+              displayName: teamMembers.displayName,
+              avatarUrl: teamMembers.avatarUrl,
+              updatedAt: teamMembers.updatedAt,
+            })
+            .from(teamMembers)
+            .where(and(eq(teamMembers.isActive, true), eq(teamMembers.isPublicProfile, true)))
+            .limit(200);
+          for (const m of publicMembers) {
+            const uname = String(m.username || "").trim().toLowerCase();
+            if (!/^[a-z0-9._-]{2,60}$/.test(uname)) continue;
+            pushUrl({
+              loc: `${origin}/group/${encodeURIComponent(uname)}`,
+              lastmod: toSafeIsoDate(m.updatedAt, todayIso),
+              changefreq: "monthly",
+              priority: "0.6",
+              imageLoc: toAbsoluteMediaUrl(origin, m.avatarUrl),
+              imageTitle: m.displayName,
+            });
+          }
+        } catch {
+          // Ignore if team_members table is not initialized yet
         }
       })();
 

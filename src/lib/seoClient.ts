@@ -22,6 +22,10 @@ export interface PageSeoPayload {
 
 export function getClientOrigin(): string {
   if (typeof window !== "undefined" && window.location?.origin) {
+    const host = (window.location.hostname || "").toLowerCase();
+    if (host === "sweetmarket.uz" || host === "www.sweetmarket.uz") {
+      return "https://www.sweetmarket.uz";
+    }
     return window.location.origin;
   }
   return "https://www.sweetmarket.uz";
@@ -648,3 +652,86 @@ export function buildLegalJsonLd(params: {
     "@graph": [...base, breadcrumbs, webPage],
   };
 }
+
+export function buildGroupJsonLd(params: {
+  origin?: string;
+  companyName?: string;
+  description?: string;
+  member?: {
+    username: string;
+    displayName: string;
+    title?: string | null;
+    department?: string | null;
+    bio?: string | null;
+    avatarUrl?: string | null;
+  } | null;
+  members?: Array<{ username: string; displayName: string; title?: string | null }>;
+}) {
+  const origin = params.origin || getClientOrigin();
+  const companyName = params.companyName || "Wentric";
+  const pagePath = params.member
+    ? `/group/${encodeURIComponent(params.member.username)}`
+    : "/group";
+
+  const org = {
+    "@type": "Organization",
+    "@id": `${origin}/group#organization`,
+    name: companyName,
+    url: `${origin}/group`,
+    description:
+      params.description ||
+      `${companyName} — SweetMarket bosh kompaniyasi, jamoa, tariflar, yangiliklar va rasmiy aloqa sahifasi.`,
+  };
+
+  if (params.member) {
+    const person = {
+      "@type": "Person",
+      name: params.member.displayName,
+      jobTitle: params.member.title || "Jamoa a'zosi",
+      worksFor: { "@id": `${origin}/group#organization` },
+      description: params.member.bio || `${params.member.displayName} — ${companyName} jamoasi a'zosi.`,
+      url: `${origin}${pagePath}`,
+      ...(params.member.avatarUrl
+        ? { image: resolveAbsoluteSeoUrl(params.member.avatarUrl, origin) }
+        : {}),
+    };
+    const breadcrumbs = buildBreadcrumbSchema(
+      [
+        { name: "Bosh sahifa", path: "/" },
+        { name: companyName, path: "/group" },
+        { name: params.member.displayName, path: pagePath },
+      ],
+      origin
+    );
+    return {
+      "@context": "https://schema.org",
+      "@graph": [org, person, breadcrumbs],
+    };
+  }
+
+  const breadcrumbs = buildBreadcrumbSchema(
+    [
+      { name: "Bosh sahifa", path: "/" },
+      { name: `${companyName} jamoasi`, path: "/group" },
+    ],
+    origin
+  );
+  const memberList = params.members?.length
+    ? {
+        "@type": "ItemList",
+        name: `${companyName} jamoasi`,
+        itemListElement: params.members.map((m, idx) => ({
+          "@type": "ListItem",
+          position: idx + 1,
+          name: m.displayName,
+          url: `${origin}/group/${encodeURIComponent(m.username)}`,
+        })),
+      }
+    : null;
+
+  return {
+    "@context": "https://schema.org",
+    "@graph": [org, breadcrumbs, ...(memberList ? [memberList] : [])],
+  };
+}
+

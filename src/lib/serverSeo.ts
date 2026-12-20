@@ -1,7 +1,7 @@
 import type express from "express";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ilike } from "drizzle-orm";
 import { ensureDatabaseReady, getCanonicalStoreSettings, getDb, isDatabaseConfigured } from "../db/index.ts";
-import { categories, products, restaurants, reviews } from "../db/schema.ts";
+import { categories, products, restaurants, reviews, teamMembers } from "../db/schema.ts";
 import type {
   CategoryItem,
   PartnerRestaurant,
@@ -13,6 +13,7 @@ import {
   buildAiCakeStudioJsonLd,
   buildBaseOrgAndSiteGraph,
   buildCatalogJsonLd,
+  buildGroupJsonLd,
   buildHomeJsonLd,
   buildLegalJsonLd,
   buildPartnerApplyJsonLd,
@@ -48,6 +49,8 @@ export interface ResolvedServerSeo {
 const RESERVED_TOP_ROUTES = new Set([
   "admin",
   "marketing",
+  "team",
+  "group",
   "api",
   "assets",
   "src",
@@ -118,18 +121,34 @@ function extractSafePublicOriginFromHostHeader(hostHeader?: string): string | nu
   return `https://${cleanHost}`;
 }
 
+function normalizeCanonicalSeoOrigin(origin: string): string {
+  const clean = origin.replace(/\/+$/, "");
+  try {
+    const parsed = new URL(clean);
+    if (parsed.hostname.toLowerCase() === "sweetmarket.uz") {
+      parsed.protocol = "https:";
+      parsed.hostname = "www.sweetmarket.uz";
+      parsed.port = "";
+      return parsed.origin;
+    }
+    return parsed.origin;
+  } catch {
+    return clean;
+  }
+}
+
 export function resolveOriginFromSeoRequest(req: express.Request): string {
   const host = req.get("x-forwarded-host") || req.get("host");
   const reqOrigin = extractSafePublicOriginFromHostHeader(host);
-  if (reqOrigin) return reqOrigin;
+  if (reqOrigin) return normalizeCanonicalSeoOrigin(reqOrigin);
 
   const proto = req.get("x-forwarded-proto") || req.protocol;
   const fromEnvOrReq = resolvePublicHttpsOrigin(host, proto);
-  if (fromEnvOrReq) return fromEnvOrReq.replace(/\/+$/, "");
+  if (fromEnvOrReq) return normalizeCanonicalSeoOrigin(fromEnvOrReq);
 
   const envUrl = String(process.env.APP_URL || "").trim();
   if (/^https?:\/\//i.test(envUrl) && envUrl !== "MY_APP_URL") {
-    return envUrl.replace(/\/+$/, "");
+    return normalizeCanonicalSeoOrigin(envUrl);
   }
   return "https://www.sweetmarket.uz";
 }
@@ -282,19 +301,36 @@ export async function resolveRouteSeoMetadata(
   const defaultKeywords =
     "SweetMarket, tortlar Toshkent, tug'ilgan kun torti, pishiriqchilar, qandolat sexi, restoranlar, AI tort dizayn, shirinliklar yetkazib berish";
 
-  // 1. Private admin, partner portal, & custom-domain cabinet routes => always noindex, nofollow
+  // 1. Private admin, marketing, team HQ, partner portal, & custom-domain cabinet routes => always noindex, nofollow
   if (
     lowerPath.startsWith("/admin") ||
     req.query?.admin === "1" ||
+    lowerPath === "/marketing" ||
+    lowerPath.startsWith("/marketing/") ||
+    lowerPath === "/team" ||
+    lowerPath.startsWith("/team/") ||
+    lowerPath === "/partner" ||
     lowerPath.startsWith("/partner/") ||
     lowerPath === "/kabinet" ||
     lowerPath === "/login"
   ) {
     const isAdmin = lowerPath.startsWith("/admin") || req.query?.admin === "1";
+    const isMarketing = lowerPath === "/marketing" || lowerPath.startsWith("/marketing/");
+    const isTeam = lowerPath === "/team" || lowerPath.startsWith("/team/");
     return {
-      title: isAdmin ? "Boshqaruv Paneli | SweetMarket" : "Hamkor Kabineti | SweetMarket",
+      title: isAdmin
+        ? "Boshqaruv Paneli | SweetMarket"
+        : isMarketing
+        ? "Marketing & Growth Hub | SweetMarket"
+        : isTeam
+        ? "Wentric Group HQ | SweetMarket"
+        : "Hamkor Kabineti | SweetMarket",
       description: isAdmin
         ? "SweetMarket administrator boshqaruv paneli."
+        : isMarketing
+        ? "SweetMarket marketing va mahsulot analitikasi boshqaruv paneli."
+        : isTeam
+        ? "Wentric bosh kompaniyasi va SweetMarket ichki jamoa boshqaruv markazi."
         : "SweetMarket hamkor qandolatxona va restoran kabineti.",
       keywords: "SweetMarket",
       canonicalUrl: `${origin}${rawPath}`,
@@ -327,6 +363,158 @@ export async function resolveRouteSeoMetadata(
 
   const snapshot = await loadPublicSeoCatalogSnapshot();
   const storeName = snapshot.storeSettings?.storeName || "SweetMarket";
+
+  // 1b. Public Wentric Group Corporate & Team Pages (/group, /group/:username)
+  if (lowerPath === "/group" || lowerPath.startsWith("/group/")) {
+    const memberSlugRaw = lowerPath.startsWith("/group/")
+      ? decodeURIComponent(rawPath.slice("/group/".length)).split("/")[0].trim().toLowerCase()
+      : "";
+    const validMemberSlug = /^[a-z0-9._-]{2,60}$/.test(memberSlugRaw) ? memberSlugRaw : "";
+
+    let publicMembers: Array<{
+      username: string;
+      displayName: string;
+      title: string;
+      department: string;
+      bio: string | null;
+      avatarUrl: string | null;
+    }> = [];
+    let matchedMember: (typeof publicMembers)[number] | null = null;
+    let teamDbChecked = false;
+
+    if (isDatabaseConfigured()) {
+      try {
+        const dbReady = await ensureDatabaseReady().catch(() => false);
+        if (dbReady) {
+          teamDbChecked = true;
+          const db = getDb();
+          if (validMemberSlug) {
+            const rows = await db
+              .select({
+                username: teamMembers.username,
+                displayName: teamMembers.displayName,
+                title: teamMembers.title,
+                department: teamMembers.department,
+                bio: teamMembers.bio,
+                avatarUrl: teamMembers.avatarUrl,
+              })
+              .from(teamMembers)
+              .where(
+                and(
+                  ilike(teamMembers.username, validMemberSlug),
+                  eq(teamMembers.isActive, true),
+                  eq(teamMembers.isPublicProfile, true)
+                )
+              )
+              .limit(1);
+            matchedMember = rows[0] || null;
+          } else {
+            publicMembers = await db
+              .select({
+                username: teamMembers.username,
+                displayName: teamMembers.displayName,
+                title: teamMembers.title,
+                department: teamMembers.department,
+                bio: teamMembers.bio,
+                avatarUrl: teamMembers.avatarUrl,
+              })
+              .from(teamMembers)
+              .where(and(eq(teamMembers.isActive, true), eq(teamMembers.isPublicProfile, true)))
+              .orderBy(teamMembers.id)
+              .limit(40);
+          }
+        }
+      } catch {
+        // Gracefully fall back if team_members table is unavailable
+      }
+    }
+
+    if (validMemberSlug) {
+      if (matchedMember) {
+        const canonicalPath = `/group/${encodeURIComponent(matchedMember.username)}`;
+        const title = clampSeoText(`${matchedMember.displayName} – ${matchedMember.title} | Wentric`, 60);
+        const description = clampSeoText(
+          matchedMember.bio ||
+            `${matchedMember.displayName} — Wentric bosh kompaniyasi va ${storeName} jamoasida ${matchedMember.title} (${matchedMember.department}).`,
+          160
+        );
+        return {
+          title,
+          description,
+          keywords: `Wentric, ${matchedMember.displayName}, ${matchedMember.title}, ${storeName} jamoa`,
+          canonicalUrl: `${origin}${canonicalPath}`,
+          ogType: "profile",
+          imageUrl: matchedMember.avatarUrl
+            ? resolveAbsoluteSeoUrl(matchedMember.avatarUrl, origin)
+            : defaultImage,
+          robots: "index, follow, max-image-preview:large, max-snippet:-1",
+          jsonLd: buildGroupJsonLd({
+            origin,
+            companyName: "Wentric",
+            description,
+            member: matchedMember,
+          }),
+          bodyHtml: renderSsrShellHtml({
+            storeName,
+            origin,
+            heading: `${matchedMember.displayName} — ${matchedMember.title}`,
+            lead: description,
+            sectionsHtml: `<section><p>Bo'lim: ${escapeHtmlText(matchedMember.department)}</p><p><a href="${escapeHtmlAttr(`${origin}/group`)}">Wentric jamoasiga qaytish</a></p></section>`,
+          }),
+        };
+      }
+
+      return {
+        title: clampSeoText(`Jamoa a'zosi profili | Wentric`, 60),
+        description: clampSeoText(
+          `Wentric bosh kompaniyasi va ${storeName} jamoasi rasmiy sahifasi.`,
+          160
+        ),
+        keywords: `Wentric, ${storeName} jamoa`,
+        canonicalUrl: `${origin}/group`,
+        ogType: "website",
+        imageUrl: defaultImage,
+        robots: teamDbChecked ? "noindex, follow" : "index, follow, max-snippet:-1",
+        jsonLd: buildGroupJsonLd({ origin, companyName: "Wentric" }),
+      };
+    }
+
+    const groupTitle = clampSeoText(`Wentric — ${storeName} Jamoasi va Rasmiy Sahifa`, 60);
+    const groupDesc = clampSeoText(
+      `Wentric bosh kompaniyasi, ${storeName} yo'nalishi, jamoa a'zolari, hamkorlik tariflari, yangiliklar va rasmiy aloqa sahifasi.`,
+      160
+    );
+    const memberLinksHtml = publicMembers.length
+      ? `<section><h2>Jamoa (${publicMembers.length})</h2><ul>${publicMembers
+          .map(
+            (m) =>
+              `<li><a href="${escapeHtmlAttr(`${origin}/group/${encodeURIComponent(m.username)}`)}">${escapeHtmlText(m.displayName)}</a> — ${escapeHtmlText(m.title)} (${escapeHtmlText(m.department)})</li>`
+          )
+          .join("")}</ul></section>`
+      : "";
+    return {
+      title: groupTitle,
+      description: groupDesc,
+      keywords: `Wentric, ${storeName} jamoasi, hamkorlik tariflari, ${storeName} aloqa`,
+      canonicalUrl: `${origin}/group`,
+      ogType: "website",
+      imageUrl: defaultImage,
+      robots: "index, follow, max-image-preview:large, max-snippet:-1",
+      jsonLd: buildGroupJsonLd({
+        origin,
+        companyName: "Wentric",
+        description: groupDesc,
+        members: publicMembers,
+      }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: `Wentric — ${storeName}`,
+        lead: groupDesc,
+        sectionsHtml: memberLinksHtml,
+      }),
+    };
+  }
 
   // 2. Partner Application (/hamkor-bolish or /become-partner)
   if (lowerPath === "/hamkor-bolish" || lowerPath === "/become-partner") {
@@ -1034,6 +1222,7 @@ function renderSsrShellHtml(params: {
         <a href="${escapeHtmlAttr(`${origin}/restoranlar`)}">Hamkor qandolatxonalar</a> ·
         <a href="${escapeHtmlAttr(`${origin}/ai-tort`)}">AI Tort Konstruktori</a> ·
         <a href="${escapeHtmlAttr(`${origin}/hamkor-bolish`)}">Hamkor bo'lish</a> ·
+        <a href="${escapeHtmlAttr(`${origin}/group`)}">Jamoa (Wentric)</a> ·
         <a href="${escapeHtmlAttr(`${origin}/privacy`)}">Maxfiylik siyosati</a> ·
         <a href="${escapeHtmlAttr(`${origin}/offer`)}">Ommaviy oferta</a>
       </nav>
@@ -1069,6 +1258,7 @@ export async function generateLlmsTxt(origin: string, full: boolean = false): Pr
     `- [AI Tort Konstruktori](${origin}/ai-tort): Sun'iy intellekt bilan maxsus tort dizaynini yaratish`,
     `- [Hamkor qandolatxonalar](${origin}/restoranlar): Tasdiqlangan pishiriqchilar va restoranlar ro'yxati`,
     `- [Hamkor bo'lish](${origin}/hamkor-bolish): Qandolatxona va restoranlar uchun hamkorlik arizasi`,
+    `- [Wentric va Jamoa](${origin}/group): Bosh kompaniya, jamoa, tariflar va rasmiy aloqa sahifasi`,
     `- [Maxfiylik siyosati](${origin}/privacy): Ma'lumotlarni himoyalash qoidalari`,
     `- [Ommaviy oferta](${origin}/offer): Foydalanish va yetkazib berish shartlari`,
   ];

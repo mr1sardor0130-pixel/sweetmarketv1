@@ -4378,21 +4378,38 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               Sahifalar
             </p>
             {[
-              { id: "home", label: "Asosiy" },
-              { id: "search", label: "Katalog" },
-              { id: "ai_cake", label: "AI Tort Studiyasi" },
-              { id: "restaurants", label: "Restoranlar" },
-              { id: "orders", label: "Buyurtmalar" },
+              { id: "home", href: "/", label: "Asosiy" },
+              { id: "search", href: "/katalog", label: "Katalog" },
+              { id: "ai_cake", href: "/ai-tort", label: "AI Tort Studiyasi" },
+              { id: "restaurants", href: "/restoranlar", label: "Restoranlar" },
             ].map((item) => (
-              <button
+              <a
                 key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
+                href={item.href}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  setActiveTab(item.id);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
                 className="block text-[#DFD0C0] hover:text-white cursor-pointer"
               >
                 {item.label}
-              </button>
+              </a>
             ))}
+            <a href="/hamkor-bolish" className="block text-[#DFD0C0] hover:text-white cursor-pointer">
+              Hamkor bo&apos;lish
+            </a>
+            <a href="/group" className="block text-[#DFD0C0] hover:text-white cursor-pointer">
+              Jamoa (Wentric)
+            </a>
+            <button
+              type="button"
+              onClick={() => setActiveTab("orders")}
+              className="block text-[#DFD0C0] hover:text-white cursor-pointer"
+            >
+              Buyurtmalar
+            </button>
           </div>
 
           <div className="col-span-3 space-y-2.5 text-[13px]">
