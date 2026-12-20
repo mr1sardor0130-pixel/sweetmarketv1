@@ -26,6 +26,7 @@ import {
   FileText,
   Filter,
   FolderOpen,
+  Globe,
   HardDrive,
   ImagePlus,
   KeyRound,
@@ -71,6 +72,7 @@ import {
   computeCustomerPrice,
   normalizeMarkupType,
 } from "../lib/pricing";
+import { buildEskizDnsRecords, validateCustomDomainInput } from "../lib/customDomain";
 import { RealInteractiveMap } from "./RealInteractiveMap";
 import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
 import {
@@ -259,6 +261,13 @@ export default function AdminPanel({
   const [tgModalNotify, setTgModalNotify] = useState<boolean>(true);
   const [isSavingTgLink, setIsSavingTgLink] = useState<boolean>(false);
   const [isResettingLegacyBonus, setIsResettingLegacyBonus] = useState<boolean>(false);
+  const [dnsConfig, setDnsConfig] = useState<{ cnameTarget: string; aTargetIp: string }>({
+    cnameTarget: "cname.vercel-dns.com",
+    aTargetIp: "76.76.21.21",
+  });
+  const [domainModalRest, setDomainModalRest] = useState<any | null>(null);
+  const [domainModalVerification, setDomainModalVerification] = useState<any | null>(null);
+  const [isVerifyingDomainId, setIsVerifyingDomainId] = useState<number | null>(null);
 
   // Security Patents & Intrusion Incidents CRM state
   const [securityIncidentsList, setSecurityIncidentsList] = useState<SecurityIncidentClientPayload[]>([]);
@@ -307,6 +316,8 @@ export default function AdminPanel({
     acceptsCustomAiCakes: false,
     prepCapacity: "12",
     rating: "4.9",
+    customDomain: "",
+    customDomainTargetMode: "storefront" as "storefront" | "cabinet",
     isActive: true,
   });
 
@@ -589,6 +600,12 @@ export default function AdminPanel({
         ]);
         setRestaurants(rData.restaurants || []);
         setTelegramUsers(rData.telegramUsers || []);
+        if (rData.dnsConfig) {
+          setDnsConfig({
+            cnameTarget: rData.dnsConfig.cnameTarget || "cname.vercel-dns.com",
+            aTargetIp: rData.dnsConfig.aTargetIp || "76.76.21.21",
+          });
+        }
         setPartnerApplications(aData.applications || []);
       } else if (targetSection === "payouts") {
         const pData = await apiFetch("/api/admin/payouts");
@@ -3561,6 +3578,8 @@ export default function AdminPanel({
                         acceptsCustomAiCakes: restForm.acceptsCustomAiCakes,
                         prepCapacity: Number(restForm.prepCapacity || 10),
                         rating: restForm.rating || "4.9",
+                        customDomain: restForm.customDomain.trim(),
+                        customDomainTargetMode: restForm.customDomainTargetMode,
                         isActive: restForm.isActive,
                       };
 
@@ -3627,8 +3646,14 @@ export default function AdminPanel({
                         acceptsCustomAiCakes: false,
                         prepCapacity: "12",
                         rating: "4.9",
+                        customDomain: "",
+                        customDomainTargetMode: "storefront",
                         isActive: true,
                       });
+                      if (savedRest?.customDomain) {
+                        setDomainModalRest(savedRest);
+                        setDomainModalVerification(null);
+                      }
                       loadAllAdminData("restaurants");
                     } catch (err: any) {
                       showToast(err.message);
@@ -3706,6 +3731,73 @@ export default function AdminPanel({
                       {typeof window !== "undefined" ? window.location.origin : "https://sweetmarket.uz"}/
                       {restForm.slug || "restorant_nomi"}
                     </p>
+                  </div>
+
+                  {/* Custom Reseller Domain (Eskiz / DNS) */}
+                  <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-lg space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-sky-700" />
+                        <span>Shaxsiy Domain (Eskiz / DNS)</span>
+                      </span>
+                      <span className="text-[10px] font-semibold text-sky-800">Ixtiyoriy</span>
+                    </div>
+                    <input
+                      value={restForm.customDomain}
+                      onChange={(e) =>
+                        setRestForm((p) => ({
+                          ...p,
+                          customDomain: e.target.value.trim().toLowerCase(),
+                        }))
+                      }
+                      placeholder="shop.brend.uz yoki brend.uz"
+                      className="w-full px-2.5 py-1.5 bg-white border border-sky-200 rounded-md font-mono text-slate-900"
+                    />
+                    {(() => {
+                      if (!restForm.customDomain.trim()) {
+                        return (
+                          <p className="text-[10.5px] text-slate-500">
+                            Reseller do&apos;koni va kabinetiga shaxsiy domen ulash uchun kiriting. Saqlagach Eskiz DNS jadvali ochiladi.
+                          </p>
+                        );
+                      }
+                      const check = validateCustomDomainInput(restForm.customDomain);
+                      return check.ok ? (
+                        <p className="text-[10.5px] text-emerald-700 font-medium">
+                          ✓ Format to&apos;g&apos;ri: <span className="font-mono">{check.domain}</span>
+                        </p>
+                      ) : (
+                        <p className="text-[10.5px] text-rose-700 font-medium">{check.error}</p>
+                      );
+                    })()}
+                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRestForm((p) => ({ ...p, customDomainTargetMode: "storefront" }))
+                        }
+                        className={`py-1.5 px-2 rounded-md border text-[10.5px] font-semibold cursor-pointer text-center ${
+                          restForm.customDomainTargetMode === "storefront"
+                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                            : "bg-white text-slate-700 border-slate-200"
+                        }`}
+                      >
+                        Vitrina (+ /kabinet)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRestForm((p) => ({ ...p, customDomainTargetMode: "cabinet" }))
+                        }
+                        className={`py-1.5 px-2 rounded-md border text-[10.5px] font-semibold cursor-pointer text-center ${
+                          restForm.customDomainTargetMode === "cabinet"
+                            ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                            : "bg-white text-slate-700 border-slate-200"
+                        }`}
+                      >
+                        To&apos;g&apos;ridan-to&apos;g&apos;ri Kabinet
+                      </button>
+                    </div>
                   </div>
 
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
@@ -4078,6 +4170,8 @@ export default function AdminPanel({
                             acceptsCustomAiCakes: false,
                             prepCapacity: "12",
                             rating: "4.9",
+                            customDomain: "",
+                            customDomainTargetMode: "storefront",
                             isActive: true,
                           });
                         }}
@@ -4508,7 +4602,7 @@ export default function AdminPanel({
                                     {rest.loginUsername || "Loginsiz (Bot orqali)"}
                                   </strong>
                                 </span>
-                                {rest.lastLoginAt && (
+                                  {rest.lastLoginAt && (
                                   <span className="text-[10.5px] text-slate-500 tabular-nums">
                                     Oxirgi kirish:{" "}
                                     {new Date(rest.lastLoginAt).toLocaleString("uz-UZ", {
@@ -4518,6 +4612,149 @@ export default function AdminPanel({
                                       minute: "2-digit",
                                     })}
                                   </span>
+                                )}
+                              </div>
+
+                              {/* Custom Domain & Eskiz DNS Row */}
+                              <div className="pt-1.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                                {rest.customDomain ? (
+                                  <>
+                                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                      <Globe className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                                      <a
+                                        href={toSafeHref(`https://${rest.customDomain}`) || "#"}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="font-mono text-[11px] font-bold text-sky-900 hover:underline truncate"
+                                      >
+                                        {rest.customDomain}
+                                      </a>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                          rest.customDomainStatus === "active"
+                                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                            : rest.customDomainStatus === "failed"
+                                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                                            : "bg-amber-50 text-amber-800 border-amber-200"
+                                        }`}
+                                      >
+                                        {rest.customDomainStatus === "active"
+                                          ? "DNS Faol ✓"
+                                          : rest.customDomainStatus === "failed"
+                                          ? "DNS Xato"
+                                          : "DNS Kutilmoqda"}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 text-[10px] font-semibold">
+                                        {rest.customDomainTargetMode === "cabinet"
+                                          ? "Kabinet"
+                                          : "Vitrina + /kabinet"}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDomainModalRest(rest);
+                                          setDomainModalVerification(null);
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-[10.5px] font-semibold cursor-pointer"
+                                      >
+                                        Eskiz DNS
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isVerifyingDomainId === rest.id}
+                                        onClick={async () => {
+                                          setIsVerifyingDomainId(rest.id);
+                                          try {
+                                            const res = await apiFetch(
+                                              `/api/admin/restaurants/${rest.id}/verify-domain`,
+                                              { method: "POST" }
+                                            );
+                                            showToast(
+                                              res.verification?.diagnosticUz ||
+                                                "DNS holati yangilandi"
+                                            );
+                                            if (res.restaurant) {
+                                              setDomainModalRest(res.restaurant);
+                                              setDomainModalVerification(res.verification || null);
+                                            }
+                                            loadAllAdminData("restaurants");
+                                          } catch (err: any) {
+                                            showToast(err.message);
+                                          } finally {
+                                            setIsVerifyingDomainId(null);
+                                          }
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-[10.5px] font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-60"
+                                      >
+                                        {isVerifyingDomainId === rest.id ? (
+                                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                        ) : (
+                                          <RefreshCw className="w-2.5 h-2.5" />
+                                        )}
+                                        <span>Tekshirish</span>
+                                      </button>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="flex items-center justify-between w-full gap-2">
+                                    <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                                      <Globe className="w-3 h-3 text-slate-400" />
+                                      <span>Shaxsiy domain ulanmagan</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingRestaurantId(rest.id);
+                                        setRestForm({
+                                          name: rest.name || "",
+                                          slug: rest.slug || "",
+                                          partnerCategory: rest.partnerCategory || "Restoran",
+                                          description: rest.description || "",
+                                          address: rest.address || "",
+                                          pickupAddressNote: rest.pickupAddressNote || "",
+                                          latitude:
+                                            typeof rest.latitude === "number" ? rest.latitude : null,
+                                          longitude:
+                                            typeof rest.longitude === "number" ? rest.longitude : null,
+                                          phone: rest.phone || "",
+                                          specialtiesText: Array.isArray(rest.specialties)
+                                            ? rest.specialties.join(", ")
+                                            : "",
+                                          ownerTelegramId: rest.ownerTelegramId || "",
+                                          partnerTelegramUsername: rest.partnerTelegramUsername || "",
+                                          ownerUserId: rest.ownerUserId ? String(rest.ownerUserId) : "",
+                                          notifyTelegramOnLink: true,
+                                          loginUsername: rest.loginUsername || "",
+                                          loginPassword: "",
+                                          legalName: rest.legalName || "",
+                                          stirInn: rest.stirInn || "",
+                                          mfo: rest.mfo || "",
+                                          bankAccount: rest.bankAccount || "",
+                                          ownerName: rest.ownerName || "",
+                                          ownerPhone: rest.ownerPhone || "",
+                                          vatRate: String(rest.vatRate ?? 0),
+                                          isVerified: Boolean(rest.isVerified),
+                                          acceptsCustomAiCakes: Boolean(rest.acceptsCustomAiCakes),
+                                          prepCapacity: String(rest.prepCapacity || 10),
+                                          rating: String(rest.rating || "4.9"),
+                                          customDomain: rest.customDomain || "",
+                                          customDomainTargetMode:
+                                            rest.customDomainTargetMode === "cabinet"
+                                              ? "cabinet"
+                                              : "storefront",
+                                          isActive: rest.isActive !== false,
+                                        });
+                                        showToast(
+                                          "Chap tarafdagi formada shaxsiy domenni kiriting va Yangilash tugmasini bosing."
+                                        );
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-[10.5px] font-semibold cursor-pointer"
+                                    >
+                                      + Domain ulash
+                                    </button>
+                                  </div>
                                 )}
                               </div>
 
@@ -4808,6 +5045,11 @@ export default function AdminPanel({
                                       acceptsCustomAiCakes: Boolean(rest.acceptsCustomAiCakes),
                                       prepCapacity: String(rest.prepCapacity || 10),
                                       rating: String(rest.rating || "4.9"),
+                                      customDomain: rest.customDomain || "",
+                                      customDomainTargetMode:
+                                        rest.customDomainTargetMode === "cabinet"
+                                          ? "cabinet"
+                                          : "storefront",
                                       isActive: rest.isActive !== false,
                                     });
                                   }}
@@ -10695,6 +10937,233 @@ export default function AdminPanel({
           </div>
         </div>
       )}
+
+      {/* ESKIZ DNS & CUSTOM DOMAIN SETUP MODAL */}
+      {domainModalRest && domainModalRest.customDomain && (() => {
+        const guide =
+          domainModalRest.customDomainDnsGuide ||
+          buildEskizDnsRecords(
+            domainModalRest.customDomain,
+            domainModalRest.customDomainVerificationToken || null,
+            dnsConfig
+          );
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+            <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-xl max-h-[92vh] overflow-y-auto text-xs">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+                    <Globe className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      Eskiz.uz DNS Sozlash — {domainModalRest.name}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                      <span className="font-mono font-bold text-sky-800">
+                        {domainModalRest.customDomain}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                          domainModalRest.customDomainStatus === "active"
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : domainModalRest.customDomainStatus === "failed"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                        }`}
+                      >
+                        {domainModalRest.customDomainStatus === "active"
+                          ? "DNS Faol ✓"
+                          : domainModalRest.customDomainStatus === "failed"
+                          ? "DNS Xato"
+                          : "DNS Kutilmoqda"}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                        Rejim:{" "}
+                        {domainModalRest.customDomainTargetMode === "cabinet"
+                          ? "To'g'ridan-to'g'ri Hamkor Kabineti"
+                          : "Mahsulot Vitrinasi (/kabinet ham ishlaydi)"}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDomainModalRest(null);
+                    setDomainModalVerification(null);
+                  }}
+                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                  aria-label="Yopish"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {(domainModalVerification?.diagnosticUz || domainModalRest.customDomainLastError) && (
+                <div
+                  className={`p-3 rounded-xl border ${
+                    domainModalRest.customDomainStatus === "active"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                      : domainModalRest.customDomainStatus === "failed"
+                      ? "bg-rose-50 border-rose-200 text-rose-900"
+                      : "bg-amber-50 border-amber-200 text-amber-900"
+                  }`}
+                >
+                  <div className="font-bold mb-0.5">Oxirgi DNS tekshiruvi natijasi:</div>
+                  <p>
+                    {domainModalVerification?.diagnosticUz || domainModalRest.customDomainLastError}
+                  </p>
+                  {domainModalVerification && (
+                    <div className="mt-1.5 flex flex-wrap gap-3 text-[11px] font-mono">
+                      <span>CNAME: {domainModalVerification.cnameOk ? "✓ Mos" : domainModalVerification.resolvedCnames?.join(", ") || "Yo'q"}</span>
+                      <span>A (IP): {domainModalVerification.aOk ? "✓ Mos" : domainModalVerification.resolvedIps?.join(", ") || "Yo'q"}</span>
+                      <span>TXT: {domainModalVerification.txtOk ? "✓ Tasdiqlandi" : "Topilmadi"}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-slate-900">
+                    Eskiz.uz DNS boshqaruviga kiritiladigan yozuvlar:
+                  </h4>
+                  <span className="text-[11px] text-slate-500">
+                    {guide.isSubdomain ? "Subdomain sozlamasi" : "Asosiy domen (Root) sozlamasi"}
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse">
+                    <thead className="bg-slate-50 text-[11px] text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-3 font-bold">Turi</th>
+                        <th className="py-2 px-3 font-bold">Host / Nom</th>
+                        <th className="py-2 px-3 font-bold">Qiymat (Target / IP)</th>
+                        <th className="py-2 px-3 font-bold">TTL</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {guide.records.map((rec: any, idx: number) => (
+                        <tr key={idx} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 px-3 align-top">
+                            <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-[10.5px] font-bold">
+                              {rec.type}
+                            </span>
+                            {rec.required && (
+                              <div className="text-[9.5px] text-emerald-700 font-bold mt-1">
+                                Majburiy
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 align-top">
+                            <div className="flex items-center gap-1.5">
+                              <code className="font-mono font-bold text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded">
+                                {rec.host}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(rec.host);
+                                  showToast(`Host "${rec.host}" nusxalandi`);
+                                }}
+                                className="p-1 rounded hover:bg-slate-200 text-slate-500 cursor-pointer"
+                                title="Hostni nusxalash"
+                              >
+                                <Copy className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 align-top">
+                            <div className="flex items-center gap-1.5">
+                              <code className="font-mono text-sky-900 bg-sky-50 border border-sky-200 px-1.5 py-0.5 rounded break-all">
+                                {rec.value}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(rec.value);
+                                  showToast(`Qiymat nusxalandi: ${rec.value}`);
+                                }}
+                                className="p-1 rounded hover:bg-slate-200 text-slate-500 cursor-pointer shrink-0"
+                                title="Qiymatni nusxalash"
+                              >
+                                <Copy className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <p className="text-[10.5px] text-slate-500 mt-1">{rec.purposeUz}</p>
+                          </td>
+                          <td className="py-2.5 px-3 align-top font-mono text-slate-600 tabular-nums">
+                            {rec.ttl}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                <p className="font-bold text-slate-800">Eskiz.uz va Hosting ulash tartibi:</p>
+                <ol className="list-decimal pl-4 space-y-1 text-slate-600">
+                  {guide.stepsUz.map((step: string, idx: number) => (
+                    <li key={idx}>{step}</li>
+                  ))}
+                </ol>
+                <p className="text-[11px] text-slate-500 pt-1">
+                  Tayyor bo&apos;lgach manzillar: Vitrina —{" "}
+                  <span className="font-mono text-slate-800">https://{domainModalRest.customDomain}/</span>{" "}
+                  · Reseller kabineti —{" "}
+                  <span className="font-mono text-slate-800">https://{domainModalRest.customDomain}/kabinet</span>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDomainModalRest(null);
+                    setDomainModalVerification(null);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Yopish
+                </button>
+                <button
+                  type="button"
+                  disabled={isVerifyingDomainId === domainModalRest.id}
+                  onClick={async () => {
+                    setIsVerifyingDomainId(domainModalRest.id);
+                    try {
+                      const res = await apiFetch(
+                        `/api/admin/restaurants/${domainModalRest.id}/verify-domain`,
+                        { method: "POST" }
+                      );
+                      setDomainModalVerification(res.verification || null);
+                      if (res.restaurant) setDomainModalRest(res.restaurant);
+                      showToast(res.verification?.diagnosticUz || "DNS tekshirildi");
+                      loadAllAdminData("restaurants");
+                    } catch (err: any) {
+                      showToast(err.message);
+                    } finally {
+                      setIsVerifyingDomainId(null);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#5B2E10] hover:bg-[#48230B] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isVerifyingDomainId === domainModalRest.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>DNS (Eskiz) ni hozir tekshirish</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

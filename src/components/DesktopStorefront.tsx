@@ -341,6 +341,8 @@ export interface DesktopStorefrontProps {
   defaultDeliveryAddress?: string;
   onSubmitReadyCakeRequest?: (payload: ReadyCakeRequestSubmitPayload) => Promise<boolean>;
   onConfirmReadyCakeDelivery?: (requestId: number) => Promise<void>;
+  customDomainMode?: boolean;
+  onOpenCustomCabinet?: () => void;
 }
 
 export default function DesktopStorefront(props: DesktopStorefrontProps) {
@@ -4344,6 +4346,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               onOrderAiCakeHere={onOrderAiCakeAtStore}
               onBack={onNavigateBack}
               isDesktop={true}
+              customDomainMode={props.customDomainMode}
+              onOpenPartnerCabinet={props.onOpenCustomCabinet}
             />
           </div>
         )}

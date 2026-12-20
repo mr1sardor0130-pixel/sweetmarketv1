@@ -247,7 +247,15 @@ const RESERVED_TOP_SLUGS = new Set([
   "partner-store",
   "courier",
   "partner",
+  "kabinet",
+  "login",
 ]);
+
+function isKabinetLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  const p = window.location.pathname.replace(/\/+$/, "").toLowerCase();
+  return p === "/kabinet" || p === "/login";
+}
 
 function isPartnerApplyLocation(): boolean {
   if (typeof window === "undefined") return false;
@@ -356,6 +364,18 @@ export default function App() {
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
   const [dbConnected, setDbConnected] = useState<boolean>(true);
   const [lockdownIncident, setLockdownIncident] = useState<SecurityIncidentClientPayload | null>(null);
+  const [customDomainTenant, setCustomDomainTenant] = useState<{
+    id: number;
+    slug: string;
+    name: string;
+    partnerCategory?: string | null;
+    logoUrl?: string | null;
+    bannerImageUrl?: string | null;
+    customDomain: string;
+    customDomainTargetMode: string;
+    customDomainStatus: string;
+    isVerified?: boolean;
+  } | null>(null);
 
   const [productsList, setProductsList] = useState<Product[]>([]);
   const [categoriesList, setCategoriesList] = useState<CategoryItem[]>([]);
@@ -610,8 +630,12 @@ export default function App() {
       setGroupUsername(nextGroupUser);
       setIsPartnerApplyRoute(nextPartnerApply);
       setLegalRoute(nextLegal);
-      setPartnerSlug(nextPartner);
-      if (!nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPartnerApply && !nextLegal && !nextPartner) {
+      if (customDomainTenant && isKabinetLocation()) {
+        setPartnerSlug(customDomainTenant.slug);
+      } else {
+        setPartnerSlug(nextPartner);
+      }
+      if (!nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPartnerApply && !nextLegal && !nextPartner && !(customDomainTenant && isKabinetLocation())) {
         const parsed = parseStorefrontRouteFromLocation();
         if (parsed.tab === "product_detail" && parsed.productLookup) {
           pendingProductLookupRef.current = parsed.productLookup;
@@ -665,7 +689,7 @@ export default function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [productsList, restaurantsList, categoriesList]);
+  }, [productsList, restaurantsList, categoriesList, customDomainTenant]);
 
   const openAdminPanel = () => {
     if (typeof window !== "undefined") {
@@ -750,6 +774,15 @@ export default function App() {
     }
     setPartnerSlug(null);
     fetchBootstrap(authTokenRef.current);
+  };
+
+  const openCustomDomainCabinet = () => {
+    if (!customDomainTenant) return;
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/kabinet");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    setPartnerSlug(customDomainTenant.slug);
   };
 
   const exitSubPage = () => {
@@ -1213,6 +1246,39 @@ export default function App() {
 
       if (Array.isArray(data.restaurants)) {
         setRestaurantsList(data.restaurants);
+      }
+
+      if (data.customDomainTenant && data.customDomainTenant.slug) {
+        const tenant = data.customDomainTenant;
+        setCustomDomainTenant(tenant);
+        const pathNow =
+          typeof window !== "undefined"
+            ? window.location.pathname.replace(/\/+$/, "").toLowerCase() || "/"
+            : "/";
+        const onReservedRoute =
+          isAdminLocation() ||
+          isMarketingLocation() ||
+          isTeamLocation() ||
+          isGroupLocation() ||
+          isPartnerApplyLocation() ||
+          Boolean(getLegalDocFromLocation());
+        if (!onReservedRoute) {
+          if (isKabinetLocation()) {
+            setPartnerSlug(tenant.slug);
+          } else if (tenant.customDomainTargetMode === "cabinet" && pathNow === "/") {
+            setPartnerSlug(tenant.slug);
+          } else if (pathNow === "/") {
+            setPortfolioTarget({
+              restaurantId: tenant.id,
+              sellerName: tenant.name,
+              sellerLogoUrl: tenant.logoUrl || null,
+              sellerVerified: Boolean(tenant.isVerified),
+            });
+            setActiveTab("store_portfolio");
+          }
+        }
+      } else {
+        setCustomDomainTenant(null);
       }
 
       const mappedProducts: Product[] = Array.isArray(data.products)
@@ -4911,6 +4977,12 @@ export default function App() {
           defaultDeliveryAddress={userAddress}
           onSubmitReadyCakeRequest={handleSubmitReadyCakeRequest}
           onConfirmReadyCakeDelivery={handleConfirmReadyCakeDelivery}
+          customDomainMode={Boolean(
+            customDomainTenant &&
+              activePortfolioRestaurant &&
+              Number(activePortfolioRestaurant.id) === Number(customDomainTenant.id)
+          )}
+          onOpenCustomCabinet={customDomainTenant ? openCustomDomainCabinet : undefined}
         />
       ) : (
         <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
@@ -8583,6 +8655,12 @@ export default function App() {
               onOrderAiCakeHere={handleOrderAiCakeAtStore}
               onBack={handleNavigateBack}
               isDesktop={false}
+              customDomainMode={Boolean(
+                customDomainTenant &&
+                  activePortfolioRestaurant &&
+                  Number(activePortfolioRestaurant.id) === Number(customDomainTenant.id)
+              )}
+              onOpenPartnerCabinet={customDomainTenant ? openCustomDomainCabinet : undefined}
             />
           )}
         </div>

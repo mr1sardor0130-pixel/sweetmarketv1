@@ -25,6 +25,7 @@ import {
   resolveAbsoluteSeoUrl,
 } from "./seoClient.ts";
 import { resolvePublicHttpsOrigin } from "./telegram.ts";
+import { isReservedOrPlatformDomain, normalizeCustomDomain } from "./customDomain.ts";
 
 export interface ResolvedServerSeo {
   title: string;
@@ -65,6 +66,8 @@ const RESERVED_TOP_ROUTES = new Set([
   "partner-store",
   "courier",
   "partner",
+  "kabinet",
+  "login",
 ]);
 
 function escapeHtmlAttr(value: string | null | undefined): string {
@@ -172,6 +175,9 @@ function mapDbRestaurantToStorefront(row: typeof restaurants.$inferSelect): Part
     acceptsCustomAiCakes: Boolean(row.acceptsCustomAiCakes),
     specialties: Array.isArray(row.specialties) ? row.specialties : [],
     rating: row.rating || "4.9",
+    customDomain: row.customDomain || null,
+    customDomainTargetMode: row.customDomainTargetMode || "storefront",
+    customDomainStatus: row.customDomainStatus || "none",
     isActive: Boolean(row.isActive),
   };
 }
@@ -265,8 +271,14 @@ export async function resolveRouteSeoMetadata(
   const defaultKeywords =
     "SweetMarket, tortlar Toshkent, tug'ilgan kun torti, pishiriqchilar, qandolat sexi, restoranlar, AI tort dizayn, shirinliklar yetkazib berish";
 
-  // 1. Private admin & partner portal routes => always noindex, nofollow
-  if (lowerPath.startsWith("/admin") || req.query?.admin === "1" || lowerPath.startsWith("/partner/")) {
+  // 1. Private admin, partner portal, & custom-domain cabinet routes => always noindex, nofollow
+  if (
+    lowerPath.startsWith("/admin") ||
+    req.query?.admin === "1" ||
+    lowerPath.startsWith("/partner/") ||
+    lowerPath === "/kabinet" ||
+    lowerPath === "/login"
+  ) {
     const isAdmin = lowerPath.startsWith("/admin") || req.query?.admin === "1";
     return {
       title: isAdmin ? "Boshqaruv Paneli | SweetMarket" : "Hamkor Kabineti | SweetMarket",
@@ -281,6 +293,11 @@ export async function resolveRouteSeoMetadata(
       jsonLd: null,
     };
   }
+
+  const reqHostRaw = String(req.get("x-forwarded-host") || req.get("host") || "")
+    .split(",")[0]
+    .trim();
+  const normalizedHost = normalizeCustomDomain(reqHostRaw);
 
   // Single-segment private partner portal login route (e.g. /zira-pastry when not a reserved public slug)
   const singleSeg = rawPath.match(/^\/([a-z0-9][a-z0-9_-]{1,78})$/i);
@@ -778,7 +795,62 @@ export async function resolveRouteSeoMetadata(
     };
   }
 
-  // 9. Homepage (/) and fallback public routes
+  // 9. Homepage (/): check if accessed from a connected partner custom domain
+  if (normalizedHost && !isReservedOrPlatformDomain(normalizedHost)) {
+    const customTenant = snapshot.restaurants.find(
+      (r) => (r.customDomain || "").toLowerCase() === normalizedHost
+    );
+    if (customTenant) {
+      if (customTenant.customDomainTargetMode === "cabinet") {
+        return {
+          title: clampSeoText(`${customTenant.name} – Hamkor Kabineti`, 60),
+          description: clampSeoText(
+            `${customTenant.name} shaxsiy reseller boshqaruv kabineti.`,
+            160
+          ),
+          keywords: `${customTenant.name}, kabinet`,
+          canonicalUrl: `${origin}/`,
+          ogType: "website",
+          imageUrl: resolveAbsoluteSeoUrl(
+            customTenant.bannerImageUrl || customTenant.logoUrl,
+            origin
+          ),
+          robots: "noindex, nofollow",
+          jsonLd: null,
+        };
+      }
+      const brandTitle = clampSeoText(
+        `${customTenant.name} – Rasmiy Onlayn Do'kon`,
+        60
+      );
+      const brandDesc = clampSeoText(
+        customTenant.description ||
+          `${customTenant.name} mahsulotlari katalogi va tezkor buyurtma xizmati. Manzil: ${customTenant.address}.`,
+        160
+      );
+      return {
+        title: brandTitle,
+        description: brandDesc,
+        keywords: `${customTenant.name}, ${customTenant.partnerCategory}, ${customTenant.address}`,
+        canonicalUrl: `${origin}/`,
+        ogType: "website",
+        imageUrl: resolveAbsoluteSeoUrl(
+          customTenant.bannerImageUrl || customTenant.logoUrl,
+          origin
+        ),
+        robots: "index, follow, max-image-preview:large, max-snippet:-1",
+        jsonLd: buildPartnerStoreJsonLd({
+          restaurant: customTenant,
+          products: snapshot.products,
+          reviews: snapshot.reviews,
+          storeSettings: snapshot.storeSettings,
+          origin,
+        }),
+      };
+    }
+  }
+
+  // Homepage (/) and fallback public routes
   const homeTitle = clampSeoText(`${storeName} – Pishiriqchilar, Restoranlar va AI Tortlar`, 60);
   const homeDescription = clampSeoText(
     `O'zbekistondagi pishiriqchilar, restoranlar va qandolat sexlaridan AI tortlar va shirinliklarga buyurtma bering. Tezkor yetkazib berish!`,

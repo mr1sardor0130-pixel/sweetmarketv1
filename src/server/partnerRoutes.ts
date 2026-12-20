@@ -68,6 +68,15 @@ import { canTelegramUserAccessRestaurant, hashPartnerMagicToken } from "../lib/p
 import { escapeTelegramHtml } from "../lib/telegramHelpers.ts";
 import { decryptField, encryptField, isEncryptedField } from "../lib/cryptoField.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
+import {
+  buildEskizDnsRecords,
+  normalizeCustomDomainTargetMode,
+} from "../lib/customDomain.ts";
+import {
+  generateDomainVerificationToken,
+  resolveServerDnsTargets,
+  verifyCustomDomainDns,
+} from "../lib/customDomainDns.ts";
 
 function slugifyText(input: string): string {
   return input
@@ -110,6 +119,13 @@ export function sanitizeRestaurant(rest: any) {
     hasLoginCredentials: Boolean(rest.loginUsername && rest.loginPasswordHash),
     hasTelegramLinked: Boolean(rest.ownerTelegramId),
     hasTotpConfigured: Boolean(rest.partnerTotpSecret),
+    customDomainDnsGuide: rest.customDomain
+      ? buildEskizDnsRecords(
+          rest.customDomain,
+          rest.customDomainVerificationToken || null,
+          resolveServerDnsTargets()
+        )
+      : null,
   };
 }
 
@@ -369,6 +385,9 @@ export function createPartnerRouter(): Router {
           hasTelegramLinked: Boolean(r.ownerTelegramId || r.ownerUserId),
           partnerOtpEnabled: Boolean(r.partnerOtpEnabled),
           partnerOtpMethod: r.partnerOtpMethod || "telegram",
+          customDomain: r.customDomain || null,
+          customDomainTargetMode: r.customDomainTargetMode || "storefront",
+          customDomainStatus: r.customDomainStatus || "none",
           telegramBotUsername: getTelegramBotUsername() || null,
         },
       });
@@ -2930,6 +2949,12 @@ export function createPartnerRouter(): Router {
         patch.customDeliveryHoursMin = parsedHours.value;
       }
 
+      if (req.body?.customDomainTargetMode !== undefined) {
+        patch.customDomainTargetMode = normalizeCustomDomainTargetMode(
+          req.body.customDomainTargetMode
+        );
+      }
+
       const updated = await db
         .update(restaurants)
         .set(patch)
@@ -2943,6 +2968,52 @@ export function createPartnerRouter(): Router {
     } catch (error) {
       console.error("Partner systems update error:", error);
       res.status(500).json({ error: "Tizim sozlamalarini saqlab bo'lmadi." });
+    }
+  });
+
+  // Partner checks live Eskiz DNS verification status for their admin-assigned custom domain
+  router.post("/verify-domain", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const restaurantId = req.auth!.restaurantId!;
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(restaurants)
+        .where(eq(restaurants.id, restaurantId))
+        .limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rows[0];
+      if (!rest.customDomain) {
+        return res.status(400).json({
+          error: "Sizning kabinetingizga hali maxsus domain biriktirilmagan.",
+        });
+      }
+      const token = rest.customDomainVerificationToken || generateDomainVerificationToken();
+      const verification = await verifyCustomDomainDns(rest.customDomain, token);
+      const now = new Date();
+      const updated = await db
+        .update(restaurants)
+        .set({
+          customDomainVerificationToken: token,
+          customDomainStatus: verification.status,
+          customDomainCheckedAt: now,
+          customDomainVerifiedAt: verification.verified ? now : rest.customDomainVerifiedAt,
+          customDomainLastError: verification.verified ? null : verification.diagnosticUz,
+          updatedAt: now,
+        })
+        .where(eq(restaurants.id, restaurantId))
+        .returning();
+
+      res.json({
+        restaurant: sanitizeRestaurant(updated[0]),
+        verification,
+      });
+    } catch (error) {
+      console.error("Partner verify custom domain error:", error);
+      res.status(500).json({ error: "DNS tekshirishda xatolik yuz berdi." });
     }
   });
 

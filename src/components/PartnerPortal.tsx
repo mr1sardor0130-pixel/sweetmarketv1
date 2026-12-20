@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FileText,
   Gift,
+  Globe,
   ImagePlus,
   KeyRound,
   LayoutDashboard,
@@ -211,6 +212,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState<boolean>(true);
   const [updatingOrderId, setUpdatingOrderId] = useState<number | null>(null);
   const [adminStandard, setAdminStandard] = useState<AdminDeliveryStandard>(DEFAULT_ADMIN_STANDARD);
+  const [isVerifyingDomain, setIsVerifyingDomain] = useState(false);
+  const [domainCheckResult, setDomainCheckResult] = useState<any | null>(null);
 
   // Brand, Logo & Banner Application form
   const [brandForm, setBrandForm] = useState({
@@ -5496,6 +5499,173 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                       </span>
                     </div>
                   </div>
+                </div>
+
+                {/* Custom Domain & Eskiz DNS Status Card */}
+                <div className="bg-white border border-[#E6DFD6] rounded-xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Globe className="w-4 h-4 text-sky-700" />
+                      <h2 className="text-sm font-bold text-[#23140B]">
+                        Shaxsiy Domain (Eskiz DNS)
+                      </h2>
+                    </div>
+                    {restaurant.customDomain && (
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${
+                          restaurant.customDomainStatus === "active"
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : restaurant.customDomainStatus === "failed"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                        }`}
+                      >
+                        {restaurant.customDomainStatus === "active"
+                          ? "DNS Faol ✓"
+                          : restaurant.customDomainStatus === "failed"
+                          ? "DNS Xato"
+                          : "DNS Kutilmoqda"}
+                      </span>
+                    )}
+                  </div>
+
+                  {restaurant.customDomain ? (
+                    <div className="space-y-3 text-xs">
+                      <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] text-sky-800 font-semibold">
+                            Ulangan shaxsiy domen
+                          </div>
+                          <a
+                            href={toSafeHref(`https://${restaurant.customDomain}`) || "#"}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-mono font-bold text-sm text-sky-950 hover:underline inline-flex items-center gap-1"
+                          >
+                            <span>https://{restaurant.customDomain}</span>
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                          </a>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isVerifyingDomain}
+                          onClick={async () => {
+                            setIsVerifyingDomain(true);
+                            try {
+                              const res = await partnerFetch("/api/partner/portal/verify-domain", {
+                                method: "POST",
+                              });
+                              if (res.restaurant) setRestaurant(res.restaurant);
+                              setDomainCheckResult(res.verification || null);
+                              showToast(res.verification?.diagnosticUz || "DNS tekshirildi");
+                            } catch (err: any) {
+                              showToast(err.message);
+                            } finally {
+                              setIsVerifyingDomain(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${isVerifyingDomain ? "animate-spin" : ""}`}
+                          />
+                          <span>DNS ni tekshirish</span>
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[#6E5647]">
+                          Asosiy sahifa (/) ochilish rejimi:
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[
+                            {
+                              id: "storefront",
+                              label: "Mahsulot Vitrinasi (+ /kabinet)",
+                            },
+                            {
+                              id: "cabinet",
+                              label: "To'g'ridan-to'g'ri Kabinet",
+                            },
+                          ].map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await partnerFetch("/api/partner/portal/systems", {
+                                    method: "PATCH",
+                                    body: JSON.stringify({ customDomainTargetMode: opt.id }),
+                                  });
+                                  if (res.restaurant) setRestaurant(res.restaurant);
+                                  showToast("Domain ochilish rejimi yangilandi!");
+                                } catch (err: any) {
+                                  showToast(err.message);
+                                }
+                              }}
+                              className={`py-2 px-3 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                (restaurant.customDomainTargetMode || "storefront") === opt.id
+                                  ? "bg-[#4B2510] text-white border-[#4B2510]"
+                                  : "bg-[#FAF8F5] text-[#3B1B0B] border-[#E6DFD6]"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {(domainCheckResult?.diagnosticUz || restaurant.customDomainLastError) && (
+                        <div className="p-2.5 rounded-lg bg-[#FAF8F5] border border-[#E6DFD6] text-[11px] text-[#3B1B0B]">
+                          {domainCheckResult?.diagnosticUz || restaurant.customDomainLastError}
+                        </div>
+                      )}
+
+                      {Array.isArray(restaurant.customDomainDnsGuide?.records) && (
+                        <div className="border border-[#E6DFD6] rounded-lg overflow-hidden">
+                          <div className="bg-[#FAF8F5] px-3 py-2 text-[11px] font-bold text-[#3B1B0B] border-b border-[#E6DFD6]">
+                            Eskiz.uz DNS jadvali
+                          </div>
+                          <div className="divide-y divide-[#EFE8DF]">
+                            {restaurant.customDomainDnsGuide.records.map((rec: any, idx: number) => (
+                              <div
+                                key={idx}
+                                className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#23140B] text-white font-mono font-bold text-[10px]">
+                                    {rec.type}
+                                  </span>
+                                  <code className="font-mono font-bold text-[#23140B]">
+                                    {rec.host}
+                                  </code>
+                                  <span className="text-[#8A6D5B]">→</span>
+                                  <code className="font-mono text-sky-900 break-all">
+                                    {rec.value}
+                                  </code>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(rec.value);
+                                    showToast(`Qiymat nusxalandi: ${rec.value}`);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-white border border-[#E6DFD6] hover:bg-[#F4ECE2] text-[10.5px] font-semibold cursor-pointer"
+                                >
+                                  Nusxa
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg text-[11.5px] text-[#6E5647]">
+                      Hozircha shaxsiy domain (masalan: <span className="font-mono">shop.brendingiz.uz</span>) ulanmagan.
+                      Admin panelda Hamkorlar bo&apos;limidan domeningizni biriktirib, Eskiz DNS yozuvlarini sozlash mumkin.
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

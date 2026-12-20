@@ -26,6 +26,8 @@
     { "source": "/maxfiylik", "destination": "/api/index" },
     { "source": "/offer", "destination": "/api/index" },
     { "source": "/oferta", "destination": "/api/index" },
+    { "source": "/kabinet", "destination": "/api/index" },
+    { "source": "/login", "destination": "/api/index" },
     { "source": "/((?!api/|assets/|src/assets/|index\\.html|manifest\\.json|favicon\\.ico).*)", "destination": "/index.html" }
   ]
 }

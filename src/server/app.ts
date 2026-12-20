@@ -43,6 +43,7 @@ import {
 import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
 import { encryptField } from "../lib/cryptoField.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
+import { isReservedOrPlatformDomain, normalizeCustomDomain } from "../lib/customDomain.ts";
 import {
   matchesGiftAudience,
   normalizeSingleRecipient,
@@ -700,6 +701,58 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
     });
   });
 
+  // Resolve active custom domain tenant strictly from request Host / X-Forwarded-Host header
+  app.get("/api/tenant/resolve", async (req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const rawHost = String(req.get("x-forwarded-host") || req.get("host") || "")
+        .split(",")[0]
+        .trim();
+      const host = normalizeCustomDomain(rawHost);
+      if (!host || isReservedOrPlatformDomain(host)) {
+        return res.json({ customDomainMatched: false, host: host || null, tenant: null });
+      }
+      if (!isDatabaseConfigured() || !(await ensureDatabaseReady())) {
+        return res.json({ customDomainMatched: false, host, tenant: null });
+      }
+      const db = getDb();
+      const matched = await db
+        .select({
+          id: restaurants.id,
+          slug: restaurants.slug,
+          name: restaurants.name,
+          partnerCategory: restaurants.partnerCategory,
+          description: restaurants.description,
+          address: restaurants.address,
+          phone: restaurants.phone,
+          logoUrl: restaurants.logoUrl,
+          bannerImageUrl: restaurants.bannerImageUrl,
+          isVerified: restaurants.isVerified,
+          workingHours: restaurants.workingHours,
+          isAcceptingOrders: restaurants.isAcceptingOrders,
+          customDomain: restaurants.customDomain,
+          customDomainTargetMode: restaurants.customDomainTargetMode,
+          customDomainStatus: restaurants.customDomainStatus,
+          isActive: restaurants.isActive,
+        })
+        .from(restaurants)
+        .where(and(eq(restaurants.customDomain, host), eq(restaurants.isActive, true)))
+        .limit(1);
+
+      if (!matched.length) {
+        return res.json({ customDomainMatched: false, host, tenant: null });
+      }
+      return res.json({
+        customDomainMatched: true,
+        host,
+        tenant: matched[0],
+      });
+    } catch (error) {
+      console.error("Tenant resolve error:", error);
+      return res.json({ customDomainMatched: false, host: null, tenant: null });
+    }
+  });
+
   // Bootstrap state (real catalog, categories, banners, store settings, session user, favorites, cart, orders, AI cakes)
   app.get("/api/bootstrap", optionalAuth, async (req: AuthenticatedRequest, res) => {
     setNoStoreHeaders(res);
@@ -777,6 +830,9 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
             minOrderAmount: restaurants.minOrderAmount,
             specialties: restaurants.specialties,
             rating: restaurants.rating,
+            customDomain: restaurants.customDomain,
+            customDomainTargetMode: restaurants.customDomainTargetMode,
+            customDomainStatus: restaurants.customDomainStatus,
             isActive: restaurants.isActive,
           })
           .from(restaurants)
@@ -937,6 +993,17 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         .orderBy(desc(reviews.createdAt))
         .limit(80);
 
+      const rawReqHost = String(req.get("x-forwarded-host") || req.get("host") || "")
+        .split(",")[0]
+        .trim();
+      const normalizedReqHost = normalizeCustomDomain(rawReqHost);
+      const customDomainTenant =
+        normalizedReqHost && !isReservedOrPlatformDomain(normalizedReqHost)
+          ? activeRestaurants.find(
+              (r) => (r.customDomain || "").toLowerCase() === normalizedReqHost
+            ) || null
+          : null;
+
       res.json({
         dbConnected: true,
         blobConfigured: isBlobConfigured(),
@@ -945,6 +1012,20 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         imageAiConfigured: Boolean(imageProvider),
         imageProvider,
         botUsername: getTelegramBotUsername() || null,
+        customDomainTenant: customDomainTenant
+          ? {
+              id: customDomainTenant.id,
+              slug: customDomainTenant.slug,
+              name: customDomainTenant.name,
+              partnerCategory: customDomainTenant.partnerCategory,
+              logoUrl: customDomainTenant.logoUrl,
+              bannerImageUrl: customDomainTenant.bannerImageUrl,
+              customDomain: customDomainTenant.customDomain,
+              customDomainTargetMode: customDomainTenant.customDomainTargetMode,
+              customDomainStatus: customDomainTenant.customDomainStatus,
+              isVerified: customDomainTenant.isVerified,
+            }
+          : null,
         products: enrichedProducts,
         categories: activeCategories,
         banners: activeBanners.map(sanitizeBannerForClient),
@@ -1021,6 +1102,9 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
             minOrderAmount: restaurants.minOrderAmount,
             specialties: restaurants.specialties,
             rating: restaurants.rating,
+            customDomain: restaurants.customDomain,
+            customDomainTargetMode: restaurants.customDomainTargetMode,
+            customDomainStatus: restaurants.customDomainStatus,
             isActive: restaurants.isActive,
           })
           .from(restaurants)

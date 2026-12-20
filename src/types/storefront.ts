@@ -92,6 +92,9 @@ export interface PartnerRestaurant {
   acceptsCustomAiCakes?: boolean;
   specialties: string[];
   rating: string;
+  customDomain?: string | null;
+  customDomainTargetMode?: string | null;
+  customDomainStatus?: string | null;
   isActive: boolean;
 }
 

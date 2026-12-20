@@ -577,7 +577,15 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS location_updated_at TIMESTAMP`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_domain TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_domain_target_mode TEXT NOT NULL DEFAULT 'storefront'`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_domain_status TEXT NOT NULL DEFAULT 'none'`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_domain_verification_token TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_domain_verified_at TIMESTAMP`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_domain_checked_at TIMESTAMP`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS custom_domain_last_error TEXT`;
     await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurants_login_username ON restaurants (login_username) WHERE login_username IS NOT NULL`;
+    await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_restaurants_custom_domain ON restaurants (custom_domain) WHERE custom_domain IS NOT NULL`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS partner_telegram_sessions (

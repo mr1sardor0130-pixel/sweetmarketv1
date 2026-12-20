@@ -10,6 +10,7 @@ import {
   Phone,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   Star,
   Store,
@@ -38,6 +39,8 @@ interface RestaurantPortfolioViewProps {
   onOrderAiCakeHere: (restaurantId: number | null, restaurantName: string) => void;
   onBack: () => void;
   isDesktop: boolean;
+  customDomainMode?: boolean;
+  onOpenPartnerCabinet?: () => void;
 }
 
 const DEFAULT_PORTFOLIO_COVER = "/src/assets/images/hero_partner_bakery_1796641045470.jpg";
@@ -63,6 +66,8 @@ export default function RestaurantPortfolioView({
   onOrderAiCakeHere,
   onBack,
   isDesktop,
+  customDomainMode = false,
+  onOpenPartnerCabinet,
 }: RestaurantPortfolioViewProps) {
   const [subTab, setSubTab] = useState<"catalog" | "reviews" | "about">("catalog");
   const [selectedCategory, setSelectedCategory] = useState<string>("Barchasi");
@@ -137,20 +142,41 @@ export default function RestaurantPortfolioView({
           : "px-4 sm:px-5 pt-4 pb-8 space-y-5 animate-fadeIn"
       }
     >
-      {/* Top Back Bar */}
+      {/* Top Back / Storefront Bar */}
       <div className="flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white hover:bg-[#FAF6F0] border border-[#E6DACB] text-[#3B1B0B] text-xs sm:text-[13px] font-bold inline-flex items-center gap-2 transition cursor-pointer shadow-2xs whitespace-nowrap"
-        >
-          <ArrowLeft className="w-4 h-4 shrink-0" />
-          <span>Orqaga</span>
-        </button>
+        {!customDomainMode ? (
+          <button
+            type="button"
+            onClick={onBack}
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white hover:bg-[#FAF6F0] border border-[#E6DACB] text-[#3B1B0B] text-xs sm:text-[13px] font-bold inline-flex items-center gap-2 transition cursor-pointer shadow-2xs whitespace-nowrap"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span>Orqaga</span>
+          </button>
+        ) : (
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-[#E6DACB] text-[#3B1B0B] text-xs font-bold shadow-2xs">
+            <Store className="w-4 h-4 text-[#5B2E10]" />
+            <span>Rasmiy Reseller Do&apos;koni</span>
+          </div>
+        )}
 
-        <span className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] truncate">
-          Tashkilot Portfolio Sahifasi
-        </span>
+        <div className="flex items-center gap-2">
+          {customDomainMode && onOpenPartnerCabinet && (
+            <button
+              type="button"
+              onClick={onOpenPartnerCabinet}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
+              <span>Hamkor Kabineti</span>
+            </button>
+          )}
+          {!customDomainMode && (
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#8A6D5B] truncate">
+              Tashkilot Portfolio Sahifasi
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Portfolio Cover Banner + Store Identity Header */}

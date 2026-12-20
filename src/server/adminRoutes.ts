@@ -104,6 +104,15 @@ import {
   sanitizeTolovGoWebhookDomain,
 } from "../lib/tolovgo.ts";
 import { sanitizeRestaurant } from "./partnerRoutes.ts";
+import {
+  normalizeCustomDomainTargetMode,
+  validateCustomDomainInput,
+} from "../lib/customDomain.ts";
+import {
+  generateDomainVerificationToken,
+  resolveServerDnsTargets,
+  verifyCustomDomainDns,
+} from "../lib/customDomainDns.ts";
 import { sendPartnerAccessCardToTelegram } from "../lib/partnerBotAuth.ts";
 import {
   callTelegramBotApi,
@@ -2746,7 +2755,11 @@ export function createAdminRouter() {
           phone: u.phone,
           role: u.role,
         }));
-      res.json({ restaurants: rows.map(sanitizeRestaurant), telegramUsers });
+      res.json({
+        restaurants: rows.map(sanitizeRestaurant),
+        telegramUsers,
+        dnsConfig: resolveServerDnsTargets(),
+      });
     } catch (error) {
       console.error("Admin restaurants error:", error);
       res.status(500).json({ error: "Restoranlarni yuklab bo'lmadi." });
@@ -2795,12 +2808,29 @@ export function createAdminRouter() {
         return res.status(400).json({ error: tgResolved.error });
       }
 
+      const domainCheck = validateCustomDomainInput(req.body?.customDomain);
+      if (!domainCheck.ok) {
+        return res.status(400).json({ error: domainCheck.error });
+      }
+      const nextCustomDomain = domainCheck.domain;
+      const customDomainTargetMode = normalizeCustomDomainTargetMode(
+        req.body?.customDomainTargetMode
+      );
+
       const existingAll = await db.select().from(restaurants);
       if (existingAll.some((r) => r.slug.toLowerCase() === slug)) {
         return res.status(409).json({ error: `/${slug} havolasi allaqachon band. Boshqa nom tanlang.` });
       }
       if (loginUsername && existingAll.some((r) => (r.loginUsername || "").toLowerCase() === loginUsername)) {
         return res.status(409).json({ error: `"${loginUsername}" logini allaqachon band.` });
+      }
+      if (
+        nextCustomDomain &&
+        existingAll.some((r) => (r.customDomain || "").toLowerCase() === nextCustomDomain)
+      ) {
+        return res.status(409).json({
+          error: `"${nextCustomDomain}" domeni boshqa hamkor kabinetiga biriktirilgan.`,
+        });
       }
 
       const ownerName =
@@ -2881,6 +2911,10 @@ export function createAdminRouter() {
           acceptsCustomAiCakes: Boolean(req.body?.acceptsCustomAiCakes),
           rating,
           prepCapacity,
+          customDomain: nextCustomDomain,
+          customDomainTargetMode,
+          customDomainStatus: nextCustomDomain ? "pending" : "none",
+          customDomainVerificationToken: nextCustomDomain ? generateDomainVerificationToken() : null,
           isActive: req.body?.isActive !== false,
         })
         .returning();
@@ -3050,6 +3084,47 @@ export function createAdminRouter() {
         }
       }
 
+      if (req.body?.customDomain !== undefined) {
+        const domainCheck = validateCustomDomainInput(req.body.customDomain);
+        if (!domainCheck.ok) {
+          return res.status(400).json({ error: domainCheck.error });
+        }
+        const nextDomain = domainCheck.domain;
+        if (!nextDomain) {
+          patch.customDomain = null;
+          patch.customDomainStatus = "none";
+          patch.customDomainVerificationToken = null;
+          patch.customDomainVerifiedAt = null;
+          patch.customDomainCheckedAt = null;
+          patch.customDomainLastError = null;
+        } else {
+          if (
+            existingAll.some(
+              (r) => r.id !== id && (r.customDomain || "").toLowerCase() === nextDomain
+            )
+          ) {
+            return res.status(409).json({
+              error: `"${nextDomain}" domeni boshqa hamkor kabinetiga allaqachon biriktirilgan.`,
+            });
+          }
+          patch.customDomain = nextDomain;
+          if ((current.customDomain || "").toLowerCase() !== nextDomain) {
+            patch.customDomainStatus = "pending";
+            patch.customDomainVerificationToken = generateDomainVerificationToken();
+            patch.customDomainVerifiedAt = null;
+            patch.customDomainCheckedAt = null;
+            patch.customDomainLastError = null;
+          } else if (!current.customDomainVerificationToken) {
+            patch.customDomainVerificationToken = generateDomainVerificationToken();
+          }
+        }
+      }
+      if (req.body?.customDomainTargetMode !== undefined) {
+        patch.customDomainTargetMode = normalizeCustomDomainTargetMode(
+          req.body.customDomainTargetMode
+        );
+      }
+
       const updated = await db
         .update(restaurants)
         .set(patch)
@@ -3083,6 +3158,61 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Update restaurant error:", error);
       res.status(500).json({ error: "Restoranni yangilab bo'lmadi." });
+    }
+  });
+
+  // Admin: Verify live Eskiz DNS records (A / CNAME / TXT) for partner custom domain
+  router.post("/restaurants/:id/verify-domain", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Yaroqsiz restoran ID." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+      const rows = await db.select().from(restaurants).where(eq(restaurants.id, id)).limit(1);
+      if (!rows.length) {
+        return res.status(404).json({ error: "Restoran topilmadi." });
+      }
+      const rest = rows[0];
+      if (!rest.customDomain) {
+        return res.status(400).json({
+          error: "Avval ushbu hamkorga shaxsiy domain kiriting va saqlang.",
+        });
+      }
+
+      const token = rest.customDomainVerificationToken || generateDomainVerificationToken();
+      const verification = await verifyCustomDomainDns(rest.customDomain, token);
+      const now = new Date();
+
+      const updated = await db
+        .update(restaurants)
+        .set({
+          customDomainVerificationToken: token,
+          customDomainStatus: verification.status,
+          customDomainCheckedAt: now,
+          customDomainVerifiedAt: verification.verified ? now : rest.customDomainVerifiedAt,
+          customDomainLastError: verification.verified ? null : verification.diagnosticUz,
+          updatedAt: now,
+        })
+        .where(eq(restaurants.id, id))
+        .returning();
+
+      await logAudit(
+        "Admin",
+        "restaurant_domain_verified",
+        "restaurants",
+        id,
+        `${rest.customDomain}: ${verification.status} (${verification.diagnosticUz})`
+      );
+
+      res.json({
+        restaurant: sanitizeRestaurant(updated[0]),
+        verification,
+      });
+    } catch (error) {
+      console.error("Verify restaurant custom domain error:", error);
+      res.status(500).json({ error: "Domain DNS tekshiruvida xatolik yuz berdi." });
     }
   });
 
