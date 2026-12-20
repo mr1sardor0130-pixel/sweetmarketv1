@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { GoogleGenAI } from "@google/genai";
@@ -600,17 +601,101 @@ export function createMarketingRouter() {
           }
         }
 
-        if (creds[0]?.isTotpEnabled && creds[0]?.totpSecret) {
+        const adminCred = cred || creds[0];
+        const totpReady = Boolean(adminCred?.isTotpEnabled && adminCred?.totpSecret);
+        const otpMethod =
+          adminCred?.loginOtpMethod === "telegram" || adminCred?.loginOtpMethod === "both"
+            ? adminCred.loginOtpMethod
+            : "totp";
+        const otpRequired = Boolean(adminCred?.loginOtpEnabled || totpReady);
+
+        if (adminCred && otpRequired) {
+          const canUseTotp =
+            totpReady && (otpMethod === "totp" || otpMethod === "both" || !adminCred.loginOtpEnabled);
+          const canUseTelegram =
+            Boolean(adminCred.loginOtpEnabled) &&
+            (otpMethod === "telegram" || otpMethod === "both" || !totpReady);
+
           if (!totpCode) {
-            return res.status(401).json({ error: "2FA (Authenticator) kodini kiriting.", requiresTotp: true });
+            let tgSent = false;
+            if (canUseTelegram && isTelegramConfigured()) {
+              const targetTgId = effectiveTelegramId || getEnvAdminTelegramIds()[0] || null;
+              if (targetTgId && db) {
+                const otpCode = String(crypto.randomInt(100000, 1000000));
+                await db
+                  .update(adminCredentials)
+                  .set({
+                    actionOtpHash: hashPassword(otpCode),
+                    actionOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000),
+                    actionOtpPurpose: "login_otp",
+                    actionOtpAttempts: 0,
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(adminCredentials.id, adminCred.id));
+                tgSent = Boolean(
+                  await sendTelegramMessage(
+                    targetTgId,
+                    `🔐 <b>SweetMarket Marketing Hub — Kirish OTP Kodi</b>\n\nTasdiqlash kodi:\n<code>${otpCode}</code>\n\nKod 5 daqiqa amal qiladi.`
+                  )
+                );
+              }
+            }
+            if (!canUseTotp && !tgSent) {
+              return res.status(503).json({
+                error:
+                  "Admin 2FA OTP yoqilgan, lekin tasdiqlash kanalini yuborib bo'lmadi. /admin paneldan kiring.",
+              });
+            }
+            return res.status(401).json({
+              error: tgSent
+                ? "6 xonali OTP kodi Telegramingizga yuborildi. Kodni kiriting."
+                : "2FA (Authenticator) kodini kiriting.",
+              requiresTotp: true,
+            });
           }
-          const okTotpValid = verifyTotpToken({
-            secret: creds[0].totpSecret,
-            token: totpCode,
-            windowSteps: 2,
-          });
-          if (!okTotpValid) {
-            return res.status(401).json({ error: "2FA kodi noto'g'ri.", requiresTotp: true });
+
+          let otpOk = false;
+          if (canUseTotp && /^\d{6}$/.test(totpCode)) {
+            otpOk = verifyTotpToken({
+              secret: adminCred.totpSecret,
+              token: totpCode,
+              windowSteps: 2,
+            });
+          }
+          if (
+            !otpOk &&
+            canUseTelegram &&
+            db &&
+            adminCred.actionOtpHash &&
+            adminCred.actionOtpPurpose === "login_otp" &&
+            adminCred.actionOtpExpiresAt &&
+            new Date(adminCred.actionOtpExpiresAt) > new Date() &&
+            (adminCred.actionOtpAttempts || 0) < 5
+          ) {
+            if (verifyPassword(totpCode, adminCred.actionOtpHash)) {
+              otpOk = true;
+              await db
+                .update(adminCredentials)
+                .set({
+                  actionOtpHash: null,
+                  actionOtpExpiresAt: null,
+                  actionOtpPurpose: null,
+                  actionOtpAttempts: 0,
+                  updatedAt: new Date(),
+                })
+                .where(eq(adminCredentials.id, adminCred.id));
+            } else {
+              await db
+                .update(adminCredentials)
+                .set({
+                  actionOtpAttempts: (adminCred.actionOtpAttempts || 0) + 1,
+                  updatedAt: new Date(),
+                })
+                .where(eq(adminCredentials.id, adminCred.id));
+            }
+          }
+          if (!otpOk) {
+            return res.status(401).json({ error: "2FA / OTP kodi noto'g'ri yoki muddati o'tgan.", requiresTotp: true });
           }
         }
 

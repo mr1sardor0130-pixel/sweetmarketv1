@@ -187,6 +187,7 @@ export default function PartnerPortal({
   const [isCreatingTgLogin, setIsCreatingTgLogin] = useState(false);
 
   // Password / Login Recovery state
+  const [recoveryMode, setRecoveryMode] = useState<"telegram_code" | "totp">("telegram_code");
   const [recoveryCodeSent, setRecoveryCodeSent] = useState(false);
   const [recoveryCodeInput, setRecoveryCodeInput] = useState("");
   const [recoveryTgSession, setRecoveryTgSession] = useState<{
@@ -345,13 +346,15 @@ export default function PartnerPortal({
 
   const [totpSetupData, setTotpSetupData] = useState<{
     secret: string;
-    qrDataUrl: string;
+    qrDataUrl: string | null;
+    qrFallback?: boolean;
     telegramSent: boolean;
   } | null>(null);
   const [totpVerifyCode, setTotpVerifyCode] = useState("");
   const [isSettingUpTotp, setIsSettingUpTotp] = useState(false);
   const [otpDisablePassword, setOtpDisablePassword] = useState("");
   const [isUpdatingOtpConfig, setIsUpdatingOtpConfig] = useState(false);
+  const [otpConnectPromptDismissed, setOtpConnectPromptDismissed] = useState(false);
   const [downloadingPdfOrderId, setDownloadingPdfOrderId] = useState<number | null>(null);
 
   const logoFileRef = useRef<HTMLInputElement | null>(null);
@@ -783,6 +786,7 @@ export default function PartnerPortal({
     if (meRes.ok) {
       applyWorkspaceData(await meRes.json());
     }
+    setOtpConnectPromptDismissed(false);
     setAuthenticated(true);
     showToast(toastMsg);
   };
@@ -928,7 +932,7 @@ export default function PartnerPortal({
     }
   };
 
-  const handleStartRecovery = async (mode: "telegram_code" | "telegram_auth") => {
+  const handleStartRecovery = async (mode: "telegram_code" | "telegram_auth" | "totp") => {
     setLoginError(null);
     setIsRecovering(true);
     try {
@@ -943,6 +947,10 @@ export default function PartnerPortal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
         setLoginError(data.error || "Tiklash so'rovini yuborib bo'lmadi.");
         return;
       }
@@ -950,7 +958,9 @@ export default function PartnerPortal({
         setRecoveryTgSession(data);
         setRecoveryCodeSent(false);
       } else {
+        setRecoveryMode(mode === "totp" ? "totp" : "telegram_code");
         setRecoveryCodeSent(true);
+        setRecoveryCodeInput("");
         setRecoveryTgSession(null);
       }
     } catch {
@@ -976,6 +986,10 @@ export default function PartnerPortal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
         setLoginError(data.error || "Tiklash kodi noto'g'ri.");
         return;
       }
@@ -994,6 +1008,14 @@ export default function PartnerPortal({
   const handleCompleteRecoveryReset = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!recoveryVerified) return;
+    if (
+      recoveryNewPassword.length < 8 ||
+      !/[A-Za-z]/.test(recoveryNewPassword) ||
+      !/\d/.test(recoveryNewPassword)
+    ) {
+      setLoginError("Yangi parol kamida 8 ta belgidan iborat bo'lib, harf va raqam qatnashishi shart.");
+      return;
+    }
     setLoginError(null);
     setIsRecovering(true);
     try {
@@ -1984,14 +2006,14 @@ export default function PartnerPortal({
                   </h2>
                   <p className="text-[#6E5647]">
                     Unutilgan loginni ko&apos;rish va yangi parol o&apos;rnatish uchun ulangan Telegram
-                    hisobingiz orqali tasdiqlang.
+                    hisobingiz yoki Google Authenticator (2FA) orqali tasdiqlang.
                   </p>
                 </div>
 
-                {!publicInfo?.hasTelegramLinked ? (
+                {!publicInfo?.hasTelegramLinked && !publicInfo?.hasTotpConfigured ? (
                   <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
-                    Ushbu restoranga Telegram hisobi bog&apos;lanmagan. Administrator bilan bog&apos;lanib
-                    Telegram ID biriktiring.
+                    Ushbu restoranga Telegram yoki 2FA Authenticator bog&apos;lanmagan. Administrator
+                    bilan bog&apos;lanib Telegram ID biriktiring.
                   </div>
                 ) : recoveryVerified ? (
                   <form onSubmit={handleCompleteRecoveryReset} className="space-y-3">
@@ -2024,18 +2046,23 @@ export default function PartnerPortal({
                     </div>
                     <div>
                       <label className="block font-semibold text-[#3B1B0B] mb-1">
-                        Yangi parol (kamida 6 belgi)
+                        Yangi parol (kamida 8 belgi, harf + raqam)
                       </label>
                       <input
                         required
                         type="password"
-                        minLength={6}
+                        minLength={8}
                         value={recoveryNewPassword}
                         onChange={(e) => setRecoveryNewPassword(e.target.value)}
-                        placeholder="••••••"
+                        placeholder="••••••••"
                         className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
                       />
                     </div>
+                    {loginError && (
+                      <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-medium">
+                        {loginError}
+                      </div>
+                    )}
                     <button
                       type="submit"
                       disabled={isRecovering}
@@ -2047,11 +2074,15 @@ export default function PartnerPortal({
                 ) : recoveryCodeSent ? (
                   <form onSubmit={handleConfirmRecoveryCode} className="space-y-3">
                     <div className="p-3 rounded-lg bg-sky-50 border border-sky-200 text-sky-900">
-                      Loginingiz va 6 xonali tiklash kodi ulangan Telegram hisobingizga yuborildi!
+                      {recoveryMode === "totp"
+                        ? "Google Authenticator / Authy ilovangizdagi joriy 6 xonali 2FA kodini kiriting!"
+                        : "Loginingiz va 6 xonali tiklash kodi ulangan Telegram hisobingizga yuborildi!"}
                     </div>
                     <div>
                       <label className="block font-semibold text-[#3B1B0B] mb-1">
-                        Telegramdan kelgan 6 xonali kod
+                        {recoveryMode === "totp"
+                          ? "Authenticator 6 xonali kodi"
+                          : "Telegramdan kelgan 6 xonali kod"}
                       </label>
                       <input
                         required
@@ -2065,10 +2096,18 @@ export default function PartnerPortal({
                         className="w-full px-4 py-2.5 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg font-mono text-center text-base tracking-[0.3em] font-bold"
                       />
                     </div>
+                    {loginError && (
+                      <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-medium">
+                        {loginError}
+                      </div>
+                    )}
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        onClick={() => setRecoveryCodeSent(false)}
+                        onClick={() => {
+                          setRecoveryCodeSent(false);
+                          setLoginError(null);
+                        }}
                         className="px-3 py-2 rounded-lg border border-[#E6DFD6] bg-[#FAF8F5] font-semibold cursor-pointer"
                       >
                         Orqaga
@@ -2108,24 +2147,44 @@ export default function PartnerPortal({
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    <button
-                      type="button"
-                      disabled={isRecovering}
-                      onClick={() => handleStartRecovery("telegram_code")}
-                      className="w-full py-2.5 px-4 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Telegramga Tiklash OTP Kodini Yuborish</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isRecovering}
-                      onClick={() => handleStartRecovery("telegram_auth")}
-                      className="w-full py-2.5 px-4 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#3B1B0B] font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                    >
-                      <Shield className="w-3.5 h-3.5" />
-                      <span>Telegram Bot Havola bilan Tasdiqlash</span>
-                    </button>
+                    {publicInfo?.hasTelegramLinked && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isRecovering}
+                          onClick={() => handleStartRecovery("telegram_code")}
+                          className="w-full py-2.5 px-4 bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Telegramga Tiklash OTP Kodini Yuborish</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRecovering}
+                          onClick={() => handleStartRecovery("telegram_auth")}
+                          className="w-full py-2.5 px-4 bg-[#FAF8F5] hover:bg-[#F4ECE2] border border-[#E6DFD6] text-[#3B1B0B] font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                        >
+                          <Shield className="w-3.5 h-3.5" />
+                          <span>Telegram Bot Havola bilan Tasdiqlash</span>
+                        </button>
+                      </>
+                    )}
+                    {publicInfo?.hasTotpConfigured && (
+                      <button
+                        type="button"
+                        disabled={isRecovering}
+                        onClick={() => handleStartRecovery("totp")}
+                        className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Google Authenticator (TOTP) kodi bilan tiklash</span>
+                      </button>
+                    )}
+                    {loginError && (
+                      <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-medium">
+                        {loginError}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2462,6 +2521,62 @@ export default function PartnerPortal({
         </header>
 
         <main className="flex-1 overflow-y-auto p-3.5 sm:p-8 pb-24 lg:pb-8 space-y-6">
+          {/* Persistent OTP Connection Reminder Banner */}
+          {!restaurant.partnerOtpEnabled && (
+            <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="font-bold text-indigo-950">
+                    Kabinetda 2FA OTP Himoyasi Ulanmagan!
+                  </div>
+                  <p className="text-indigo-800">
+                    Har safar kirishda Telegram Bot OTP yoki Google Authenticator kodini so&apos;rash
+                    uchun 2FA ni faollashtiring.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {restaurant.hasTelegramLinked && (
+                  <button
+                    type="button"
+                    disabled={isUpdatingOtpConfig}
+                    onClick={async () => {
+                      setIsUpdatingOtpConfig(true);
+                      try {
+                        const res = await partnerFetch("/api/partner/portal/security/otp/config", {
+                          method: "POST",
+                          body: JSON.stringify({ enabled: true, method: "telegram" }),
+                        });
+                        if (res.restaurant) setRestaurant(res.restaurant);
+                        setOtpConnectPromptDismissed(true);
+                        showToast("Telegram Bot OTP himoyasi yoqildi!");
+                      } catch (err: any) {
+                        showToast(err.message);
+                      } finally {
+                        setIsUpdatingOtpConfig(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Telegram OTP Yoqish</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSection("profile")}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>2FA Ulash</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 1. OVERVIEW, STOREFRONT PREVIEW & BRAND/LOGO/BANNER APPLICATION */}
           {section === "overview" && (
             <div className="space-y-6">
@@ -6098,11 +6213,11 @@ export default function PartnerPortal({
                     </label>
                     <input
                       type="password"
-                      minLength={6}
+                      minLength={8}
                       required={!restaurant.hasLoginCredentials}
                       value={credForm.newPassword}
                       onChange={(e) => setCredForm((p) => ({ ...p, newPassword: e.target.value }))}
-                      placeholder="Kamida 6 ta belgi"
+                      placeholder="Kamida 8 belgi (harf + raqam)"
                       className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#E6DFD6] rounded-lg"
                     />
                   </div>
@@ -6112,7 +6227,7 @@ export default function PartnerPortal({
                     </label>
                     <input
                       type="password"
-                      minLength={6}
+                      minLength={8}
                       required={Boolean(credForm.newPassword)}
                       value={credForm.confirmPassword}
                       onChange={(e) =>
@@ -6424,11 +6539,18 @@ export default function PartnerPortal({
 
                   {totpSetupData && (
                     <div className="pt-2 border-t border-[#E6DFD6] flex flex-col sm:flex-row gap-4 items-center">
-                      <img
-                        src={totpSetupData.qrDataUrl}
-                        alt="TOTP QR"
-                        className="w-28 h-28 rounded-lg border border-[#E6DFD6] bg-white p-1 shrink-0"
-                      />
+                      {totpSetupData.qrDataUrl ? (
+                        <img
+                          src={totpSetupData.qrDataUrl}
+                          alt="TOTP QR"
+                          className="w-28 h-28 rounded-lg border border-[#E6DFD6] bg-white p-1 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-28 h-28 rounded-lg border border-dashed border-amber-300 bg-amber-50 p-2 shrink-0 flex flex-col items-center justify-center text-center gap-1 text-[10px] text-amber-800 font-medium">
+                          <KeyRound className="w-5 h-5" />
+                          <span>QR o&apos;rniga kalitni qo&apos;lda kiriting</span>
+                        </div>
+                      )}
                       <div className="flex-1 space-y-2 w-full">
                         <div className="text-[11px] text-[#5D473A]">
                           Ilovada QR skanerlang yoki maxfiy kalitni kiriting:
@@ -6941,6 +7063,100 @@ export default function PartnerPortal({
         </div>
       )}
 
+      {/* POST-LOGIN OTP CONNECTION OFFER MODAL */}
+      {authenticated && restaurant && !restaurant.partnerOtpEnabled && !otpConnectPromptDismissed && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E6DFD6] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[#23140B]">
+                    Kabinet Xavfsizligi: OTP Himoyasini Ulang!
+                  </h3>
+                  <p className="text-[11px] text-[#6E5647] mt-0.5">
+                    Kabinetga kirishda 2-bosqichli OTP kodi hali faollashtirilmagan.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOtpConnectPromptDismissed(true)}
+                className="p-1.5 rounded-lg bg-[#FAF8F5] hover:bg-[#EFE4D6] text-[#5D473A] cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-indigo-50/70 border border-indigo-100 rounded-xl text-indigo-950 leading-relaxed">
+              2FA OTP yoqilsa, do&apos;kon mablag&apos;lari va buyurtmalaringiz parol tarqalib ketgan taqdirda ham
+              xavfsiz bo&apos;ladi.
+            </div>
+
+            <div className="space-y-2">
+              {restaurant.hasTelegramLinked ? (
+                <button
+                  type="button"
+                  disabled={isUpdatingOtpConfig}
+                  onClick={async () => {
+                    setIsUpdatingOtpConfig(true);
+                    try {
+                      const res = await partnerFetch("/api/partner/portal/security/otp/config", {
+                        method: "POST",
+                        body: JSON.stringify({ enabled: true, method: "telegram" }),
+                      });
+                      if (res.restaurant) setRestaurant(res.restaurant);
+                      setOtpConnectPromptDismissed(true);
+                      showToast("Telegram Bot OTP himoyasi muvaffaqiyatli yoqildi!");
+                    } catch (err: any) {
+                      showToast(err.message);
+                    } finally {
+                      setIsUpdatingOtpConfig(false);
+                    }
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>Telegram OTP ni Hoziroq Yoqish</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpConnectPromptDismissed(true);
+                    setSection("profile");
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>Telegram Hisobini Ulash</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setOtpConnectPromptDismissed(true);
+                  setSection("profile");
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>Google Authenticator (QR) Ulash</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOtpConnectPromptDismissed(true)}
+                className="w-full py-2 rounded-lg text-[#6E5647] hover:text-[#23140B] font-semibold cursor-pointer"
+              >
+                Keyinroq eslatish
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

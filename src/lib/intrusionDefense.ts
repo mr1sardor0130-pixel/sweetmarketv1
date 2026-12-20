@@ -18,6 +18,8 @@ export type AuthSurface =
   | "partner_login"
   | "partner_otp"
   | "partner_hash"
+  | "team_login"
+  | "team_otp"
   | "store_auth";
 
 export interface PublicIncidentPayload {
@@ -236,6 +238,10 @@ function formatSurfaceLabel(surface: string): string {
       return "Hamkor 2FA OTP";
     case "partner_hash":
       return "Bot Auth Hash Kirish";
+    case "team_login":
+      return "SweetTeam Kabinet Login";
+    case "team_otp":
+      return "SweetTeam 2FA OTP";
     case "store_auth":
       return "Foydalanuvchi Avtorizatsiyasi";
     default:

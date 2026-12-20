@@ -49,6 +49,8 @@ export const adminCredentials = pgTable("admin_credentials", {
   totpSecret: text("totp_secret"),
   totpPendingSecret: text("totp_pending_secret"),
   isTotpEnabled: boolean("is_totp_enabled").notNull().default(false),
+  loginOtpEnabled: boolean("login_otp_enabled").notNull().default(false),
+  loginOtpMethod: text("login_otp_method").notNull().default("totp"), // totp | telegram | both
   actionOtpHash: text("action_otp_hash"),
   actionOtpExpiresAt: timestamp("action_otp_expires_at"),
   actionOtpPurpose: text("action_otp_purpose"),
@@ -150,6 +152,7 @@ export const restaurants = pgTable("restaurants", {
   partnerOtpEnabled: boolean("partner_otp_enabled").notNull().default(false),
   partnerOtpMethod: text("partner_otp_method").notNull().default("telegram"), // telegram | totp | both
   partnerTotpSecret: text("partner_totp_secret"),
+  partnerTotpPendingSecret: text("partner_totp_pending_secret"),
   partnerOtpCodeHash: text("partner_otp_code_hash"),
   partnerOtpExpiresAt: timestamp("partner_otp_expires_at"),
   partnerOtpPurpose: text("partner_otp_purpose"), // login | recovery
@@ -771,6 +774,16 @@ export const teamMembers = pgTable("team_members", {
   contactPhone: text("contact_phone"),
   isPublicProfile: boolean("is_public_profile").notNull().default(true),
   passwordHash: text("password_hash"),
+  otpEnabled: boolean("otp_enabled").notNull().default(false),
+  otpMethod: text("otp_method").notNull().default("telegram"), // telegram | totp | both
+  totpSecret: text("totp_secret"),
+  totpPendingSecret: text("totp_pending_secret"),
+  otpCodeHash: text("otp_code_hash"),
+  otpExpiresAt: timestamp("otp_expires_at"),
+  otpPurpose: text("otp_purpose"), // login | recovery
+  otpAttempts: integer("otp_attempts").notNull().default(0),
+  failedLoginAttempts: integer("failed_login_attempts").notNull().default(0),
+  lockedUntil: timestamp("locked_until"),
   telegramId: text("telegram_id").unique(),
   telegramUsername: text("telegram_username"),
   pendingTelegramUsername: text("pending_telegram_username"),

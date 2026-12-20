@@ -1,9 +1,11 @@
 import crypto from "crypto";
 import { Router, type NextFunction, type Response } from "express";
 import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import QRCode from "qrcode";
 import {
   ensureDatabaseReady,
   ensureTeamSchema,
+  getCanonicalAdminCredential,
   getCanonicalStoreSettings,
   getDb,
   isDatabaseConfigured,
@@ -51,6 +53,12 @@ import {
 } from "../lib/auth.ts";
 import { createRateLimiter, setNoStoreHeaders } from "../lib/security.ts";
 import {
+  clearAuthAttemptCounter,
+  enforceAuthIpLockdown,
+  recordFailedAuthAttempt,
+} from "../lib/intrusionDefense.ts";
+import { buildTotpUri, generateTotpSecret, verifyTotpToken } from "../lib/totp.ts";
+import {
   escapeTelegramHtml,
   getTelegramBotToken,
   getTelegramBotUsername,
@@ -62,6 +70,7 @@ import { isTolovGoConfiguredAsync } from "../lib/tolovgo.ts";
 import { isBlobConfigured, isValidBinarySignature, uploadImageToBlob } from "../lib/blob.ts";
 
 type TeamRole = "owner" | "strategist" | "manager" | "viewer";
+type TeamOtpMethod = "telegram" | "totp" | "both";
 
 interface TeamActor {
   kind: "admin" | "member";
@@ -74,6 +83,10 @@ interface TeamActor {
   telegramId: string | null;
   telegramUsername: string | null;
   isMasterAdmin: boolean;
+  otpEnabled?: boolean;
+  otpMethod?: TeamOtpMethod;
+  hasTotpConfigured?: boolean;
+  hasTelegramLinked?: boolean;
 }
 
 interface TeamRequest extends AuthenticatedRequest {
@@ -107,6 +120,35 @@ function sanitizeTelegramUsername(raw: unknown): string | null {
 function sanitizeTelegramId(raw: unknown): string | null {
   const cleaned = String(raw || "").trim().replace(/[^\d]/g, "");
   return /^\d{5,20}$/.test(cleaned) ? cleaned : null;
+}
+
+function validateStrongTeamPassword(pw: string): string | null {
+  if (!pw || pw.length < 8 || pw.length > 128) {
+    return "Parol kamida 8 ta belgidan iborat bo'lishi kerak.";
+  }
+  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+    return "Parolda kamida 1 ta harf va 1 ta raqam qatnashishi shart.";
+  }
+  return null;
+}
+
+function maskTelegramId(tgId: string): string {
+  const clean = String(tgId || "").trim();
+  if (clean.length <= 4) return "****";
+  return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
+}
+
+function safeVerifyTeamTotp(secret: string | null | undefined, token: string): boolean {
+  if (!secret || !/^\d{6}$/.test(token)) return false;
+  try {
+    return verifyTotpToken({ secret, token, windowSteps: 2 });
+  } catch {
+    return false;
+  }
+}
+
+function normalizeTeamOtpMethod(raw: unknown): TeamOtpMethod {
+  return raw === "totp" || raw === "both" ? raw : "telegram";
 }
 
 const DEFAULT_COMPANY_PROFILE = {
@@ -231,6 +273,9 @@ function sanitizeTeamMember(m: typeof teamMembers.$inferSelect) {
         new Date(m.telegramLinkExpiresAt).getTime() > Date.now()
     ),
     telegramLinkExpiresAt: m.telegramLinkExpiresAt,
+    otpEnabled: Boolean(m.otpEnabled),
+    otpMethod: normalizeTeamOtpMethod(m.otpMethod),
+    hasTotpConfigured: Boolean(m.totpSecret),
     isActive: m.isActive,
     lastLoginAt: m.lastLoginAt,
     createdAt: m.createdAt,
@@ -371,6 +416,10 @@ async function resolveTeamActorFromRequest(
           telegramId: m.telegramId,
           telegramUsername: m.telegramUsername,
           isMasterAdmin: m.role === "owner",
+          otpEnabled: Boolean(m.otpEnabled),
+          otpMethod: normalizeTeamOtpMethod(m.otpMethod),
+          hasTotpConfigured: Boolean(m.totpSecret),
+          hasTelegramLinked: Boolean(m.telegramId),
         };
       }
       continue;
@@ -419,6 +468,10 @@ async function resolveTeamActorFromRequest(
         telegramId: p.telegramId || null,
         telegramUsername: tgUsername,
         isMasterAdmin: Boolean(p.isMasterAdmin || isEnvAdminTelegramId(p.telegramId)),
+        otpEnabled: true,
+        otpMethod: "totp",
+        hasTotpConfigured: true,
+        hasTelegramLinked: Boolean(p.telegramId),
       };
     }
   }
@@ -532,11 +585,74 @@ export function createTeamRouter() {
     }
   });
 
-  router.post("/auth/login", teamLoginLimiter, async (req: TeamRequest, res) => {
+  const teamOtpSendLimiter = createRateLimiter({
+    name: "team_otp_send",
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 6,
+    message: "Juda ko'p OTP so'rovi. 10 daqiqadan so'ng qayta urinib ko'ring.",
+  });
+
+  async function issueTeamTelegramOtp(
+    db: ReturnType<typeof getDb>,
+    member: typeof teamMembers.$inferSelect,
+    purpose: "login_otp" | "password_recovery"
+  ): Promise<{ sent: boolean; maskedRecipient: string | null; expiresInSeconds: number }> {
+    const ttlSeconds = purpose === "password_recovery" ? 600 : 300;
+    if (!member.telegramId || !isTelegramConfigured()) {
+      return { sent: false, maskedRecipient: null, expiresInSeconds: ttlSeconds };
+    }
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    await db
+      .update(teamMembers)
+      .set({
+        otpCodeHash: hashPassword(otpCode),
+        otpExpiresAt: new Date(Date.now() + ttlSeconds * 1000),
+        otpPurpose: purpose,
+        otpAttempts: 0,
+        updatedAt: new Date(),
+      })
+      .where(eq(teamMembers.id, member.id));
+
+    const msg =
+      purpose === "password_recovery"
+        ? `🔑 <b>SweetTeam — Parolni Tiklash Kodi</b>\n\n👤 <b>Hisob:</b> @${escapeTelegramHtml(member.username)}\n🔐 <b>Tasdiqlash kodi:</b> <code>${otpCode}</code>\n\nKod 10 daqiqa amal qiladi.`
+        : `🔐 <b>SweetTeam — Kirish OTP Kodi</b>\n\n👤 <b>Hisob:</b> @${escapeTelegramHtml(member.username)}\n🔢 <b>Tasdiqlash kodi:</b> <code>${otpCode}</code>\n\nKod 5 daqiqa amal qiladi.`;
+
+    const sent = await sendTelegramMessage(member.telegramId, msg);
+    return {
+      sent: Boolean(sent),
+      maskedRecipient: maskTelegramId(member.telegramId),
+      expiresInSeconds: ttlSeconds,
+    };
+  }
+
+  function buildTeamMemberActorPayload(m: typeof teamMembers.$inferSelect): TeamActor {
+    const role = (VALID_TEAM_ROLES.has(m.role as TeamRole) ? m.role : "viewer") as TeamRole;
+    return {
+      kind: "member",
+      memberId: m.id,
+      username: m.username,
+      displayName: m.displayName,
+      title: m.title,
+      department: m.department,
+      role,
+      telegramId: m.telegramId,
+      telegramUsername: m.telegramUsername,
+      isMasterAdmin: role === "owner",
+      otpEnabled: Boolean(m.otpEnabled),
+      otpMethod: normalizeTeamOtpMethod(m.otpMethod),
+      hasTotpConfigured: Boolean(m.totpSecret),
+      hasTelegramLinked: Boolean(m.telegramId),
+    };
+  }
+
+  router.post("/auth/login", teamLoginLimiter, enforceAuthIpLockdown("team_login"), async (req: TeamRequest, res) => {
     setNoStoreHeaders(res);
     try {
       const usernameRaw = sanitizeUsername(req.body?.username);
       const password = typeof req.body?.password === "string" ? req.body.password.trim() : "";
+      const inlineTotpCode =
+        typeof req.body?.totpCode === "string" ? req.body.totpCode.replace(/\s+/g, "").trim() : "";
       if (!password) {
         return res.status(400).json({ error: "Parol yoki Admin kodini kiriting." });
       }
@@ -559,13 +675,132 @@ export function createTeamRouter() {
           if (!m.isActive) {
             return res.status(403).json({ error: "Bu SweetTeam hisobi vaqtincha faolsizlantirilgan." });
           }
-          if (!m.passwordHash || !verifyPassword(password, m.passwordHash)) {
-            return res.status(401).json({ error: "Login yoki parol noto'g'ri." });
+          if (m.lockedUntil && new Date(m.lockedUntil) > new Date()) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: ko'p xato urinish sababli hisob vaqtincha bloklangan (15 daqiqa).",
+              securityLockdown: true,
+            });
           }
+          if (!m.passwordHash || !verifyPassword(password, m.passwordHash)) {
+            const nextFails = (m.failedLoginAttempts || 0) + 1;
+            const lockAcc = nextFails >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null;
+            await db
+              .update(teamMembers)
+              .set({
+                failedLoginAttempts: nextFails >= 5 ? 0 : nextFails,
+                lockedUntil: lockAcc,
+                updatedAt: new Date(),
+              })
+              .where(eq(teamMembers.id, m.id));
+
+            const strike = await recordFailedAuthAttempt(req, {
+              targetSurface: "team_login",
+              targetEndpoint: "/api/team/auth/login",
+              attemptedIdentifier: usernameRaw,
+              reason: "SweetTeam hisobi paroli noto'g'ri kiritildi",
+            });
+            if (strike.locked || lockAcc) {
+              return res.status(429).json({
+                error: "Xavfsizlik himoyasi: 5 marta xato urinish sababli kirish 15 daqiqaga bloklandi!",
+                securityLockdown: true,
+                incident: strike.incident,
+              });
+            }
+            return res.status(401).json({
+              error: `Login yoki parol noto'g'ri. (${Math.min(5 - nextFails, strike.remainingAttempts)} ta urinish qoldi)`,
+              remainingAttempts: Math.min(5 - nextFails, strike.remainingAttempts),
+            });
+          }
+
+          // Enforce 2FA / Login OTP if enabled on member account
+          if (m.otpEnabled) {
+            const method = normalizeTeamOtpMethod(m.otpMethod);
+            const totpReady = Boolean(m.totpSecret);
+            const canUseTotp = totpReady && (method === "totp" || method === "both");
+            let inlineVerified = false;
+
+            if (inlineTotpCode && canUseTotp) {
+              if (safeVerifyTeamTotp(m.totpSecret, inlineTotpCode)) {
+                inlineVerified = true;
+              } else {
+                const strike = await recordFailedAuthAttempt(req, {
+                  targetSurface: "team_otp",
+                  targetEndpoint: "/api/team/auth/login",
+                  attemptedIdentifier: m.username,
+                  reason: "SweetTeam inline 2FA TOTP kodi noto'g'ri",
+                });
+                if (strike.locked) {
+                  return res.status(429).json({
+                    error: "Xavfsizlik himoyasi: IP bloklandi.",
+                    securityLockdown: true,
+                    incident: strike.incident,
+                  });
+                }
+                return res.status(401).json({ error: "2FA (Authenticator) kodi noto'g'ri." });
+              }
+            }
+
+            if (!inlineVerified) {
+              let telegramSent = false;
+              let maskedRecipient: string | null = null;
+              let telegramError: string | null = null;
+
+              if (method === "telegram" || method === "both") {
+                if (m.telegramId && isTelegramConfigured()) {
+                  const sentRes = await issueTeamTelegramOtp(db, m, "login_otp");
+                  telegramSent = sentRes.sent;
+                  maskedRecipient = sentRes.maskedRecipient;
+                  if (!telegramSent) {
+                    telegramError = "Telegram botga OTP kod yuborib bo'lmadi.";
+                  }
+                } else {
+                  telegramError = "Telegram hisobi ulanmagan yoki bot sozlanmagan.";
+                }
+              }
+
+              // Fail closed: never bypass enabled OTP
+              if (!canUseTotp && !telegramSent) {
+                return res.status(503).json({
+                  error:
+                    telegramError ||
+                    "OTP himoyasi yoqilgan, lekin tasdiqlash kanalini yuborib bo'lmadi. Rahbar yoki Master Adminga murojaat qiling.",
+                });
+              }
+
+              const role = (VALID_TEAM_ROLES.has(m.role as TeamRole) ? m.role : "viewer") as TeamRole;
+              const challengeToken = createSessionToken(
+                {
+                  userId: m.id,
+                  telegramId: m.telegramId || null,
+                  role: "team_otp_pending",
+                  isMasterAdmin: role === "owner",
+                },
+                300
+              );
+
+              return res.json({
+                requiresOtp: true,
+                challengeToken,
+                otpMethod: method,
+                totpAvailable: canUseTotp,
+                telegramSent,
+                telegramError,
+                maskedRecipient,
+              });
+            }
+          }
+
           await db
             .update(teamMembers)
-            .set({ lastLoginAt: new Date(), updatedAt: new Date() })
+            .set({
+              failedLoginAttempts: 0,
+              lockedUntil: null,
+              lastLoginAt: new Date(),
+              updatedAt: new Date(),
+            })
             .where(eq(teamMembers.id, m.id));
+
+          clearAuthAttemptCounter(req, "team_login");
 
           const role = (VALID_TEAM_ROLES.has(m.role as TeamRole) ? m.role : "viewer") as TeamRole;
           const token = createSessionToken(
@@ -580,27 +815,45 @@ export function createTeamRouter() {
           setSessionCookie(res, TEAM_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
           return res.json({
             token,
-            actor: {
-              kind: "member",
-              memberId: m.id,
-              username: m.username,
-              displayName: m.displayName,
-              title: m.title,
-              department: m.department,
-              role,
-              telegramId: m.telegramId,
-              telegramUsername: m.telegramUsername,
-              isMasterAdmin: role === "owner",
-            },
+            actor: buildTeamMemberActorPayload(m),
           });
         }
       }
 
-      // 2. Fallback: Master Admin passcode login
+      // 2. Fallback: Master Admin passcode login (requires matching ADMIN_TELEGRAM_ID if configured & respects Admin 2FA OTP)
       const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
       if (envPasscode && timingSafeStringMatch(password, envPasscode)) {
         const tgIdInput = sanitizeTelegramId(req.body?.username);
         const envAdminIds = getEnvAdminTelegramIds();
+        if (envAdminIds.length > 0 && (!tgIdInput || !isEnvAdminTelegramId(tgIdInput))) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "team_login",
+            targetEndpoint: "/api/team/auth/login",
+            attemptedIdentifier: tgIdInput || usernameRaw || "admin_passcode",
+            reason: "Master Admin Telegram ID tasdiqlanmadi (SweetTeam)",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta xato urinish sababli IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
+          return res.status(401).json({
+            error: `Master Admin Telegram ID mos kelmadi. (${strike.remainingAttempts} ta urinish qoldi)`,
+            remainingAttempts: strike.remainingAttempts,
+          });
+        }
+
+        const canonicalCred = db ? await getCanonicalAdminCredential(db) : null;
+        if (canonicalCred && (canonicalCred.loginOtpEnabled || canonicalCred.isTotpEnabled)) {
+          return res.status(403).json({
+            error:
+              "Master Admin hisobida 2FA OTP himoyasi yoqilgan. Iltimos, /admin panel orqali OTP bilan kiring (shundan so'ng SweetTeam avtomatik ochiladi).",
+          });
+        }
+
+        clearAuthAttemptCounter(req, "team_login");
         const effectiveTgId =
           tgIdInput && isEnvAdminTelegramId(tgIdInput) ? tgIdInput : envAdminIds[0] || null;
         const token = createSessionToken(
@@ -627,16 +880,422 @@ export function createTeamRouter() {
             telegramId: effectiveTgId,
             telegramUsername: null,
             isMasterAdmin: true,
+            otpEnabled: true,
+            otpMethod: "totp",
+            hasTotpConfigured: true,
+            hasTelegramLinked: Boolean(effectiveTgId),
           },
         });
       }
 
-      return res.status(401).json({ error: "Login yoki parol noto'g'ri." });
+      const strike = await recordFailedAuthAttempt(req, {
+        targetSurface: "team_login",
+        targetEndpoint: "/api/team/auth/login",
+        attemptedIdentifier: usernameRaw || "unknown",
+        reason: "SweetTeam login yoki parol noto'g'ri",
+      });
+      if (strike.locked) {
+        return res.status(429).json({
+          error: "Xavfsizlik himoyasi: 5 marta xato urinish sababli IP bloklandi!",
+          securityLockdown: true,
+          incident: strike.incident,
+        });
+      }
+      return res.status(401).json({
+        error: `Login yoki parol noto'g'ri. (${strike.remainingAttempts} ta urinish qoldi)`,
+        remainingAttempts: strike.remainingAttempts,
+      });
     } catch (err) {
       console.error("team login error:", err);
       res.status(500).json({ error: "Tizimga kirishda xatolik yuz berdi." });
     }
   });
+
+  // Step 2: Verify SweetTeam Login OTP (Telegram Bot OTP or Authenticator TOTP)
+  router.post(
+    "/auth/login/verify-otp",
+    teamLoginLimiter,
+    enforceAuthIpLockdown("team_otp"),
+    async (req: TeamRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const challengeToken =
+          typeof req.body?.challengeToken === "string" ? req.body.challengeToken.trim() : "";
+        const code =
+          typeof req.body?.code === "string" ? req.body.code.replace(/\s+/g, "").trim() : "";
+
+        const pending = challengeToken ? verifySessionToken(challengeToken) : null;
+        if (!pending || pending.role !== "team_otp_pending" || !pending.userId) {
+          return res.status(401).json({
+            error: "Kirish sessiyasi muddati tugagan. Qaytadan login qiling.",
+          });
+        }
+        if (!/^\d{6}$/.test(code)) {
+          return res.status(400).json({ error: "6 xonali OTP kodini kiriting." });
+        }
+
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureTeamSchema();
+        const db = getDb();
+
+        const rows = await db
+          .select()
+          .from(teamMembers)
+          .where(eq(teamMembers.id, pending.userId))
+          .limit(1);
+        const m = rows[0];
+        if (!m || !m.isActive) {
+          return res.status(403).json({ error: "SweetTeam hisobi faol emas." });
+        }
+        if (m.lockedUntil && new Date(m.lockedUntil) > new Date()) {
+          return res.status(429).json({
+            error: "Hisob vaqtincha bloklangan (15 daqiqa).",
+            securityLockdown: true,
+          });
+        }
+
+        const method = normalizeTeamOtpMethod(m.otpMethod);
+        let verifiedVia: "totp" | "telegram_otp" | null = null;
+        if (m.totpSecret && (method === "totp" || method === "both")) {
+          if (safeVerifyTeamTotp(m.totpSecret, code)) {
+            verifiedVia = "totp";
+          }
+        }
+
+        if (
+          !verifiedVia &&
+          (method === "telegram" || method === "both") &&
+          m.otpCodeHash &&
+          m.otpPurpose === "login_otp" &&
+          m.otpExpiresAt &&
+          new Date(m.otpExpiresAt) > new Date() &&
+          (m.otpAttempts || 0) < 5
+        ) {
+          if (verifyPassword(code, m.otpCodeHash)) {
+            verifiedVia = "telegram_otp";
+          } else {
+            const nextAttempts = (m.otpAttempts || 0) + 1;
+            await db
+              .update(teamMembers)
+              .set(
+                nextAttempts >= 5
+                  ? {
+                      otpCodeHash: null,
+                      otpExpiresAt: null,
+                      otpPurpose: null,
+                      otpAttempts: 0,
+                      updatedAt: new Date(),
+                    }
+                  : { otpAttempts: nextAttempts, updatedAt: new Date() }
+              )
+              .where(eq(teamMembers.id, m.id));
+          }
+        }
+
+        if (!verifiedVia) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "team_otp",
+            targetEndpoint: "/api/team/auth/login/verify-otp",
+            attemptedIdentifier: m.username,
+            reason: "SweetTeam kirish OTP kodi noto'g'ri kiritildi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta xato OTP kiritilgani uchun IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
+          return res.status(401).json({
+            error: `OTP kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
+            remainingAttempts: strike.remainingAttempts,
+          });
+        }
+
+        await db
+          .update(teamMembers)
+          .set({
+            otpCodeHash: null,
+            otpExpiresAt: null,
+            otpPurpose: null,
+            otpAttempts: 0,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            lastLoginAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(teamMembers.id, m.id));
+
+        clearAuthAttemptCounter(req, "team_otp");
+        clearAuthAttemptCounter(req, "team_login");
+
+        const role = (VALID_TEAM_ROLES.has(m.role as TeamRole) ? m.role : "viewer") as TeamRole;
+        const token = createSessionToken(
+          {
+            userId: 0,
+            telegramId: m.telegramId || null,
+            role: buildTeamRoleClaim(m.id, role),
+            isMasterAdmin: role === "owner",
+          },
+          60 * 60 * 24 * 14
+        );
+        setSessionCookie(res, TEAM_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
+
+        return res.json({
+          token,
+          actor: buildTeamMemberActorPayload(m),
+          verifiedVia,
+        });
+      } catch (err) {
+        console.error("team verify-otp error:", err);
+        res.status(500).json({ error: "OTP tasdiqlashda xatolik yuz berdi." });
+      }
+    }
+  );
+
+  // Resend Telegram Login OTP for active 2-step Team login challenge
+  router.post(
+    "/auth/login/resend-otp",
+    teamOtpSendLimiter,
+    enforceAuthIpLockdown("team_otp"),
+    async (req: TeamRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const challengeToken =
+          typeof req.body?.challengeToken === "string" ? req.body.challengeToken.trim() : "";
+        const pending = challengeToken ? verifySessionToken(challengeToken) : null;
+        if (!pending || pending.role !== "team_otp_pending" || !pending.userId) {
+          return res.status(401).json({
+            error: "Kirish sessiyasi muddati tugagan. Qayta urinib ko'ring.",
+          });
+        }
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureTeamSchema();
+        const db = getDb();
+        const rows = await db
+          .select()
+          .from(teamMembers)
+          .where(eq(teamMembers.id, pending.userId))
+          .limit(1);
+        const m = rows[0];
+        if (!m || !m.isActive) {
+          return res.status(403).json({ error: "Hisob faol emas." });
+        }
+        if (!m.telegramId || !isTelegramConfigured()) {
+          return res.status(400).json({ error: "Telegram botga ulanish mavjud emas." });
+        }
+        const sendRes = await issueTeamTelegramOtp(db, m, "login_otp");
+        if (!sendRes.sent) {
+          return res.status(502).json({
+            error: "Telegramga OTP kod yuborib bo'lmadi. Botga /start bosilganini tekshiring.",
+          });
+        }
+        res.json(sendRes);
+      } catch (err) {
+        console.error("team resend-otp error:", err);
+        res.status(500).json({ error: "OTP qayta yuborishda xatolik." });
+      }
+    }
+  );
+
+  // Team Password Recovery Start (Telegram OTP and/or Authenticator TOTP)
+  router.post(
+    "/auth/recovery/start",
+    teamOtpSendLimiter,
+    enforceAuthIpLockdown("team_otp"),
+    async (req: TeamRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const username = sanitizeUsername(req.body?.username);
+        if (!username || username.length < 3) {
+          return res.status(400).json({ error: "Tiklanadigan jamoa loginingizni kiriting." });
+        }
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureTeamSchema();
+        const db = getDb();
+        const rows = await db
+          .select()
+          .from(teamMembers)
+          .where(eq(teamMembers.username, username))
+          .limit(1);
+        const m = rows[0];
+        if (!m || !m.isActive) {
+          return res.status(404).json({ error: "Bu login bilan faol jamoa a'zosi topilmadi." });
+        }
+
+        const totpAvailable = Boolean(m.totpSecret);
+        const tgAvailable = Boolean(m.telegramId && isTelegramConfigured());
+        if (!totpAvailable && !tgAvailable) {
+          return res.status(400).json({
+            error:
+              "Bu hisobga Telegram ham, Authenticator (2FA) ham ulanmagan. Parolni tiklash uchun Rahbar (Owner) yoki Master Adminga murojaat qiling.",
+          });
+        }
+
+        let telegramSent = false;
+        let maskedRecipient: string | null = m.telegramId ? maskTelegramId(m.telegramId) : null;
+        if (tgAvailable) {
+          const sentRes = await issueTeamTelegramOtp(db, m, "password_recovery");
+          telegramSent = sentRes.sent;
+          maskedRecipient = sentRes.maskedRecipient;
+        }
+
+        if (!telegramSent && !totpAvailable) {
+          return res.status(502).json({
+            error: "Telegramga tiklash kodini yuborib bo'lmadi. Botga /start bosilganini tekshiring.",
+          });
+        }
+
+        res.json({
+          ok: true,
+          username: m.username,
+          telegramSent,
+          totpAvailable,
+          maskedRecipient,
+        });
+      } catch (err) {
+        console.error("team recovery start error:", err);
+        res.status(500).json({ error: "Tiklash so'rovini yuborib bo'lmadi." });
+      }
+    }
+  );
+
+  // Team Password Recovery Reset
+  router.post(
+    "/auth/recovery/reset",
+    teamLoginLimiter,
+    enforceAuthIpLockdown("team_otp"),
+    async (req: TeamRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const username = sanitizeUsername(req.body?.username);
+        const code =
+          typeof req.body?.code === "string" ? req.body.code.replace(/\s+/g, "").trim() : "";
+        const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword.trim() : "";
+
+        if (!username || !/^\d{6}$/.test(code)) {
+          return res.status(400).json({ error: "Login va 6 xonali tasdiqlash kodini kiriting." });
+        }
+        const pwErr = validateStrongTeamPassword(newPassword);
+        if (pwErr) {
+          return res.status(400).json({ error: pwErr });
+        }
+
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureTeamSchema();
+        const db = getDb();
+        const rows = await db
+          .select()
+          .from(teamMembers)
+          .where(eq(teamMembers.username, username))
+          .limit(1);
+        const m = rows[0];
+        if (!m || !m.isActive) {
+          return res.status(404).json({ error: "Faol jamoa a'zosi topilmadi." });
+        }
+
+        let verifiedVia: "totp" | "telegram_otp" | null = null;
+        if (m.totpSecret && safeVerifyTeamTotp(m.totpSecret, code)) {
+          verifiedVia = "totp";
+        } else if (
+          m.otpCodeHash &&
+          m.otpPurpose === "password_recovery" &&
+          m.otpExpiresAt &&
+          new Date(m.otpExpiresAt) > new Date() &&
+          (m.otpAttempts || 0) < 5
+        ) {
+          if (verifyPassword(code, m.otpCodeHash)) {
+            verifiedVia = "telegram_otp";
+          } else {
+            const nextAttempts = (m.otpAttempts || 0) + 1;
+            await db
+              .update(teamMembers)
+              .set(
+                nextAttempts >= 5
+                  ? {
+                      otpCodeHash: null,
+                      otpExpiresAt: null,
+                      otpPurpose: null,
+                      otpAttempts: 0,
+                      updatedAt: new Date(),
+                    }
+                  : { otpAttempts: nextAttempts, updatedAt: new Date() }
+              )
+              .where(eq(teamMembers.id, m.id));
+          }
+        }
+
+        if (!verifiedVia) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "team_otp",
+            targetEndpoint: "/api/team/auth/recovery/reset",
+            attemptedIdentifier: username,
+            reason: "SweetTeam parolni tiklash kodi noto'g'ri",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta xato urinish sababli IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
+          return res.status(401).json({
+            error: `Tasdiqlash kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
+            remainingAttempts: strike.remainingAttempts,
+          });
+        }
+
+        await db
+          .update(teamMembers)
+          .set({
+            passwordHash: hashPassword(newPassword),
+            otpCodeHash: null,
+            otpExpiresAt: null,
+            otpPurpose: null,
+            otpAttempts: 0,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(teamMembers.id, m.id));
+
+        clearAuthAttemptCounter(req, "team_otp");
+        clearAuthAttemptCounter(req, "team_login");
+
+        await db.insert(auditLogs).values({
+          actor: `SweetTeam:${m.username}`,
+          action: "team_password_recovered",
+          entityType: "team_members",
+          entityId: String(m.id),
+          details: `Parol tiklandi (${verifiedVia})`,
+        }).catch(() => {});
+
+        if (m.telegramId && isTelegramConfigured()) {
+          void sendTelegramMessage(
+            m.telegramId,
+            `✅ <b>SweetTeam — Parolingiz Yangilandi</b>\n\n@${escapeTelegramHtml(m.username)} hisobining paroli OTP orqali muvaffaqiyatli tiklandi. Agar bu siz bo'lmasangiz, zudlik bilan rahbariyatga xabar bering!`
+          );
+        }
+
+        res.json({ ok: true, message: "Parol muvaffaqiyatli tiklandi! Endi yangi parol bilan kiring." });
+      } catch (err) {
+        console.error("team recovery reset error:", err);
+        res.status(500).json({ error: "Parolni tiklashda xatolik yuz berdi." });
+      }
+    }
+  );
 
   router.post("/auth/telegram/start", teamLoginLimiter, async (_req, res) => {
     setNoStoreHeaders(res);
@@ -731,18 +1390,7 @@ export function createTeamRouter() {
           },
           60 * 60 * 24 * 14
         );
-        actor = {
-          kind: "member",
-          memberId: m.id,
-          username: m.username,
-          displayName: m.displayName,
-          title: m.title,
-          department: m.department,
-          role,
-          telegramId: m.telegramId,
-          telegramUsername: m.telegramUsername,
-          isMasterAdmin: role === "owner",
-        };
+        actor = buildTeamMemberActorPayload(m);
       } else {
         // Matched admin Telegram account
         token = createSessionToken(
@@ -2058,8 +2706,11 @@ export function createTeamRouter() {
       if (!displayName) {
         return res.status(400).json({ error: "Xodimning to'liq ismini kiriting." });
       }
-      if (password && password.length < 6) {
-        return res.status(400).json({ error: "Parol kamida 6 ta belgidan iborat bo'lsin." });
+      if (password) {
+        const pwErr = validateStrongTeamPassword(password);
+        if (pwErr) {
+          return res.status(400).json({ error: pwErr });
+        }
       }
 
       const db = getDb();
@@ -2187,10 +2838,13 @@ export function createTeamRouter() {
       if (typeof req.body?.isActive === "boolean") patch.isActive = req.body.isActive;
       if (typeof req.body?.newPassword === "string" && req.body.newPassword.trim()) {
         const np = req.body.newPassword.trim();
-        if (np.length < 6) {
-          return res.status(400).json({ error: "Yangi parol kamida 6 ta belgi bo'lsin." });
+        const pwErr = validateStrongTeamPassword(np);
+        if (pwErr) {
+          return res.status(400).json({ error: pwErr });
         }
         patch.passwordHash = hashPassword(np);
+        patch.failedLoginAttempts = 0;
+        patch.lockedUntil = null;
       }
 
       if (req.body?.unlinkTelegram === true) {
@@ -2301,6 +2955,284 @@ export function createTeamRouter() {
     } catch (err) {
       console.error("team member telegram-link error:", err);
       res.status(500).json({ error: "Ulash havolasini yaratib bo'lmadi." });
+    }
+  });
+
+  // Self-service Member 2FA Authenticator (TOTP) QR setup (stored in totpPendingSecret until verified)
+  router.post("/members/me/otp/totp/setup", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const actor = req.teamActor!;
+      if (!actor.memberId) {
+        return res.status(400).json({
+          error: "Master Admin 2FA sozlamalari Admin CRM (/admin) panelida boshqariladi.",
+        });
+      }
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(teamMembers)
+        .where(eq(teamMembers.id, actor.memberId))
+        .limit(1);
+      const m = rows[0];
+      if (!m || !m.isActive) return res.status(404).json({ error: "Xodim profili topilmadi." });
+
+      const secret = generateTotpSecret(20);
+      const otpauthUrl = buildTotpUri({
+        issuer: "SweetTeam HQ",
+        label: `@${m.username}`,
+        secret,
+      });
+
+      let qrDataUrl: string | null = null;
+      try {
+        qrDataUrl = await QRCode.toDataURL(otpauthUrl, {
+          width: 220,
+          margin: 1,
+          color: { dark: "#0F172A", light: "#FFFFFF" },
+        });
+      } catch (qrErr) {
+        console.warn("Team TOTP QR gen warning:", qrErr);
+      }
+
+      await db
+        .update(teamMembers)
+        .set({ totpPendingSecret: secret, updatedAt: new Date() })
+        .where(eq(teamMembers.id, m.id));
+
+      let telegramSent = false;
+      if (m.telegramId && isTelegramConfigured()) {
+        telegramSent = Boolean(
+          await sendTelegramMessage(
+            m.telegramId,
+            `🔐 <b>SweetTeam — Google Authenticator Sozlash Kaliti</b>\n\n👤 <b>Hisob:</b> @${escapeTelegramHtml(m.username)}\n🔑 <b>Secret Key:</b> <code>${secret}</code>\n\nIlovada ushbu kalitni kiriting yoki ekrandagi QR kodni skanerlang.`
+          )
+        );
+      }
+
+      res.json({
+        secret,
+        otpauthUrl,
+        qrDataUrl,
+        telegramSent,
+      });
+    } catch (err) {
+      console.error("team totp setup error:", err);
+      res.status(500).json({ error: "Authenticator QR kodini yaratib bo'lmadi." });
+    }
+  });
+
+  // Self-service Member Verify & Enable TOTP
+  router.post("/members/me/otp/totp/verify-enable", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const actor = req.teamActor!;
+      if (!actor.memberId) {
+        return res.status(400).json({ error: "Faqat jamoa a'zosi hisobi uchun." });
+      }
+      const code =
+        typeof req.body?.code === "string" ? req.body.code.replace(/\s+/g, "").trim() : "";
+      if (!/^\d{6}$/.test(code)) {
+        return res.status(400).json({ error: "Authenticator ilovasidagi 6 xonali kodni kiriting." });
+      }
+
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(teamMembers)
+        .where(eq(teamMembers.id, actor.memberId))
+        .limit(1);
+      const m = rows[0];
+      if (!m || !m.isActive) return res.status(404).json({ error: "Xodim topilmadi." });
+
+      const candidateSecret = m.totpPendingSecret || m.totpSecret;
+      if (!candidateSecret) {
+        return res.status(400).json({ error: "Avval Authenticator QR sozlashni boshlang." });
+      }
+      if (!safeVerifyTeamTotp(candidateSecret, code)) {
+        return res.status(401).json({ error: "6 xonali kod noto'g'ri yoki muddati o'tgan." });
+      }
+
+      const nextMethod: TeamOtpMethod =
+        m.otpEnabled && (m.otpMethod === "telegram" || m.otpMethod === "both") ? "both" : "totp";
+
+      const updated = await db
+        .update(teamMembers)
+        .set({
+          totpSecret: candidateSecret,
+          totpPendingSecret: null,
+          otpEnabled: true,
+          otpMethod: nextMethod,
+          updatedAt: new Date(),
+        })
+        .where(eq(teamMembers.id, m.id))
+        .returning();
+
+      await logTeamAudit(actor, "team_totp_enabled", "team_members", m.id, `Method: ${nextMethod}`);
+      res.json({
+        member: sanitizeTeamMember(updated[0]),
+        actor: buildTeamMemberActorPayload(updated[0]),
+      });
+    } catch (err) {
+      console.error("team totp verify-enable error:", err);
+      res.status(500).json({ error: "2FA ni yoqib bo'lmadi." });
+    }
+  });
+
+  // Self-service Member OTP Configuration (enable/switch Telegram | Authenticator | Both; verified disable)
+  router.post("/members/me/otp/config", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const actor = req.teamActor!;
+      if (!actor.memberId) {
+        return res.status(400).json({
+          error: "Master Admin OTP sozlamalari Admin CRM (/admin) panelida boshqariladi.",
+        });
+      }
+      const enabled = Boolean(req.body?.enabled);
+      const requestedMethod = normalizeTeamOtpMethod(req.body?.method);
+      const currentPassword =
+        typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
+      const otpCode =
+        typeof req.body?.otpCode === "string" ? req.body.otpCode.replace(/\s+/g, "").trim() : "";
+
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(teamMembers)
+        .where(eq(teamMembers.id, actor.memberId))
+        .limit(1);
+      const m = rows[0];
+      if (!m || !m.isActive) return res.status(404).json({ error: "Xodim topilmadi." });
+
+      if (!enabled) {
+        let verified = false;
+        if (currentPassword && m.passwordHash && verifyPassword(currentPassword, m.passwordHash)) {
+          verified = true;
+        }
+        if (!verified && otpCode && m.totpSecret && safeVerifyTeamTotp(m.totpSecret, otpCode)) {
+          verified = true;
+        }
+        if (!verified && !m.passwordHash && !m.totpSecret) {
+          verified = true;
+        }
+        if (!verified) {
+          return res.status(401).json({
+            error: "Kirish OTP himoyasini o'chirish uchun joriy parolingiz yoki 6 xonali Authenticator kodini kiriting.",
+          });
+        }
+
+        const updated = await db
+          .update(teamMembers)
+          .set({
+            otpEnabled: false,
+            updatedAt: new Date(),
+          })
+          .where(eq(teamMembers.id, m.id))
+          .returning();
+        await logTeamAudit(actor, "team_otp_disabled", "team_members", m.id);
+        return res.json({
+          member: sanitizeTeamMember(updated[0]),
+          actor: buildTeamMemberActorPayload(updated[0]),
+        });
+      }
+
+      if ((requestedMethod === "telegram" || requestedMethod === "both") && (!m.telegramId || !isTelegramConfigured())) {
+        return res.status(400).json({
+          error: "Telegram OTP uchun avval Telegram hisobingizni bog'lang.",
+        });
+      }
+      if ((requestedMethod === "totp" || requestedMethod === "both") && !m.totpSecret) {
+        return res.status(400).json({
+          error: "Authenticator OTP uchun avval QR kod orqali Google Authenticator ni ulang.",
+        });
+      }
+
+      const updated = await db
+        .update(teamMembers)
+        .set({
+          otpEnabled: true,
+          otpMethod: requestedMethod,
+          updatedAt: new Date(),
+        })
+        .where(eq(teamMembers.id, m.id))
+        .returning();
+
+      await logTeamAudit(actor, "team_otp_configured", "team_members", m.id, `Method: ${requestedMethod}`);
+      res.json({
+        member: sanitizeTeamMember(updated[0]),
+        actor: buildTeamMemberActorPayload(updated[0]),
+      });
+    } catch (err) {
+      console.error("team otp config error:", err);
+      res.status(500).json({ error: "OTP sozlamalarini saqlab bo'lmadi." });
+    }
+  });
+
+  // Self-service Member Strong Password Change
+  router.post("/members/me/password", async (req: TeamRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const actor = req.teamActor!;
+      if (!actor.memberId) {
+        return res.status(400).json({
+          error: "Master Admin parolini Admin CRM (/admin) panelida yangilang.",
+        });
+      }
+      const currentPassword =
+        typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
+      const newPassword =
+        typeof req.body?.newPassword === "string" ? req.body.newPassword.trim() : "";
+
+      const pwErr = validateStrongTeamPassword(newPassword);
+      if (pwErr) {
+        return res.status(400).json({ error: pwErr });
+      }
+
+      await ensureDatabaseReady();
+      await ensureTeamSchema();
+      const db = getDb();
+      const rows = await db
+        .select()
+        .from(teamMembers)
+        .where(eq(teamMembers.id, actor.memberId))
+        .limit(1);
+      const m = rows[0];
+      if (!m || !m.isActive) return res.status(404).json({ error: "Xodim topilmadi." });
+
+      if (m.passwordHash) {
+        if (!currentPassword || !verifyPassword(currentPassword, m.passwordHash)) {
+          return res.status(401).json({ error: "Amaldagi parolingiz noto'g'ri." });
+        }
+      }
+
+      await db
+        .update(teamMembers)
+        .set({
+          passwordHash: hashPassword(newPassword),
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(teamMembers.id, m.id));
+
+      await logTeamAudit(actor, "team_password_changed", "team_members", m.id);
+      if (m.telegramId && isTelegramConfigured()) {
+        void sendTelegramMessage(
+          m.telegramId,
+          `🔒 <b>SweetTeam — Parolingiz Yangilandi</b>\n\n@${escapeTelegramHtml(m.username)} hisobi paroli yangilandi.`
+        );
+      }
+      res.json({ ok: true, message: "Parolingiz muvaffaqiyatli yangilandi." });
+    } catch (err) {
+      console.error("team member password change error:", err);
+      res.status(500).json({ error: "Parolni yangilab bo'lmadi." });
     }
   });
 

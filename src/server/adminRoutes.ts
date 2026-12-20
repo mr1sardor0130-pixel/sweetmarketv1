@@ -203,6 +203,40 @@ export function createAdminRouter() {
     return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
   }
 
+  function validateStrongPassword(pw: string): string | null {
+    if (!pw || pw.length < 8 || pw.length > 128) {
+      return "Parol kamida 8 ta belgidan iborat bo'lishi kerak.";
+    }
+    if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+      return "Parolda kamida 1 ta harf va 1 ta raqam qatnashishi shart.";
+    }
+    return null;
+  }
+
+  function computeAdminEffectiveOtp(
+    cred: typeof adminCredentials.$inferSelect | null | undefined
+  ): { otpRequired: boolean; totpReady: boolean; method: "totp" | "telegram" | "both" } {
+    if (!cred) {
+      return { otpRequired: false, totpReady: false, method: "totp" };
+    }
+    const totpReady = Boolean(cred.isTotpEnabled && cred.totpSecret);
+    const storedMethod =
+      cred.loginOtpMethod === "telegram" || cred.loginOtpMethod === "both"
+        ? cred.loginOtpMethod
+        : "totp";
+    const otpRequired = Boolean(cred.loginOtpEnabled || totpReady);
+    if (!otpRequired) {
+      return { otpRequired: false, totpReady, method: "totp" };
+    }
+    let method: "totp" | "telegram" | "both" = storedMethod;
+    if (!totpReady && (method === "totp" || method === "both")) {
+      method = "telegram";
+    } else if (totpReady && !cred.loginOtpEnabled) {
+      method = "totp";
+    }
+    return { otpRequired: true, totpReady, method };
+  }
+
   async function resolveAdminTelegramRecipient(
     req: AuthenticatedRequest,
     db: ReturnType<typeof getDb> | null
@@ -225,6 +259,78 @@ export function createAdminRouter() {
       if (found?.telegramId) return String(found.telegramId).trim();
     }
     return null;
+  }
+
+  async function issueAdminLoginTelegramOtp(
+    db: ReturnType<typeof getDb>,
+    credId: number,
+    targetTgId: string,
+    purpose: "login_otp" | "password_recovery"
+  ): Promise<{ sent: boolean; expiresInSeconds: number; maskedRecipient: string }> {
+    const ttlSeconds = purpose === "password_recovery" ? 600 : 300;
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashPassword(otpCode);
+    const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
+
+    await db
+      .update(adminCredentials)
+      .set({
+        actionOtpHash: otpHash,
+        actionOtpExpiresAt: expiresAt,
+        actionOtpPurpose: purpose,
+        actionOtpAttempts: 0,
+        updatedAt: new Date(),
+      })
+      .where(eq(adminCredentials.id, credId));
+
+    const msg =
+      purpose === "password_recovery"
+        ? `🔑 <b>SweetMarket Admin CRM — Parolni Tiklash Kodi</b>\n\nAdmin parolini tiklash uchun tasdiqlash kodi:\n<code>${otpCode}</code>\n\nKod 10 daqiqa amal qiladi. Agar bu so'rovni siz yubormagan bo'lsangiz, zudlik bilan Admin paneldan xavfsizlikni tekshiring!`
+        : `🔐 <b>SweetMarket Admin CRM — Kirish OTP Kodi</b>\n\nTizimga kirishni tasdiqlash kodi:\n<code>${otpCode}</code>\n\nKod 5 daqiqa amal qiladi. Agar bu kirish urinishi sizga tegishli bo'lmasa, Admin parolini darhol o'zgartiring!`;
+
+    const sent = await sendTelegramMessage(targetTgId, msg);
+    return {
+      sent: Boolean(sent),
+      expiresInSeconds: ttlSeconds,
+      maskedRecipient: maskTelegramId(targetTgId),
+    };
+  }
+
+  function finalizeAdminLoginResponse(
+    res: any,
+    req: AuthenticatedRequest,
+    params: {
+      effectiveUserId: number;
+      effectiveTelegramId: string | null;
+      effectiveRole: string;
+      isMasterAdmin: boolean;
+    }
+  ) {
+    const token = createSessionToken(
+      {
+        userId: params.effectiveUserId,
+        telegramId: params.effectiveTelegramId,
+        role: params.effectiveRole,
+        isMasterAdmin: params.isMasterAdmin,
+      },
+      60 * 60 * 24 * 14
+    );
+    setSessionCookie(res, ADMIN_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
+
+    if (params.effectiveUserId > 0) {
+      const userCookieToken = createSessionToken(
+        {
+          userId: params.effectiveUserId,
+          telegramId: params.effectiveTelegramId,
+          role: params.effectiveRole,
+          isMasterAdmin: params.isMasterAdmin,
+        },
+        60 * 60 * 24 * 14
+      );
+      setSessionCookie(res, USER_COOKIE_NAME, userCookieToken, 60 * 60 * 24 * 14, req);
+    }
+
+    return token;
   }
 
   async function resolveCallerAdminIdentity(
@@ -310,8 +416,9 @@ export function createAdminRouter() {
     return { verified: false, userId: 0, telegramId: null, role: "customer", isMasterAdmin: false };
   }
 
-  // Check admin auth configuration, TOTP state & caller eligibility
+  // Check admin auth configuration, TOTP / Login OTP state & caller eligibility
   router.get("/auth/status", optionalAuth, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
     try {
       const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
       const envAdminIds = getEnvAdminTelegramIds();
@@ -321,13 +428,18 @@ export function createAdminRouter() {
       let hasClaimedCredential = false;
       let hasPasswordHash = false;
       let totpEnabled = false;
+      let loginOtpEnabled = false;
+      let loginOtpMethod: "totp" | "telegram" | "both" = "totp";
 
       if (db) {
         const cred = await getCanonicalAdminCredential(db);
         if (cred) {
           hasClaimedCredential = true;
           hasPasswordHash = Boolean(cred.passwordHash);
-          totpEnabled = Boolean(cred.isTotpEnabled && cred.totpSecret);
+          const otpCfg = computeAdminEffectiveOtp(cred);
+          totpEnabled = otpCfg.totpReady;
+          loginOtpEnabled = otpCfg.otpRequired;
+          loginOtpMethod = otpCfg.method;
         }
       }
 
@@ -339,6 +451,7 @@ export function createAdminRouter() {
       );
 
       const caller = await resolveCallerAdminIdentity(req, db);
+      const telegramRecipient = await resolveAdminTelegramRecipient(req, db);
 
       res.json({
         dbConnected: dbReady,
@@ -347,6 +460,9 @@ export function createAdminRouter() {
         hasClaimedCredential,
         hasPasswordHash,
         totpEnabled,
+        loginOtpEnabled,
+        loginOtpMethod,
+        telegramOtpAvailable: Boolean(isTelegramConfigured() && telegramRecipient),
         hasAdminSession,
         callerVerifiedAsAdmin: caller.verified,
         callerIsMasterAdmin: caller.isMasterAdmin,
@@ -434,8 +550,9 @@ export function createAdminRouter() {
       }
 
       const password = typeof req.body?.password === "string" ? req.body.password.trim() : "";
-      if (password.length < 6 || password.length > 128) {
-        return res.status(400).json({ error: "Admin paroli kamida 6 ta belgidan iborat bo'lishi kerak." });
+      const pwError = validateStrongPassword(password);
+      if (pwError) {
+        return res.status(400).json({ error: pwError });
       }
 
       const canonicalCred = await getCanonicalAdminCredential(db);
@@ -608,63 +725,97 @@ export function createAdminRouter() {
         }
       }
 
-      // 3. Verify TOTP 2FA if enabled in adminCredentials
-      if (creds.length > 0 && creds[0].isTotpEnabled && creds[0].totpSecret) {
-        if (!totpCode || !/^\d{6}$/.test(totpCode)) {
-          return res.status(401).json({
-            error: "6 xonali Authenticator (2FA OTP) kodini kiriting.",
-            totpRequired: true,
-          });
-        }
-        const totpValid = safeVerifyTotp(creds[0].totpSecret, totpCode);
-        if (!totpValid) {
-          const strike = await recordFailedAuthAttempt(req, {
-            targetSurface: "admin_login",
-            targetEndpoint: "/api/admin/auth/login",
-            attemptedIdentifier: inputAdminId || effectiveTelegramId || "admin_2fa",
-            reason: "Authenticator 2FA kodi xato kiritildi",
-          });
-          if (strike.locked) {
-            return res.status(429).json({
-              error: "Xavfsizlik himoyasi: 5 marta noto'g'ri 2FA kod sababli IP bloklandi!",
-              securityLockdown: true,
-              incident: strike.incident,
+      // 3. Enforce 2FA / Login OTP if enabled (Authenticator TOTP, Telegram Bot OTP, or Both)
+      const otpCfg = computeAdminEffectiveOtp(creds[0]);
+      if (otpCfg.otpRequired) {
+        const credRow = creds[0];
+        let inlineTotpVerified = false;
+        if (totpCode && otpCfg.totpReady && (otpCfg.method === "totp" || otpCfg.method === "both")) {
+          if (/^\d{6}$/.test(totpCode) && safeVerifyTotp(credRow.totpSecret, totpCode)) {
+            inlineTotpVerified = true;
+          } else {
+            const strike = await recordFailedAuthAttempt(req, {
+              targetSurface: "admin_login",
+              targetEndpoint: "/api/admin/auth/login",
+              attemptedIdentifier: inputAdminId || effectiveTelegramId || "admin_2fa",
+              reason: "Authenticator 2FA kodi xato kiritildi",
+            });
+            if (strike.locked) {
+              return res.status(429).json({
+                error: "Xavfsizlik himoyasi: 5 marta noto'g'ri 2FA kod sababli IP bloklandi!",
+                securityLockdown: true,
+                incident: strike.incident,
+              });
+            }
+            return res.status(401).json({
+              error: `Authenticator 2FA kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
+              totpRequired: true,
+              remainingAttempts: strike.remainingAttempts,
             });
           }
-          return res.status(401).json({
-            error: `Authenticator 2FA kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
-            totpRequired: true,
-            remainingAttempts: strike.remainingAttempts,
+        }
+
+        if (!inlineTotpVerified) {
+          let telegramSent = false;
+          let maskedRecipient: string | null = null;
+          let telegramError: string | null = null;
+
+          if (otpCfg.method === "telegram" || otpCfg.method === "both") {
+            const targetTgId = effectiveTelegramId || (await resolveAdminTelegramRecipient(req, db));
+            if (isTelegramConfigured() && targetTgId && db) {
+              const sendRes = await issueAdminLoginTelegramOtp(db, credRow.id, targetTgId, "login_otp");
+              telegramSent = sendRes.sent;
+              maskedRecipient = sendRes.maskedRecipient;
+              if (!telegramSent) {
+                telegramError = "Telegram botga OTP kod yuborib bo'lmadi.";
+              }
+            } else {
+              telegramError = "Telegram Bot yoki Admin Telegram ID sozlanmagan.";
+            }
+          }
+
+          // Fail closed: if neither TOTP nor Telegram OTP is deliverable, do NOT bypass OTP!
+          if (!otpCfg.totpReady && !telegramSent) {
+            return res.status(503).json({
+              error:
+                telegramError ||
+                "2FA OTP faollashtirilgan, lekin tasdiqlash kanalini yuborib bo'lmadi. Server sozlamalarini tekshiring.",
+            });
+          }
+
+          const challengeToken = createSessionToken(
+            {
+              userId: effectiveUserId,
+              telegramId: effectiveTelegramId,
+              role: "admin_otp_pending",
+              isMasterAdmin,
+              restaurantId: credRow.id,
+              restaurantSlug: effectiveRole,
+            },
+            300
+          );
+
+          setNoStoreHeaders(res);
+          return res.json({
+            requiresOtp: true,
+            challengeToken,
+            otpMethod: otpCfg.method,
+            totpAvailable: otpCfg.totpReady,
+            telegramSent,
+            telegramError,
+            maskedRecipient,
           });
         }
       }
 
       clearAuthAttemptCounter(req, "admin_login");
 
-      const token = createSessionToken(
-        {
-          userId: effectiveUserId,
-          telegramId: effectiveTelegramId,
-          role: effectiveRole,
-          isMasterAdmin,
-        },
-        60 * 60 * 24 * 14
-      );
-      setSessionCookie(res, ADMIN_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
-
-      // Keep storefront cookie in sync if we resolved a real DB userId
-      if (effectiveUserId > 0) {
-        const userCookieToken = createSessionToken(
-          {
-            userId: effectiveUserId,
-            telegramId: effectiveTelegramId,
-            role: effectiveRole,
-            isMasterAdmin,
-          },
-          60 * 60 * 24 * 14
-        );
-        setSessionCookie(res, USER_COOKIE_NAME, userCookieToken, 60 * 60 * 24 * 14, req);
-      }
+      const token = finalizeAdminLoginResponse(res, req, {
+        effectiveUserId,
+        effectiveTelegramId,
+        effectiveRole,
+        isMasterAdmin,
+      });
 
       if (dbReady && db) {
         await logAudit(
@@ -676,12 +827,476 @@ export function createAdminRouter() {
         );
       }
 
+      setNoStoreHeaders(res);
       res.json({ token, role: effectiveRole, isMasterAdmin });
     } catch (error) {
       console.error("Admin login error:", error);
       res.status(500).json({ error: "Kirishda xatolik yuz berdi." });
     }
   });
+
+  // Step 2: Verify Admin Login OTP (Authenticator TOTP or Telegram Bot OTP)
+  router.post(
+    "/auth/login/verify-otp",
+    adminLoginLimiter,
+    enforceAuthIpLockdown("admin_login"),
+    async (req: AuthenticatedRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const challengeToken =
+          typeof req.body?.challengeToken === "string" ? req.body.challengeToken.trim() : "";
+        const code =
+          typeof req.body?.code === "string" ? req.body.code.replace(/\s+/g, "").trim() : "";
+
+        const pending = challengeToken ? verifySessionToken(challengeToken) : null;
+        if (!pending || pending.role !== "admin_otp_pending") {
+          return res.status(401).json({
+            error: "Kirish sessiyasi muddati tugagan. Iltimos, parol bilan qayta kiring.",
+          });
+        }
+        if (!/^\d{6}$/.test(code)) {
+          return res.status(400).json({ error: "6 xonali tasdiqlash kodini kiriting." });
+        }
+
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureAdminCredentialSchema();
+        const db = getDb();
+        const cred = await getCanonicalAdminCredential(db);
+        if (!cred) {
+          return res.status(404).json({ error: "Admin ma'lumotlari topilmadi." });
+        }
+
+        const otpCfg = computeAdminEffectiveOtp(cred);
+        if (!otpCfg.otpRequired) {
+          return res.status(409).json({ error: "Admin 2FA faol emas." });
+        }
+
+        let verifiedVia: "totp" | "telegram_otp" | null = null;
+        if (otpCfg.totpReady && (otpCfg.method === "totp" || otpCfg.method === "both")) {
+          if (safeVerifyTotp(cred.totpSecret, code)) {
+            verifiedVia = "totp";
+          }
+        }
+
+        if (
+          !verifiedVia &&
+          (otpCfg.method === "telegram" || otpCfg.method === "both") &&
+          cred.actionOtpHash &&
+          cred.actionOtpPurpose === "login_otp" &&
+          cred.actionOtpExpiresAt &&
+          new Date(cred.actionOtpExpiresAt) > new Date() &&
+          (cred.actionOtpAttempts || 0) < 5
+        ) {
+          if (verifyPassword(code, cred.actionOtpHash)) {
+            verifiedVia = "telegram_otp";
+          } else {
+            const nextAttempts = (cred.actionOtpAttempts || 0) + 1;
+            await db
+              .update(adminCredentials)
+              .set(
+                nextAttempts >= 5
+                  ? {
+                      actionOtpHash: null,
+                      actionOtpExpiresAt: null,
+                      actionOtpPurpose: null,
+                      actionOtpAttempts: 0,
+                      updatedAt: new Date(),
+                    }
+                  : { actionOtpAttempts: nextAttempts, updatedAt: new Date() }
+              )
+              .where(eq(adminCredentials.id, cred.id));
+          }
+        }
+
+        if (!verifiedVia) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/auth/login/verify-otp",
+            attemptedIdentifier: pending.telegramId || "admin_otp",
+            reason: "Admin kirish OTP kodi noto'g'ri kiritildi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta xato OTP kiritilgani uchun IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
+          return res.status(401).json({
+            error: `OTP kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
+            remainingAttempts: strike.remainingAttempts,
+          });
+        }
+
+        if (cred.actionOtpPurpose === "login_otp" && cred.actionOtpHash) {
+          await db
+            .update(adminCredentials)
+            .set({
+              actionOtpHash: null,
+              actionOtpExpiresAt: null,
+              actionOtpPurpose: null,
+              actionOtpAttempts: 0,
+              updatedAt: new Date(),
+            })
+            .where(eq(adminCredentials.id, cred.id));
+        }
+
+        clearAuthAttemptCounter(req, "admin_login");
+
+        const effectiveRole = pending.restaurantSlug === "manager" ? "manager" : "admin";
+        const effectiveUserId = pending.userId || 0;
+        const effectiveTelegramId = pending.telegramId || null;
+        const isMasterAdmin = Boolean(pending.isMasterAdmin);
+
+        const token = finalizeAdminLoginResponse(res, req, {
+          effectiveUserId,
+          effectiveTelegramId,
+          effectiveRole,
+          isMasterAdmin,
+        });
+
+        await logAudit(
+          isMasterAdmin ? "Master Admin" : "Admin",
+          "admin_login_otp",
+          "session",
+          effectiveUserId || null,
+          `2-bosqichli OTP orqali kirdi (${verifiedVia})`
+        );
+
+        res.json({ token, role: effectiveRole, isMasterAdmin });
+      } catch (error) {
+        console.error("Admin OTP verify error:", error);
+        res.status(500).json({ error: "OTP tasdiqlashda xatolik yuz berdi." });
+      }
+    }
+  );
+
+  // Resend Telegram Login OTP for active 2-step Admin login challenge
+  router.post(
+    "/auth/login/resend-otp",
+    actionOtpSendLimiter,
+    enforceAuthIpLockdown("admin_login"),
+    async (req: AuthenticatedRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const challengeToken =
+          typeof req.body?.challengeToken === "string" ? req.body.challengeToken.trim() : "";
+        const pending = challengeToken ? verifySessionToken(challengeToken) : null;
+        if (!pending || pending.role !== "admin_otp_pending") {
+          return res.status(401).json({
+            error: "Kirish sessiyasi muddati tugagan. Qayta urinib ko'ring.",
+          });
+        }
+
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureAdminCredentialSchema();
+        const db = getDb();
+        const cred = await getCanonicalAdminCredential(db);
+        if (!cred) {
+          return res.status(404).json({ error: "Admin ma'lumotlari topilmadi." });
+        }
+        if (!isTelegramConfigured()) {
+          return res.status(400).json({ error: "Telegram Bot tokeni sozlanmagan." });
+        }
+        const targetTgId = pending.telegramId || (await resolveAdminTelegramRecipient(req, db));
+        if (!targetTgId) {
+          return res.status(400).json({ error: "Admin Telegram ID topilmadi." });
+        }
+
+        const sendRes = await issueAdminLoginTelegramOtp(db, cred.id, targetTgId, "login_otp");
+        if (!sendRes.sent) {
+          return res.status(502).json({
+            error: "Telegramga OTP kod yuborib bo'lmadi. Botga /start bosilganini tekshiring.",
+          });
+        }
+        res.json(sendRes);
+      } catch (error) {
+        console.error("Admin OTP resend error:", error);
+        res.status(500).json({ error: "OTP qayta yuborishda xatolik." });
+      }
+    }
+  );
+
+  // Admin Password Recovery Start (sends OTP to Master Admin Telegram and/or authorizes Authenticator reset)
+  router.post(
+    "/auth/recovery/start",
+    actionOtpSendLimiter,
+    enforceAuthIpLockdown("admin_login"),
+    optionalAuth,
+    async (req: AuthenticatedRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+        if (envPasscode) {
+          return res.status(409).json({
+            error:
+              "Admin kirishi server muhit o'zgaruvchisi (ADMIN_PASSCODE) orqali himoyalangan. Parolni tiklash server sozlamalaridan amalga oshiriladi.",
+          });
+        }
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureAdminCredentialSchema();
+        const db = getDb();
+        const cred = await getCanonicalAdminCredential(db);
+        if (!cred || !cred.passwordHash) {
+          return res.status(409).json({
+            error: "Admin paroli hali o'rnatilmagan. Birinchi kirish oynasidan parol o'rnating.",
+            needsSetup: true,
+          });
+        }
+
+        const envAdminIds = getEnvAdminTelegramIds();
+        const inputAdminId =
+          typeof req.body?.adminTelegramId === "string"
+            ? req.body.adminTelegramId.trim().replace(/^["'@]+|["']+$/g, "")
+            : "";
+        const caller = await resolveCallerAdminIdentity(req, db);
+        if (envAdminIds.length > 0) {
+          const inputIsEnvMaster = isEnvAdminTelegramId(inputAdminId);
+          if (!caller.verified && !inputIsEnvMaster) {
+            const strike = await recordFailedAuthAttempt(req, {
+              targetSurface: "admin_login",
+              targetEndpoint: "/api/admin/auth/recovery/start",
+              attemptedIdentifier: inputAdminId || "admin_recovery",
+              reason: "Noto'g'ri Admin Telegram ID bilan parol tiklash urinishi",
+            });
+            if (strike.locked) {
+              return res.status(429).json({
+                error: "Xavfsizlik himoyasi: 5 marta xato urinish sababli IP bloklandi!",
+                securityLockdown: true,
+                incident: strike.incident,
+              });
+            }
+            return res.status(401).json({
+              error: `Admin Telegram ID tasdiqlanmadi. (${strike.remainingAttempts} ta urinish qoldi)`,
+              needsAdminId: true,
+              remainingAttempts: strike.remainingAttempts,
+            });
+          }
+        }
+
+        const targetTgId =
+          (isEnvAdminTelegramId(inputAdminId) ? inputAdminId : null) ||
+          caller.telegramId ||
+          (await resolveAdminTelegramRecipient(req, db));
+        const hasTotp = Boolean(cred.isTotpEnabled && cred.totpSecret);
+        const telegramReady = Boolean(isTelegramConfigured() && targetTgId);
+
+        if (!telegramReady && !hasTotp) {
+          return res.status(400).json({
+            error:
+              "Tiklash uchun Master Admin Telegram boti yoki 2FA Authenticator ulanmagan. Server muhit sozlamalarini tekshiring.",
+          });
+        }
+
+        let telegramSent = false;
+        let maskedRecipient: string | null = targetTgId ? maskTelegramId(targetTgId) : null;
+        if (telegramReady && targetTgId) {
+          const sendRes = await issueAdminLoginTelegramOtp(
+            db,
+            cred.id,
+            targetTgId,
+            "password_recovery"
+          );
+          telegramSent = sendRes.sent;
+          maskedRecipient = sendRes.maskedRecipient;
+        }
+
+        if (!telegramSent && !hasTotp) {
+          return res.status(502).json({
+            error: "Telegramga parol tiklash kodini yuborib bo'lmadi. Botga /start bosilganini tekshiring.",
+          });
+        }
+
+        const recoveryToken = createSessionToken(
+          {
+            userId: caller.userId || 0,
+            telegramId: targetTgId || null,
+            role: "admin_recovery_pending",
+            isMasterAdmin: true,
+            restaurantId: cred.id,
+          },
+          600
+        );
+
+        await logAudit(
+          "Master Admin",
+          "admin_recovery_started",
+          "admin_credentials",
+          cred.id,
+          telegramSent ? `Telegram OTP (${maskedRecipient})` : "Authenticator orqali tiklash boshlandi"
+        );
+
+        res.json({
+          ok: true,
+          recoveryToken,
+          telegramSent,
+          maskedRecipient,
+          hasTotp,
+          expiresInSeconds: 600,
+        });
+      } catch (error) {
+        console.error("Admin recovery start error:", error);
+        res.status(500).json({ error: "Parolni tiklash so'rovida xatolik yuz berdi." });
+      }
+    }
+  );
+
+  // Admin Password Recovery Reset (verifies OTP/TOTP & enforces strong password)
+  router.post(
+    "/auth/recovery/reset",
+    adminLoginLimiter,
+    enforceAuthIpLockdown("admin_login"),
+    async (req: AuthenticatedRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+        if (envPasscode) {
+          return res.status(409).json({
+            error: "ADMIN_PASSCODE faol bo'lganda parol server sozlamalaridan yangilanadi.",
+          });
+        }
+
+        const recoveryToken =
+          typeof req.body?.recoveryToken === "string" ? req.body.recoveryToken.trim() : "";
+        const code =
+          typeof req.body?.code === "string" ? req.body.code.replace(/\s+/g, "").trim() : "";
+        const newPassword =
+          typeof req.body?.newPassword === "string" ? req.body.newPassword.trim() : "";
+
+        const pending = recoveryToken ? verifySessionToken(recoveryToken) : null;
+        if (!pending || pending.role !== "admin_recovery_pending") {
+          return res.status(401).json({
+            error: "Parol tiklash sessiyasi muddati tugagan. Qayta OTP so'rang.",
+          });
+        }
+        if (!/^\d{6}$/.test(code)) {
+          return res.status(400).json({ error: "6 xonali tasdiqlash kodini kiriting." });
+        }
+        const pwErr = validateStrongPassword(newPassword);
+        if (pwErr) {
+          return res.status(400).json({ error: pwErr });
+        }
+
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureAdminCredentialSchema();
+        const db = getDb();
+        const cred = await getCanonicalAdminCredential(db);
+        if (!cred) {
+          return res.status(404).json({ error: "Admin hisobi topilmadi." });
+        }
+
+        let verified = false;
+        let usedTelegramOtp = false;
+        if (
+          cred.actionOtpHash &&
+          cred.actionOtpPurpose === "password_recovery" &&
+          cred.actionOtpExpiresAt &&
+          new Date(cred.actionOtpExpiresAt) > new Date() &&
+          (cred.actionOtpAttempts || 0) < 5
+        ) {
+          if (verifyPassword(code, cred.actionOtpHash)) {
+            verified = true;
+            usedTelegramOtp = true;
+          } else {
+            const nextAttempts = (cred.actionOtpAttempts || 0) + 1;
+            await db
+              .update(adminCredentials)
+              .set(
+                nextAttempts >= 5
+                  ? {
+                      actionOtpHash: null,
+                      actionOtpExpiresAt: null,
+                      actionOtpPurpose: null,
+                      actionOtpAttempts: 0,
+                      updatedAt: new Date(),
+                    }
+                  : { actionOtpAttempts: nextAttempts, updatedAt: new Date() }
+              )
+              .where(eq(adminCredentials.id, cred.id));
+          }
+        }
+
+        if (!verified && cred.isTotpEnabled && cred.totpSecret) {
+          if (safeVerifyTotp(cred.totpSecret, code)) {
+            verified = true;
+          }
+        }
+
+        if (!verified) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/auth/recovery/reset",
+            attemptedIdentifier: pending.telegramId || "admin_recovery",
+            reason: "Admin parol tiklash OTP kodi noto'g'ri kiritildi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta xato urinish sababli IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
+          return res.status(401).json({
+            error: `Tasdiqlash kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
+            remainingAttempts: strike.remainingAttempts,
+          });
+        }
+
+        const nextHash = hashPassword(newPassword);
+        await db
+          .update(adminCredentials)
+          .set({
+            passwordHash: nextHash,
+            actionOtpHash: usedTelegramOtp || cred.actionOtpPurpose === "password_recovery" ? null : cred.actionOtpHash,
+            actionOtpExpiresAt:
+              usedTelegramOtp || cred.actionOtpPurpose === "password_recovery" ? null : cred.actionOtpExpiresAt,
+            actionOtpPurpose:
+              usedTelegramOtp || cred.actionOtpPurpose === "password_recovery" ? null : cred.actionOtpPurpose,
+            actionOtpAttempts: 0,
+            updatedAt: new Date(),
+          })
+          .where(eq(adminCredentials.id, cred.id));
+
+        clearAuthAttemptCounter(req, "admin_login");
+
+        await logAudit(
+          "Master Admin",
+          "admin_password_reset",
+          "admin_credentials",
+          cred.id,
+          usedTelegramOtp ? "Telegram OTP orqali admin paroli tiklandi" : "Authenticator TOTP orqali admin paroli tiklandi"
+        );
+
+        const notifyTgId = pending.telegramId || (await resolveAdminTelegramRecipient(req, db));
+        if (notifyTgId && isTelegramConfigured()) {
+          await sendTelegramMessage(
+            notifyTgId,
+            "🛡️ <b>SweetMarket Admin CRM</b>\n\nAdmin paroli muvaffaqiyatli yangilandi. Agar bu amalni siz bajarmagan bo'lsangiz, darhol server xavfsizligini tekshiring!"
+          ).catch(() => {});
+        }
+
+        res.json({
+          ok: true,
+          message: "Admin paroli muvaffaqiyatli yangilandi! Endi yangi parol bilan kirishingiz mumkin.",
+        });
+      } catch (error) {
+        console.error("Admin recovery reset error:", error);
+        res.status(500).json({ error: "Parolni yangilab bo'lmadi." });
+      }
+    }
+  );
 
   // Protect all following routes
   router.use(requireAdmin);
@@ -824,18 +1439,30 @@ export function createAdminRouter() {
         });
       }
 
+      const nextLoginMethod =
+        existing.loginOtpEnabled &&
+        (existing.loginOtpMethod === "telegram" || existing.loginOtpMethod === "both")
+          ? "both"
+          : "totp";
+
       await db
         .update(adminCredentials)
         .set({
           totpSecret: candidateSecret,
           totpPendingSecret: null,
           isTotpEnabled: true,
+          loginOtpEnabled: true,
+          loginOtpMethod: nextLoginMethod,
           updatedAt: new Date(),
         })
         .where(eq(adminCredentials.id, existing.id));
 
       await logAudit("Master Admin", "totp_enabled", "admin_credentials", existing.id);
-      res.json({ totpEnabled: true });
+      res.json({
+        totpEnabled: true,
+        loginOtpEnabled: true,
+        loginOtpMethod: nextLoginMethod,
+      });
     } catch (error) {
       console.error("TOTP verify error:", error);
       res.status(500).json({ error: "2FA ni faollashtirib bo'lmadi." });
@@ -852,26 +1479,245 @@ export function createAdminRouter() {
       if (!dbReady) {
         return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
       }
+      await ensureAdminCredentialSchema();
       const db = getDb();
       const existing = await getCanonicalAdminCredential(db);
       if (!existing) {
-        return res.json({ totpEnabled: false });
+        return res.json({ totpEnabled: false, loginOtpEnabled: false, loginOtpMethod: "totp" });
       }
+
+      if (existing.isTotpEnabled && existing.totpSecret) {
+        const currentPassword =
+          typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
+        const otpCode =
+          typeof req.body?.otpCode === "string" ? req.body.otpCode.replace(/\s+/g, "").trim() : "";
+        const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+
+        const totpOk = Boolean(otpCode && safeVerifyTotp(existing.totpSecret, otpCode));
+        const passOk = Boolean(
+          currentPassword &&
+            (envPasscode
+              ? timingSafeStringMatch(currentPassword, envPasscode)
+              : existing.passwordHash && verifyPassword(currentPassword, existing.passwordHash))
+        );
+
+        if (!totpOk && !passOk) {
+          return res.status(401).json({
+            error: "2FA ni o'chirish uchun joriy Admin paroli yoki 6 xonali Authenticator kodini kiriting.",
+            requiresVerification: true,
+          });
+        }
+      }
+
+      const keepTelegram =
+        existing.loginOtpEnabled &&
+        (existing.loginOtpMethod === "telegram" || existing.loginOtpMethod === "both") &&
+        isTelegramConfigured();
+
       await db
         .update(adminCredentials)
         .set({
           isTotpEnabled: false,
           totpSecret: null,
           totpPendingSecret: null,
+          loginOtpEnabled: keepTelegram,
+          loginOtpMethod: keepTelegram ? "telegram" : "totp",
           updatedAt: new Date(),
         })
         .where(eq(adminCredentials.id, existing.id));
 
       await logAudit("Master Admin", "totp_disabled", "admin_credentials", existing.id);
-      res.json({ totpEnabled: false });
+      res.json({
+        totpEnabled: false,
+        loginOtpEnabled: keepTelegram,
+        loginOtpMethod: keepTelegram ? "telegram" : "totp",
+      });
     } catch (error) {
       console.error("TOTP disable error:", error);
       res.status(500).json({ error: "2FA ni o'chirib bo'lmadi." });
+    }
+  });
+
+  // Configure Admin Login OTP channel (Telegram Bot, Authenticator TOTP, Both, or Disable with verification)
+  router.post("/auth/login-otp/config", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin OTP sozlamalarini o'zgartira oladi." });
+      }
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureAdminCredentialSchema();
+      const db = getDb();
+      let existing = await getCanonicalAdminCredential(db);
+
+      const enabled = Boolean(req.body?.enabled);
+      const requestedMethod =
+        req.body?.method === "telegram" || req.body?.method === "both" || req.body?.method === "totp"
+          ? (req.body.method as "telegram" | "totp" | "both")
+          : "telegram";
+
+      if (enabled) {
+        const targetTgId = await resolveAdminTelegramRecipient(req, db);
+        const totpReady = Boolean(existing?.isTotpEnabled && existing?.totpSecret);
+
+        if ((requestedMethod === "telegram" || requestedMethod === "both") && (!isTelegramConfigured() || !targetTgId)) {
+          return res.status(400).json({
+            error:
+              "Telegram Bot OTP ni yoqish uchun serverda TELEGRAM_BOT_TOKEN va Admin Telegram ID sozlangan bo'lishi kerak.",
+          });
+        }
+        if ((requestedMethod === "totp" || requestedMethod === "both") && !totpReady) {
+          return res.status(400).json({
+            error: "Avval Google Authenticator QR kodini skanerlab tasdiqlang.",
+          });
+        }
+
+        if (existing) {
+          await db
+            .update(adminCredentials)
+            .set({
+              loginOtpEnabled: true,
+              loginOtpMethod: requestedMethod,
+              updatedAt: new Date(),
+            })
+            .where(eq(adminCredentials.id, existing.id));
+        } else {
+          const inserted = await db
+            .insert(adminCredentials)
+            .values({
+              label: "SweetMarket Master Admin",
+              passwordHash: null,
+              isTotpEnabled: false,
+              loginOtpEnabled: true,
+              loginOtpMethod: requestedMethod,
+              isMasterAdmin: true,
+            })
+            .returning();
+          existing = inserted[0];
+        }
+
+        if ((requestedMethod === "telegram" || requestedMethod === "both") && targetTgId && isTelegramConfigured()) {
+          await sendTelegramMessage(
+            targetTgId,
+            "🔐 <b>SweetMarket Admin CRM — Telegram Login OTP Yoqildi</b>\n\nEndi Admin panelga har kirishda Telegram botingizga bir martalik 6 xonali tasdiqlash kodi yuboriladi."
+          ).catch(() => {});
+        }
+
+        await logAudit(
+          "Master Admin",
+          "admin_login_otp_enabled",
+          "admin_credentials",
+          existing.id,
+          `Usul: ${requestedMethod}`
+        );
+
+        return res.json({
+          loginOtpEnabled: true,
+          loginOtpMethod: requestedMethod,
+          totpEnabled: totpReady,
+        });
+      }
+
+      // Disabling Login OTP requires current password or active TOTP code
+      if (existing && (existing.loginOtpEnabled || (existing.isTotpEnabled && existing.totpSecret))) {
+        const currentPassword =
+          typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
+        const otpCode =
+          typeof req.body?.otpCode === "string" ? req.body.otpCode.replace(/\s+/g, "").trim() : "";
+        const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+
+        const totpOk = Boolean(
+          existing.isTotpEnabled && existing.totpSecret && otpCode && safeVerifyTotp(existing.totpSecret, otpCode)
+        );
+        const passOk = Boolean(
+          currentPassword &&
+            (envPasscode
+              ? timingSafeStringMatch(currentPassword, envPasscode)
+              : existing.passwordHash && verifyPassword(currentPassword, existing.passwordHash))
+        );
+
+        if (!totpOk && !passOk) {
+          return res.status(401).json({
+            error: "Kirish OTP himoyasini o'chirish uchun joriy Admin parolini kiriting.",
+            requiresVerification: true,
+          });
+        }
+
+        await db
+          .update(adminCredentials)
+          .set({
+            loginOtpEnabled: false,
+            loginOtpMethod: "totp",
+            isTotpEnabled: false,
+            totpSecret: null,
+            totpPendingSecret: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(adminCredentials.id, existing.id));
+
+        await logAudit("Master Admin", "admin_login_otp_disabled", "admin_credentials", existing.id);
+      }
+
+      res.json({
+        loginOtpEnabled: false,
+        loginOtpMethod: "totp",
+        totpEnabled: false,
+      });
+    } catch (error) {
+      console.error("Admin login OTP config error:", error);
+      res.status(500).json({ error: "OTP sozlamalarini saqlab bo'lmadi." });
+    }
+  });
+
+  // Master Admin password change inside authenticated session
+  router.post("/auth/password/change", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin parolni o'zgartira oladi." });
+      }
+      const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+      if (envPasscode) {
+        return res.status(409).json({
+          error: "ADMIN_PASSCODE server muhitida faol bo'lganda parol .env orqali boshqariladi.",
+        });
+      }
+      const currentPassword =
+        typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
+      const newPassword =
+        typeof req.body?.newPassword === "string" ? req.body.newPassword.trim() : "";
+
+      const pwErr = validateStrongPassword(newPassword);
+      if (pwErr) {
+        return res.status(400).json({ error: pwErr });
+      }
+
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const db = getDb();
+      const cred = await getCanonicalAdminCredential(db);
+      if (!cred || !cred.passwordHash) {
+        return res.status(404).json({ error: "Admin paroli hali o'rnatilmagan." });
+      }
+      if (!currentPassword || !verifyPassword(currentPassword, cred.passwordHash)) {
+        return res.status(401).json({ error: "Joriy admin paroli noto'g'ri." });
+      }
+
+      await db
+        .update(adminCredentials)
+        .set({ passwordHash: hashPassword(newPassword), updatedAt: new Date() })
+        .where(eq(adminCredentials.id, cred.id));
+
+      await logAudit("Master Admin", "admin_password_changed", "admin_credentials", cred.id);
+      res.json({ ok: true, message: "Admin paroli muvaffaqiyatli yangilandi!" });
+    } catch (error) {
+      console.error("Admin password change error:", error);
+      res.status(500).json({ error: "Parolni yangilab bo'lmadi." });
     }
   });
 
@@ -1306,20 +2152,25 @@ export function createAdminRouter() {
         recentAiCakes: allAiCakes.slice(0, 6),
         auditLogs: recentLogs,
         settings: canonicalSettings ? sanitizeStoreSettingsForClient(canonicalSettings) : null,
-        security: {
-          envAdminIdConfigured: getEnvAdminTelegramIds().length > 0,
-          envPasscodeActive: Boolean((process.env.ADMIN_PASSCODE || "").trim()),
-          totpEnabled: Boolean(adminCredRows[0]?.isTotpEnabled && adminCredRows[0]?.totpSecret),
-          totpPending: Boolean(adminCredRows[0]?.totpPendingSecret),
-          telegramOtpAvailable: isTelegramConfigured(),
-          platformPaused: Boolean(canonicalSettings?.platformPaused),
-          httpOnlyCookieAuth: true,
-          serverPriceEnforcement: true,
-          unreadSecurityAlertsCount: securitySummary.unreadCount,
-          activeBlockedIpsCount: securitySummary.activeBlockedCount,
-          latestUnreadSecurityAlert:
-            securitySummary.incidents.find((i) => !i.isReadByAdmin) || null,
-        },
+        security: (() => {
+          const otpCfg = computeAdminEffectiveOtp(adminCredRows[0]);
+          return {
+            envAdminIdConfigured: getEnvAdminTelegramIds().length > 0,
+            envPasscodeActive: Boolean((process.env.ADMIN_PASSCODE || "").trim()),
+            totpEnabled: otpCfg.totpReady,
+            loginOtpEnabled: otpCfg.otpRequired,
+            loginOtpMethod: otpCfg.method,
+            totpPending: Boolean(adminCredRows[0]?.totpPendingSecret),
+            telegramOtpAvailable: isTelegramConfigured(),
+            platformPaused: Boolean(canonicalSettings?.platformPaused),
+            httpOnlyCookieAuth: true,
+            serverPriceEnforcement: true,
+            unreadSecurityAlertsCount: securitySummary.unreadCount,
+            activeBlockedIpsCount: securitySummary.activeBlockedCount,
+            latestUnreadSecurityAlert:
+              securitySummary.incidents.find((i) => !i.isReadByAdmin) || null,
+          };
+        })(),
         services: {
           database: true,
           blob: isBlobConfigured(),

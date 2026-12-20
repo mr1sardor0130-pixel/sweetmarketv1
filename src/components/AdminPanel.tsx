@@ -164,6 +164,9 @@ export default function AdminPanel({
     envAdminIdConfigured: boolean;
     envPasscodeActive: boolean;
     totpEnabled: boolean;
+    loginOtpEnabled: boolean;
+    loginOtpMethod: "totp" | "telegram" | "both";
+    telegramOtpAvailable: boolean;
     callerVerifiedAsAdmin: boolean;
     callerIsMasterAdmin: boolean;
     dbConnected: boolean;
@@ -173,6 +176,9 @@ export default function AdminPanel({
     envAdminIdConfigured: false,
     envPasscodeActive: false,
     totpEnabled: false,
+    loginOtpEnabled: false,
+    loginOtpMethod: "totp",
+    telegramOtpAvailable: false,
     callerVerifiedAsAdmin: false,
     callerIsMasterAdmin: false,
     dbConnected: true,
@@ -184,6 +190,27 @@ export default function AdminPanel({
   const [totpChallengeRequired, setTotpChallengeRequired] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [adminOtpChallenge, setAdminOtpChallenge] = useState<{
+    challengeToken: string;
+    otpMethod: "totp" | "telegram" | "both";
+    totpAvailable: boolean;
+    telegramSent: boolean;
+    maskedRecipient: string | null;
+  } | null>(null);
+  const [otpChallengeCode, setOtpChallengeCode] = useState("");
+  const [isResendingAdminOtp, setIsResendingAdminOtp] = useState(false);
+  const [adminAuthMode, setAdminAuthMode] = useState<"login" | "recovery">("login");
+  const [recoveryStep, setRecoveryStep] = useState<"start" | "reset">("start");
+  const [recoveryToken, setRecoveryToken] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryNewPassword, setRecoveryNewPassword] = useState("");
+  const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState("");
+  const [recoveryMeta, setRecoveryMeta] = useState<{
+    telegramSent: boolean;
+    maskedRecipient: string | null;
+    hasTotp: boolean;
+  } | null>(null);
+  const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
 
   const [section, setSection] = useState<AdminSection>("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -427,6 +454,17 @@ export default function AdminPanel({
     type: "success" | "error" | "info";
     text: string;
   } | null>(null);
+  const [otpConnectPromptDismissed, setOtpConnectPromptDismissed] = useState(false);
+  const [isTogglingLoginOtp, setIsTogglingLoginOtp] = useState(false);
+  const [otpDisableModalOpen, setOtpDisableModalOpen] = useState(false);
+  const [otpDisableMode, setOtpDisableMode] = useState<"totp_only" | "all">("all");
+  const [otpDisablePassword, setOtpDisablePassword] = useState("");
+  const [otpDisableCode, setOtpDisableCode] = useState("");
+  const [isDisablingOtp, setIsDisablingOtp] = useState(false);
+  const [adminPwCurrent, setAdminPwCurrent] = useState("");
+  const [adminPwNew, setAdminPwNew] = useState("");
+  const [adminPwConfirm, setAdminPwConfirm] = useState("");
+  const [isChangingAdminPw, setIsChangingAdminPw] = useState(false);
 
   // Platform Pause / Kill-Switch (OTP-protected) State
   const DEFAULT_PAUSE_MSG =
@@ -524,6 +562,12 @@ export default function AdminPanel({
         envAdminIdConfigured: Boolean(data.envAdminIdConfigured),
         envPasscodeActive: Boolean(data.envPasscodeActive),
         totpEnabled: Boolean(data.totpEnabled),
+        loginOtpEnabled: Boolean(data.loginOtpEnabled),
+        loginOtpMethod:
+          data.loginOtpMethod === "telegram" || data.loginOtpMethod === "both"
+            ? data.loginOtpMethod
+            : "totp",
+        telegramOtpAvailable: Boolean(data.telegramOtpAvailable),
         callerVerifiedAsAdmin: Boolean(data.callerVerifiedAsAdmin),
         callerIsMasterAdmin: Boolean(data.callerIsMasterAdmin),
         dbConnected: Boolean(data.dbConnected),
@@ -828,8 +872,8 @@ export default function AdminPanel({
     e.preventDefault();
     setAuthError(null);
     if (authStatus.needsSetup) {
-      if (passwordInput.length < 6) {
-        setAuthError("Parol kamida 6 ta belgidan iborat bo'lishi kerak.");
+      if (passwordInput.length < 8 || !/[A-Za-z]/.test(passwordInput) || !/\d/.test(passwordInput)) {
+        setAuthError("Parol kamida 8 ta belgidan iborat bo'lishi hamda harf va raqam qatnashishi shart.");
         return;
       }
       if (passwordInput !== confirmPasswordInput) {
@@ -873,6 +917,19 @@ export default function AdminPanel({
         setAuthError(data.error || "Kirish rad etildi.");
         return;
       }
+      if (data.requiresOtp && data.challengeToken) {
+        setAdminOtpChallenge({
+          challengeToken: data.challengeToken,
+          otpMethod:
+            data.otpMethod === "telegram" || data.otpMethod === "both" ? data.otpMethod : "totp",
+          totpAvailable: Boolean(data.totpAvailable),
+          telegramSent: Boolean(data.telegramSent),
+          maskedRecipient: data.maskedRecipient || null,
+        });
+        setOtpChallengeCode("");
+        setAuthError(null);
+        return;
+      }
       setAdminToken(data.token);
       setCookieAuthenticated(true);
       setAdminRole(data.role || "admin");
@@ -880,11 +937,258 @@ export default function AdminPanel({
       setPasswordInput("");
       setConfirmPasswordInput("");
       setTotpCodeInput("");
+      setAdminOtpChallenge(null);
+      setOtpConnectPromptDismissed(false);
       showToast("Admin CRM tizimiga muvaffaqiyatli kirdingiz!");
     } catch {
       setAuthError("Server bilan aloqa o'rnatib bo'lmadi.");
     } finally {
       setIsAuthenticating(false);
+    }
+  };
+
+  const handleAdminVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminOtpChallenge) return;
+    const cleanCode = otpChallengeCode.replace(/\D/g, "").slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setAuthError("6 xonali tasdiqlash kodini kiriting.");
+      return;
+    }
+    setAuthError(null);
+    setIsAuthenticating(true);
+    try {
+      const res = await fetch("/api/admin/auth/login/verify-otp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          challengeToken: adminOtpChallenge.challengeToken,
+          code: cleanCode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
+        setAuthError(data.error || "OTP kodi tasdiqlanmadi.");
+        return;
+      }
+      setAdminToken(data.token);
+      setCookieAuthenticated(true);
+      setAdminRole(data.role || "admin");
+      setIsMasterAdmin(Boolean(data.isMasterAdmin));
+      setPasswordInput("");
+      setTotpCodeInput("");
+      setOtpChallengeCode("");
+      setAdminOtpChallenge(null);
+      setOtpConnectPromptDismissed(false);
+      showToast("2FA OTP tasdiqlandi, xush kelibsiz!");
+    } catch {
+      setAuthError("Server bilan aloqa o'rnatib bo'lmadi.");
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  const handleAdminResendOtp = async () => {
+    if (!adminOtpChallenge) return;
+    setIsResendingAdminOtp(true);
+    setAuthError(null);
+    try {
+      const res = await fetch("/api/admin/auth/login/resend-otp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({ challengeToken: adminOtpChallenge.challengeToken }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
+        setAuthError(data.error || "OTP qayta yuborib bo'lmadi.");
+        return;
+      }
+      setAdminOtpChallenge((prev) =>
+        prev
+          ? {
+              ...prev,
+              telegramSent: true,
+              maskedRecipient: data.maskedRecipient || prev.maskedRecipient,
+            }
+          : prev
+      );
+      showToast(`Yangi OTP kod Telegramga (${data.maskedRecipient || "Admin"}) yuborildi!`);
+    } catch {
+      setAuthError("Telegram OTP qayta yuborishda xatolik.");
+    } finally {
+      setIsResendingAdminOtp(false);
+    }
+  };
+
+  const handleAdminRecoveryStart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setRecoveryMessage(null);
+    setIsAuthenticating(true);
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      };
+      if (initialStorefrontToken) {
+        headers.Authorization = `Bearer ${initialStorefrontToken}`;
+      }
+      const res = await fetch("/api/admin/auth/recovery/start", {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body: JSON.stringify({
+          adminTelegramId: adminIdInput.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
+        if (data.needsAdminId) {
+          setAuthStatus((prev) => ({ ...prev, callerVerifiedAsAdmin: false }));
+        }
+        setAuthError(data.error || "Tiklash so'rovi amalga oshmadi.");
+        return;
+      }
+      setRecoveryToken(data.recoveryToken);
+      setRecoveryMeta({
+        telegramSent: Boolean(data.telegramSent),
+        maskedRecipient: data.maskedRecipient || null,
+        hasTotp: Boolean(data.hasTotp),
+      });
+      setRecoveryStep("reset");
+      setRecoveryCode("");
+      setRecoveryNewPassword("");
+      setRecoveryConfirmPassword("");
+      setRecoveryMessage(
+        data.telegramSent
+          ? `6 xonali tiklash kodi Telegramingizga (${data.maskedRecipient || "Admin"}) yuborildi.`
+          : "Google Authenticator ilovangizdagi 6 xonali kodni kiriting."
+      );
+    } catch {
+      setAuthError("Server bilan aloqa o'rnatib bo'lmadi.");
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  const handleAdminRecoveryReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const cleanCode = recoveryCode.replace(/\D/g, "").slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setAuthError("6 xonali tasdiqlash kodini kiriting.");
+      return;
+    }
+    if (
+      recoveryNewPassword.length < 8 ||
+      !/[A-Za-z]/.test(recoveryNewPassword) ||
+      !/\d/.test(recoveryNewPassword)
+    ) {
+      setAuthError("Yangi parol kamida 8 ta belgidan iborat bo'lishi hamda harf va raqam qatnashishi shart.");
+      return;
+    }
+    if (recoveryNewPassword !== recoveryConfirmPassword) {
+      setAuthError("Yangi parollar mos kelmadi.");
+      return;
+    }
+    setIsAuthenticating(true);
+    try {
+      const res = await fetch("/api/admin/auth/recovery/reset", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          recoveryToken,
+          code: cleanCode,
+          newPassword: recoveryNewPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
+        setAuthError(data.error || "Parolni yangilab bo'lmadi.");
+        return;
+      }
+      setAdminAuthMode("login");
+      setRecoveryStep("start");
+      setRecoveryToken("");
+      setRecoveryCode("");
+      setRecoveryNewPassword("");
+      setRecoveryConfirmPassword("");
+      setRecoveryMessage(data.message || "Admin paroli muvaffaqiyatli yangilandi!");
+      setPasswordInput("");
+      showToast("Admin paroli yangilandi! Endi kiring.");
+    } catch {
+      setAuthError("Server bilan aloqa o'rnatib bo'lmadi.");
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  const handleToggleAdminLoginOtp = async (method: "telegram" | "totp" | "both") => {
+    setIsTogglingLoginOtp(true);
+    setTotpFeedback(null);
+    try {
+      const res = await apiFetch("/api/admin/auth/login-otp/config", {
+        method: "POST",
+        body: JSON.stringify({ enabled: true, method }),
+      });
+      setDashboard((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              security: {
+                ...prev.security,
+                loginOtpEnabled: Boolean(res.loginOtpEnabled),
+                loginOtpMethod: res.loginOtpMethod || method,
+                totpEnabled: Boolean(res.totpEnabled ?? prev.security?.totpEnabled),
+              },
+            }
+          : prev
+      );
+      setOtpConnectPromptDismissed(true);
+      const label =
+        method === "both"
+          ? "Telegram Bot OTP + Google Authenticator"
+          : method === "telegram"
+          ? "Telegram Bot Login OTP"
+          : "Google Authenticator 2FA";
+      const msg = `${label} muvaffaqiyatli faollashtirildi!`;
+      setTotpFeedback({ type: "success", text: msg });
+      showToast(msg);
+      loadAllAdminData(section);
+    } catch (err: any) {
+      const msg = err?.message || "OTP himoyasini yoqib bo'lmadi.";
+      setTotpFeedback({ type: "error", text: msg });
+      showToast(msg);
+    } finally {
+      setIsTogglingLoginOtp(false);
     }
   };
 
@@ -897,6 +1201,8 @@ export default function AdminPanel({
     setAdminToken(null);
     setCookieAuthenticated(false);
     setIsMasterAdmin(false);
+    setAdminOtpChallenge(null);
+    setOtpConnectPromptDismissed(false);
     refreshAuthStatus();
   };
 
@@ -1280,16 +1586,30 @@ export default function AdminPanel({
         <div className="max-w-md w-full mx-auto bg-white border border-slate-200 rounded-2xl p-8 shadow-sm my-auto space-y-5">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl bg-[#5B2E10] text-amber-200 flex items-center justify-center shrink-0">
-              <Shield className="w-5 h-5" />
+              {adminOtpChallenge ? (
+                <KeyRound className="w-5 h-5" />
+              ) : adminAuthMode === "recovery" ? (
+                <Unlock className="w-5 h-5" />
+              ) : (
+                <Shield className="w-5 h-5" />
+              )}
             </div>
             <div>
               <h1 className="text-lg font-bold text-slate-900">
-                {authStatus.needsSetup
+                {adminOtpChallenge
+                  ? "2-Bosqichli OTP Tasdiqlash"
+                  : adminAuthMode === "recovery"
+                  ? "Admin Parolini Tiklash"
+                  : authStatus.needsSetup
                   ? "Master Admin Parolini O'rnatish"
                   : "Admin Panel CRM ga Kirish"}
               </h1>
               <p className="text-xs text-slate-500">
-                {authStatus.needsSetup
+                {adminOtpChallenge
+                  ? "Kirishni yakunlash uchun bir martalik 6 xonali OTP kodini kiriting."
+                  : adminAuthMode === "recovery"
+                  ? "Master Admin Telegram boti yoki 2FA Authenticator orqali parolni yangilang."
+                  : authStatus.needsSetup
                   ? "Birinchi ishga tushirish: xavfsiz administrator parolini yarating."
                   : "Passcode va tasdiqlangan Admin ID orqali CRM tizimini oching."}
               </p>
@@ -1316,9 +1636,13 @@ export default function AdminPanel({
                   Server Maxfiy Kodi Faol
                 </span>
               )}
-              {(authStatus.totpEnabled || totpChallengeRequired) && (
+              {(authStatus.loginOtpEnabled || authStatus.totpEnabled || totpChallengeRequired) && (
                 <span className="px-2.5 py-1 rounded-md font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  2FA OTP Yoqilgan
+                  {authStatus.loginOtpMethod === "telegram"
+                    ? "Telegram Login OTP Faol"
+                    : authStatus.loginOtpMethod === "both"
+                    ? "Telegram + 2FA OTP Faol"
+                    : "2FA OTP Yoqilgan"}
                 </span>
               )}
             </div>
@@ -1326,8 +1650,223 @@ export default function AdminPanel({
 
           {authStatus.loading ? (
             <div className="py-8 text-center text-xs text-slate-500">Tekshirilmoqda...</div>
+          ) : adminOtpChallenge ? (
+            <form onSubmit={handleAdminVerifyOtp} className="space-y-4">
+              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-950 space-y-1">
+                <p className="font-bold">
+                  {adminOtpChallenge.telegramSent
+                    ? `Telegram botga (${adminOtpChallenge.maskedRecipient || "Admin"}) 6 xonali kod yuborildi`
+                    : "Google Authenticator ilovangizdagi 6 xonali kodni kiriting"}
+                </p>
+                {adminOtpChallenge.otpMethod === "both" && adminOtpChallenge.totpAvailable && (
+                  <p className="text-[11px] text-indigo-700">
+                    Telegram kodi yoki Authenticator ilovasidagi joriy kod ikkalasi ham qabul qilinadi.
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  6 xonali Tasdiqlash Kodi (OTP)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  autoFocus
+                  required
+                  value={otpChallengeCode}
+                  onChange={(e) => setOtpChallengeCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full px-3 py-2.5 text-base text-center bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17] focus:bg-white font-mono tracking-[0.35em]"
+                />
+              </div>
+
+              {authError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-700">
+                  {authError}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="submit"
+                  disabled={isAuthenticating || otpChallengeCode.length !== 6}
+                  className="w-full py-2.5 px-4 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-sm font-semibold rounded-lg transition cursor-pointer disabled:opacity-60"
+                >
+                  {isAuthenticating ? "Tekshirilmoqda..." : "Tasdiqlash va Kirish"}
+                </button>
+                <div className="flex items-center justify-between gap-2">
+                  {(adminOtpChallenge.otpMethod === "telegram" || adminOtpChallenge.otpMethod === "both") && (
+                    <button
+                      type="button"
+                      disabled={isResendingAdminOtp}
+                      onClick={handleAdminResendOtp}
+                      className="text-xs font-semibold text-sky-700 hover:underline cursor-pointer disabled:opacity-60"
+                    >
+                      {isResendingAdminOtp ? "Yuborilmoqda..." : "Kodni Telegramga qayta yuborish"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminOtpChallenge(null);
+                      setOtpChallengeCode("");
+                      setAuthError(null);
+                    }}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 ml-auto cursor-pointer"
+                  >
+                    Orqaga
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : adminAuthMode === "recovery" && !authStatus.needsSetup && !authStatus.envPasscodeActive ? (
+            recoveryStep === "start" ? (
+              <form onSubmit={handleAdminRecoveryStart} className="space-y-4">
+                {authStatus.envAdminIdConfigured && !authStatus.callerVerifiedAsAdmin && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Master Admin Telegram ID
+                    </label>
+                    <div className="relative">
+                      <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        required
+                        value={adminIdInput}
+                        onChange={(e) => setAdminIdInput(e.target.value)}
+                        placeholder="Masalan: 123456789"
+                        className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17] focus:bg-white font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+                  Parolni tiklash uchun tasdiqlash kodi Master Admin Telegram botingizga yuboriladi (yoki
+                  ulangani bo&apos;lsa Authenticator 2FA kodi orqali tasdiqlanadi).
+                </div>
+
+                {authError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-700">
+                    {authError}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <button
+                    type="submit"
+                    disabled={isAuthenticating}
+                    className="w-full py-2.5 px-4 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-sm font-semibold rounded-lg transition cursor-pointer disabled:opacity-60"
+                  >
+                    {isAuthenticating ? "Yuborilmoqda..." : "Tiklash Kodini Yuborish"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminAuthMode("login");
+                      setAuthError(null);
+                      setRecoveryMessage(null);
+                    }}
+                    className="w-full py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    Kirish oynasiga qaytish
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleAdminRecoveryReset} className="space-y-3.5">
+                {recoveryMessage && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-medium text-emerald-800">
+                    {recoveryMessage}
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {recoveryMeta?.telegramSent
+                      ? `Telegram OTP kodi (${recoveryMeta.maskedRecipient || "Admin"})`
+                      : "Google Authenticator 2FA kodi"}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={recoveryCode}
+                    onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full px-3 py-2 text-sm text-center bg-slate-50 border border-slate-200 rounded-lg font-mono tracking-widest"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Yangi Admin Paroli (kamida 8 belgi, harf + raqam)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={recoveryNewPassword}
+                    onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Yangi Parolni Tasdiqlang
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={recoveryConfirmPassword}
+                    onChange={(e) => setRecoveryConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg"
+                  />
+                </div>
+                {authError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-700">
+                    {authError}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={isAuthenticating}
+                  className="w-full py-2.5 px-4 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-sm font-semibold rounded-lg transition cursor-pointer disabled:opacity-60"
+                >
+                  {isAuthenticating ? "Saqlanmoqda..." : "Parolni Yangilash"}
+                </button>
+                <div className="flex items-center justify-between text-xs pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setRecoveryStep("start")}
+                    className="text-sky-700 font-semibold hover:underline cursor-pointer"
+                  >
+                    Qayta kod olish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminAuthMode("login");
+                      setRecoveryStep("start");
+                      setAuthError(null);
+                    }}
+                    className="text-slate-500 hover:text-slate-800 font-semibold cursor-pointer"
+                  >
+                    Bekor qilish
+                  </button>
+                </div>
+              </form>
+            )
           ) : (
             <form onSubmit={handleAuthSubmit} className="space-y-4">
+              {recoveryMessage && (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-medium text-emerald-800">
+                  {recoveryMessage}
+                </div>
+              )}
               {authStatus.envAdminIdConfigured && !authStatus.callerVerifiedAsAdmin && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1350,7 +1889,7 @@ export default function AdminPanel({
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   {authStatus.needsSetup
-                    ? "Yangi Admin Paroli (kamida 6 belgi)"
+                    ? "Yangi Admin Paroli (kamida 8 belgi, harf + raqam)"
                     : authStatus.envPasscodeActive
                     ? "Admin Maxfiy Kodi (Passcode)"
                     : "Admin Paroli"}
@@ -1387,26 +1926,28 @@ export default function AdminPanel({
                 </div>
               )}
 
-              {!authStatus.needsSetup && (authStatus.totpEnabled || totpChallengeRequired) && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Authenticator 2FA Kodi (6 xonali OTP)
-                  </label>
-                  <div className="relative">
-                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      required
-                      value={totpCodeInput}
-                      onChange={(e) => setTotpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                      placeholder="123456"
-                      className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17] focus:bg-white font-mono tracking-widest"
-                    />
+              {!authStatus.needsSetup &&
+                (totpChallengeRequired ||
+                  (authStatus.totpEnabled && authStatus.loginOtpMethod === "totp")) && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Authenticator 2FA Kodi (6 xonali OTP)
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={totpCodeInput}
+                        onChange={(e) => setTotpCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                        placeholder="123456"
+                        className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#6F3A17] focus:bg-white font-mono tracking-widest"
+                      />
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
               {authError && (
                 <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-700">
@@ -1423,8 +1964,27 @@ export default function AdminPanel({
                   ? "Tekshirilmoqda..."
                   : authStatus.needsSetup
                   ? "Parolni Saqlash va Kirish"
+                  : authStatus.loginOtpEnabled
+                  ? "Davom etish (OTP tasdiqlash)"
                   : "CRM Panelni Ochish"}
               </button>
+
+              {!authStatus.needsSetup && !authStatus.envPasscodeActive && (
+                <div className="text-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminAuthMode("recovery");
+                      setRecoveryStep("start");
+                      setAuthError(null);
+                      setRecoveryMessage(null);
+                    }}
+                    className="text-xs font-semibold text-[#5B2E10] hover:underline cursor-pointer"
+                  >
+                    Parolni unutdingizmi? Tiklash (OTP)
+                  </button>
+                </div>
+              )}
             </form>
           )}
         </div>
@@ -1873,6 +2433,50 @@ export default function AdminPanel({
             </div>
           )}
 
+          {/* Persistent OTP Connection Reminder Banner when neither Login OTP nor TOTP is enabled */}
+          {dashboard?.security &&
+            !dashboard.security.loginOtpEnabled &&
+            !dashboard.security.totpEnabled &&
+            isMasterAdmin && (
+              <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs space-y-0.5">
+                    <div className="font-bold text-indigo-950">
+                      Kirish OTP Himoyasi Ulanmagan — Hisobingizni 2FA bilan himoyalang!
+                    </div>
+                    <p className="text-indigo-800">
+                      Har safar Admin CRM ga kirishda Telegram Bot OTP yoki Google Authenticator (QR) kodini
+                      so&apos;rash tavsiya etiladi.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {dashboard.security.telegramOtpAvailable && (
+                    <button
+                      type="button"
+                      disabled={isTogglingLoginOtp}
+                      onClick={() => handleToggleAdminLoginOtp("telegram")}
+                      className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Telegram OTP Yoqish</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSection("settings")}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Authenticator Ulash</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
           {/* 1. OVERVIEW SECTION */}
           {section === "overview" && (
             <>
@@ -1936,8 +2540,21 @@ export default function AdminPanel({
                   <span className={`px-2 py-0.5 rounded border font-semibold ${dashboard?.security?.envPasscodeActive ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-slate-50 text-slate-600 border-slate-200"}`}>
                     Passcode: {dashboard?.security?.envPasscodeActive ? "Server Kodi" : "DB Parol"}
                   </span>
-                  <span className={`px-2 py-0.5 rounded border font-semibold ${dashboard?.security?.totpEnabled ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
-                    2FA OTP: {dashboard?.security?.totpEnabled ? "Yoqilgan" : "O'chiq"}
+                  <span
+                    className={`px-2 py-0.5 rounded border font-semibold ${
+                      dashboard?.security?.loginOtpEnabled || dashboard?.security?.totpEnabled
+                        ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                        : "bg-amber-50 text-amber-700 border-amber-200"
+                    }`}
+                  >
+                    Kirish OTP:{" "}
+                    {dashboard?.security?.loginOtpEnabled || dashboard?.security?.totpEnabled
+                      ? dashboard?.security?.loginOtpMethod === "both"
+                        ? "Telegram + Authenticator"
+                        : dashboard?.security?.loginOtpMethod === "telegram"
+                        ? "Telegram OTP Faol"
+                        : "Authenticator 2FA"
+                      : "O'chiq (Ulash tavsiya etiladi)"}
                   </span>
                   <span className="px-2 py-0.5 rounded border font-semibold bg-emerald-50 text-emerald-700 border-emerald-200">
                     Server Narx & Promo Nazorati
@@ -7585,25 +8202,110 @@ export default function AdminPanel({
                   </form>
                 )}
 
-                {/* Security & TOTP 2FA Authenticator Card */}
-                <div className="pt-5 border-t border-slate-200 space-y-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
+                {/* Security, Login OTP Channels & TOTP 2FA Authenticator Card */}
+                <div className="pt-5 border-t border-slate-200 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <QrCode className="w-4 h-4 text-[#5B2E10]" />
                       <h3 className="text-sm font-bold text-slate-900">
-                        2FA Authenticator (OTP) va Xavfsizlik
+                        Kirish OTP Himoyasi, 2FA Authenticator va Parol Xavfsizligi
                       </h3>
                     </div>
-                    <span
-                      className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                        dashboard?.security?.totpEnabled
-                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                          : "bg-slate-100 text-slate-600 border-slate-200"
-                      }`}
-                    >
-                      {dashboard?.security?.totpEnabled ? "2FA Yoqilgan" : "2FA O'chiq"}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                          dashboard?.security?.loginOtpEnabled || dashboard?.security?.totpEnabled
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-amber-50 text-amber-700 border-amber-200"
+                        }`}
+                      >
+                        {dashboard?.security?.loginOtpEnabled || dashboard?.security?.totpEnabled
+                          ? `Kirish OTP Faol (${
+                              dashboard?.security?.loginOtpMethod === "both"
+                                ? "Telegram + Authenticator"
+                                : dashboard?.security?.loginOtpMethod === "telegram"
+                                ? "Telegram Bot"
+                                : "Google Authenticator"
+                            })`
+                          : "OTP Ulanmagan"}
+                      </span>
+                    </div>
                   </div>
+
+                  {/* Login OTP Method Selector */}
+                  {isMasterAdmin && (
+                    <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                      <div className="font-bold text-slate-800">
+                        Kirishda OTP So&apos;rash Usuli (2-Bosqichli Tasdiqlash):
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Har safar Admin CRM ga parol bilan kirilganda qaysi tasdiqlash kodi so&apos;ralishini tanlang:
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={isTogglingLoginOtp || !dashboard?.security?.telegramOtpAvailable}
+                          onClick={() => handleToggleAdminLoginOtp("telegram")}
+                          className={`px-3 py-2 rounded-lg font-semibold border cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                            dashboard?.security?.loginOtpEnabled &&
+                            dashboard?.security?.loginOtpMethod === "telegram"
+                              ? "bg-sky-600 text-white border-sky-600"
+                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Telegram Bot OTP</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isTogglingLoginOtp || !dashboard?.security?.totpEnabled}
+                          onClick={() => handleToggleAdminLoginOtp("totp")}
+                          className={`px-3 py-2 rounded-lg font-semibold border cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                            dashboard?.security?.loginOtpEnabled &&
+                            dashboard?.security?.loginOtpMethod === "totp"
+                              ? "bg-indigo-600 text-white border-indigo-600"
+                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>Google Authenticator</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            isTogglingLoginOtp ||
+                            !dashboard?.security?.totpEnabled ||
+                            !dashboard?.security?.telegramOtpAvailable
+                          }
+                          onClick={() => handleToggleAdminLoginOtp("both")}
+                          className={`px-3 py-2 rounded-lg font-semibold border cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                            dashboard?.security?.loginOtpEnabled &&
+                            dashboard?.security?.loginOtpMethod === "both"
+                              ? "bg-emerald-600 text-white border-emerald-600"
+                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>Ikkalasi ham (Telegram + Authenticator)</span>
+                        </button>
+
+                        {(dashboard?.security?.loginOtpEnabled || dashboard?.security?.totpEnabled) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOtpDisableMode("all");
+                              setOtpDisablePassword("");
+                              setOtpDisableCode("");
+                              setOtpDisableModalOpen(true);
+                            }}
+                            className="px-3 py-2 rounded-lg font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer ml-auto"
+                          >
+                            Kirish OTP ni O&apos;chirish
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   <p className="text-slate-500 leading-relaxed">
                     Google Authenticator yoki Authy ilovangizni ulang. Kalitni QR kod orqali skanerlashingiz yoki
@@ -7703,24 +8405,15 @@ export default function AdminPanel({
                     {dashboard?.security?.totpEnabled && isMasterAdmin && (
                       <button
                         type="button"
-                        onClick={async () => {
-                          setTotpFeedback(null);
-                          try {
-                            await apiFetch("/api/admin/auth/totp/disable", { method: "POST" });
-                            setTotpSetupData(null);
-                            setTotpEnableCode("");
-                            setTotpFeedback({ type: "info", text: "2FA Authenticator o'chirildi." });
-                            showToast("2FA o'chirildi");
-                            loadAllAdminData("settings");
-                          } catch (err: any) {
-                            const msg = err?.message || "2FA ni o'chirib bo'lmadi.";
-                            setTotpFeedback({ type: "error", text: msg });
-                            showToast(msg);
-                          }
+                        onClick={() => {
+                          setOtpDisableMode("totp_only");
+                          setOtpDisablePassword("");
+                          setOtpDisableCode("");
+                          setOtpDisableModalOpen(true);
                         }}
                         className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold rounded-lg cursor-pointer"
                       >
-                        2FA ni O&apos;chirish
+                        Authenticator 2FA ni O&apos;chirish
                       </button>
                     )}
                   </div>
@@ -7746,6 +8439,7 @@ export default function AdminPanel({
                           });
                           setTotpEnableCode("");
                           setTotpSetupData(null);
+                          setOtpConnectPromptDismissed(true);
                           setTotpFeedback({
                             type: "success",
                             text: "2FA Authenticator muvaffaqiyatli bog'landi va faollashtirildi!",
@@ -7819,6 +8513,84 @@ export default function AdminPanel({
                           (tarmoq bo&apos;yicha) rejimiga o&apos;tkazing.
                         </p>
                       </div>
+                    </form>
+                  )}
+
+                  {/* Change Master Admin Password Box */}
+                  {isMasterAdmin && !authStatus.envPasscodeActive && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (
+                          adminPwNew.length < 8 ||
+                          !/[A-Za-z]/.test(adminPwNew) ||
+                          !/\d/.test(adminPwNew)
+                        ) {
+                          showToast("Yangi parol kamida 8 ta belgidan iborat bo'lib, harf va raqam qatnashishi shart");
+                          return;
+                        }
+                        if (adminPwNew !== adminPwConfirm) {
+                          showToast("Yangi parollar mos kelmadi");
+                          return;
+                        }
+                        setIsChangingAdminPw(true);
+                        try {
+                          const res = await apiFetch("/api/admin/auth/password/change", {
+                            method: "POST",
+                            body: JSON.stringify({
+                              currentPassword: adminPwCurrent,
+                              newPassword: adminPwNew,
+                            }),
+                          });
+                          setAdminPwCurrent("");
+                          setAdminPwNew("");
+                          setAdminPwConfirm("");
+                          showToast(res.message || "Admin paroli yangilandi!");
+                        } catch (err: any) {
+                          showToast(err.message || "Parolni yangilab bo'lmadi");
+                        } finally {
+                          setIsChangingAdminPw(false);
+                        }
+                      }}
+                      className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5"
+                    >
+                      <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-[#5B2E10]" />
+                        <span>Master Admin Parolini Yangilash</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="password"
+                          required
+                          value={adminPwCurrent}
+                          onChange={(e) => setAdminPwCurrent(e.target.value)}
+                          placeholder="Joriy parol"
+                          className="px-3 py-2 bg-white border border-slate-200 rounded-lg"
+                        />
+                        <input
+                          type="password"
+                          required
+                          value={adminPwNew}
+                          onChange={(e) => setAdminPwNew(e.target.value)}
+                          placeholder="Yangi parol (8+ belgi)"
+                          className="px-3 py-2 bg-white border border-slate-200 rounded-lg"
+                        />
+                        <input
+                          type="password"
+                          required
+                          value={adminPwConfirm}
+                          onChange={(e) => setAdminPwConfirm(e.target.value)}
+                          placeholder="Yangi parolni tasdiqlang"
+                          className="px-3 py-2 bg-white border border-slate-200 rounded-lg"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={isChangingAdminPw}
+                        className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                      >
+                        {isChangingAdminPw ? "Saqlanmoqda..." : "Parolni Yangilash"}
+                      </button>
                     </form>
                   )}
                 </div>
@@ -11780,6 +12552,194 @@ export default function AdminPanel({
           </div>
         );
       })()}
+      {/* POST-LOGIN OTP CONNECTION OFFER MODAL */}
+      {dashboard?.security &&
+        !dashboard.security.loginOtpEnabled &&
+        !dashboard.security.totpEnabled &&
+        !otpConnectPromptDismissed &&
+        isMasterAdmin && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+            <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Kirish Xavfsizligi: 2FA OTP ni Ulang!
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Admin CRM hisobingizda hali 2-bosqichli OTP himoyasi yoqilmagan.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOtpConnectPromptDismissed(true)}
+                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                  aria-label="Yopish"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-3 bg-indigo-50/70 border border-indigo-100 rounded-xl text-indigo-950 leading-relaxed">
+                Parolni kimdir bilib qolgan taqdirda ham, har bir kirishda 6 xonali bir martalik OTP kodi
+                talab qilinadi. Parolni tiklash ham aynan OTP orqali ishlaydi.
+              </div>
+
+              <div className="space-y-2">
+                {dashboard.security.telegramOtpAvailable && (
+                  <button
+                    type="button"
+                    disabled={isTogglingLoginOtp}
+                    onClick={() => handleToggleAdminLoginOtp("telegram")}
+                    className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Telegram Bot OTP ni Hoziroq Yoqish</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpConnectPromptDismissed(true);
+                    setSection("settings");
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-[#5B2E10] hover:bg-[#48230B] text-white font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Google Authenticator (QR) Ulash</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOtpConnectPromptDismissed(true)}
+                  className="w-full py-2 rounded-lg text-slate-500 hover:text-slate-800 font-semibold cursor-pointer"
+                >
+                  Keyinroq eslatish
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+      {/* VERIFIED OTP / TOTP DISABLE MODAL */}
+      {otpDisableModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl text-xs">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {otpDisableMode === "totp_only"
+                    ? "Authenticator 2FA ni O'chirish"
+                    : "Barcha Kirish OTP Himoyasini O'chirish"}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Xavfsizlik uchun joriy Admin parolini yoki 6 xonali Authenticator kodini kiriting.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOtpDisableModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setIsDisablingOtp(true);
+                setTotpFeedback(null);
+                try {
+                  const endpoint =
+                    otpDisableMode === "totp_only"
+                      ? "/api/admin/auth/totp/disable"
+                      : "/api/admin/auth/login-otp/config";
+                  const body =
+                    otpDisableMode === "totp_only"
+                      ? {
+                          currentPassword: otpDisablePassword || undefined,
+                          otpCode: otpDisableCode || undefined,
+                        }
+                      : {
+                          enabled: false,
+                          currentPassword: otpDisablePassword || undefined,
+                          otpCode: otpDisableCode || undefined,
+                        };
+                  await apiFetch(endpoint, {
+                    method: "POST",
+                    body: JSON.stringify(body),
+                  });
+                  setOtpDisableModalOpen(false);
+                  setTotpSetupData(null);
+                  setTotpFeedback({
+                    type: "info",
+                    text:
+                      otpDisableMode === "totp_only"
+                        ? "Google Authenticator 2FA o'chirildi."
+                        : "Kirish OTP himoyasi o'chirildi.",
+                  });
+                  showToast("Himoya sozlamasi yangilandi");
+                  await loadAllAdminData("settings");
+                } catch (err: any) {
+                  showToast(err?.message || "Tasdiqlash muvaffaqiyatsiz");
+                } finally {
+                  setIsDisablingOtp(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Joriy Admin Paroli (yoki Passcode)
+                </label>
+                <input
+                  type="password"
+                  value={otpDisablePassword}
+                  onChange={(e) => setOtpDisablePassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg"
+                />
+              </div>
+              {dashboard?.security?.totpEnabled && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Yoki 6 xonali Authenticator kodi
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={otpDisableCode}
+                    onChange={(e) => setOtpDisableCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono tracking-widest"
+                  />
+                </div>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setOtpDisableModalOpen(false)}
+                  className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={isDisablingOtp || (!otpDisablePassword && otpDisableCode.length !== 6)}
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {isDisablingOtp ? "Tekshirilmoqda..." : "Tasdiqlash va O'chirish"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

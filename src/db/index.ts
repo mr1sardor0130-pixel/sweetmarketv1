@@ -107,6 +107,8 @@ export async function ensureAdminCredentialSchema(): Promise<void> {
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS login_otp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS login_otp_method TEXT NOT NULL DEFAULT 'totp'`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_hash TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_expires_at TIMESTAMP`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_purpose TEXT`;
@@ -145,6 +147,16 @@ export async function ensureTeamSchema(): Promise<void> {
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS otp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS otp_method TEXT NOT NULL DEFAULT 'telegram'`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS otp_code_hash TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMP`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS otp_purpose TEXT`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS otp_attempts INTEGER NOT NULL DEFAULT 0`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0`;
+  await sql`ALTER TABLE team_members ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP`;
   await sql`
     CREATE TABLE IF NOT EXISTS team_auth_sessions (
       id SERIAL PRIMARY KEY,
@@ -411,6 +423,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS login_otp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS login_otp_method TEXT NOT NULL DEFAULT 'totp'`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_hash TEXT`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_expires_at TIMESTAMP`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_purpose TEXT`;
@@ -567,6 +581,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_method TEXT NOT NULL DEFAULT 'telegram'`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_totp_secret TEXT`;
+    await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_totp_pending_secret TEXT`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_code_hash TEXT`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_expires_at TIMESTAMP`;
     await sql`ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS partner_otp_purpose TEXT`;

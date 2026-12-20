@@ -27,12 +27,15 @@ import {
   Megaphone,
   Menu,
   Plus,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   Shield,
   ShieldAlert,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
   Target,
   Trash2,
@@ -111,6 +114,8 @@ const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
   workingHours: null,
 };
 
+type TeamOtpMethod = "telegram" | "totp" | "both";
+
 interface TeamActor {
   kind: "admin" | "member";
   memberId: number | null;
@@ -122,6 +127,10 @@ interface TeamActor {
   telegramId: string | null;
   telegramUsername: string | null;
   isMasterAdmin: boolean;
+  otpEnabled?: boolean;
+  otpMethod?: TeamOtpMethod;
+  hasTotpConfigured?: boolean;
+  hasTelegramLinked?: boolean;
 }
 
 interface TeamMember {
@@ -138,6 +147,9 @@ interface TeamMember {
   hasPassword: boolean;
   hasPendingLinkCode: boolean;
   telegramLinkExpiresAt: string | null;
+  otpEnabled?: boolean;
+  otpMethod?: TeamOtpMethod;
+  hasTotpConfigured?: boolean;
   isActive: boolean;
   lastLoginAt: string | null;
   createdAt: string;
@@ -546,11 +558,70 @@ export default function TeamPanel({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Login screen state
+  const [teamAuthMode, setTeamAuthMode] = useState<"login" | "recovery">("login");
   const [loginTab, setLoginTab] = useState<"password" | "telegram">("password");
   const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+
+  // 2-step Login OTP challenge state
+  const [teamOtpChallenge, setTeamOtpChallenge] = useState<{
+    challengeToken: string;
+    otpMethod: TeamOtpMethod;
+    totpAvailable: boolean;
+    telegramSent: boolean;
+    telegramError?: string | null;
+    maskedRecipient?: string | null;
+  } | null>(null);
+  const [teamOtpCode, setTeamOtpCode] = useState("");
+  const [teamOtpResending, setTeamOtpResending] = useState(false);
+
+  // Password Recovery state
+  const [recoveryUsername, setRecoveryUsername] = useState("");
+  const [recoveryStep, setRecoveryStep] = useState<{
+    username: string;
+    telegramSent: boolean;
+    totpAvailable: boolean;
+    maskedRecipient?: string | null;
+  } | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryNewPassword, setRecoveryNewPassword] = useState("");
+  const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState("");
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+
+  // Post-login OTP connect offer & Member Self-Security state
+  const [otpConnectPromptOpen, setOtpConnectPromptOpen] = useState(false);
+  const [otpConnectPromptDismissed, setOtpConnectPromptDismissed] = useState(false);
+  const [selfTotpSetup, setSelfTotpSetup] = useState<{
+    secret: string;
+    otpauthUrl: string;
+    qrDataUrl: string | null;
+    telegramSent?: boolean;
+  } | null>(null);
+  const [selfTotpCode, setSelfTotpCode] = useState("");
+  const [selfSecurityBusy, setSelfSecurityBusy] = useState(false);
+  const [selfOtpDisableModal, setSelfOtpDisableModal] = useState<{
+    open: boolean;
+    currentPassword: string;
+    otpCode: string;
+    busy: boolean;
+    error: string | null;
+  }>({
+    open: false,
+    currentPassword: "",
+    otpCode: "",
+    busy: false,
+    error: null,
+  });
+  const [selfPwForm, setSelfPwForm] = useState({
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+    busy: false,
+    error: null as string | null,
+  });
 
   // Telegram login polling state
   const [tgLoginState, setTgLoginState] = useState<{
@@ -935,30 +1006,184 @@ export default function TeamPanel({
     ? { ...DEFAULT_COMPANY_PROFILE, ...overview.company }
     : authStatus.company;
 
+  const maybeShowOtpConnectOffer = useCallback((loggedActor: TeamActor | null | undefined) => {
+    if (loggedActor && loggedActor.kind === "member" && loggedActor.otpEnabled === false) {
+      setOtpConnectPromptOpen(true);
+    }
+  }, []);
+
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
     setLoginBusy(true);
     try {
-      const data = await apiFetch<{ token?: string; actor: TeamActor }>("/api/team/auth/login", {
+      const data = await apiFetch<{
+        token?: string;
+        actor?: TeamActor;
+        requiresOtp?: boolean;
+        challengeToken?: string;
+        otpMethod?: TeamOtpMethod;
+        totpAvailable?: boolean;
+        telegramSent?: boolean;
+        telegramError?: string | null;
+        maskedRecipient?: string | null;
+      }>("/api/team/auth/login", {
         method: "POST",
         body: JSON.stringify({
           username: loginUsername.trim(),
           password: loginPassword,
         }),
       });
+      if (data.requiresOtp && data.challengeToken) {
+        setTeamOtpChallenge({
+          challengeToken: data.challengeToken,
+          otpMethod: data.otpMethod || "telegram",
+          totpAvailable: Boolean(data.totpAvailable),
+          telegramSent: Boolean(data.telegramSent),
+          telegramError: data.telegramError || null,
+          maskedRecipient: data.maskedRecipient || null,
+        });
+        setTeamOtpCode("");
+        return;
+      }
       if (data.token) setTeamToken(data.token);
       setLoginPassword("");
+      setTeamOtpChallenge(null);
+      if (data.actor) {
+        setAuthStatus((prev) => ({
+          ...prev,
+          authenticated: true,
+          actor: data.actor!,
+        }));
+        maybeShowOtpConnectOffer(data.actor);
+        showToast(`Xush kelibsiz, ${data.actor.displayName}`);
+      }
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "Kirish amalga oshmadi.");
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleVerifyTeamOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teamOtpChallenge) return;
+    setLoginError(null);
+    setLoginBusy(true);
+    try {
+      const data = await apiFetch<{ token?: string; actor: TeamActor }>("/api/team/auth/login/verify-otp", {
+        method: "POST",
+        body: JSON.stringify({
+          challengeToken: teamOtpChallenge.challengeToken,
+          code: teamOtpCode.trim(),
+        }),
+      });
+      if (data.token) setTeamToken(data.token);
+      setLoginPassword("");
+      setTeamOtpCode("");
+      setTeamOtpChallenge(null);
       setAuthStatus((prev) => ({
         ...prev,
         authenticated: true,
         actor: data.actor,
       }));
-      showToast(`Xush kelibsiz, ${data.actor.displayName}`);
+      maybeShowOtpConnectOffer(data.actor);
+      showToast(`OTP tasdiqlandi! Xush kelibsiz, ${data.actor.displayName}`);
     } catch (err) {
-      setLoginError(err instanceof Error ? err.message : "Kirish amalga oshmadi.");
+      setLoginError(err instanceof Error ? err.message : "OTP kodi noto‘g‘ri.");
     } finally {
       setLoginBusy(false);
+    }
+  };
+
+  const handleResendTeamOtp = async () => {
+    if (!teamOtpChallenge) return;
+    setTeamOtpResending(true);
+    setLoginError(null);
+    try {
+      const res = await apiFetch<{ sent: boolean; maskedRecipient: string | null }>(
+        "/api/team/auth/login/resend-otp",
+        {
+          method: "POST",
+          body: JSON.stringify({ challengeToken: teamOtpChallenge.challengeToken }),
+        }
+      );
+      setTeamOtpChallenge((prev) =>
+        prev
+          ? {
+              ...prev,
+              telegramSent: res.sent,
+              maskedRecipient: res.maskedRecipient || prev.maskedRecipient,
+              telegramError: null,
+            }
+          : prev
+      );
+      showToast("Yangi OTP kodi Telegram botingizga yuborildi!");
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : "OTP kodini qayta yuborib bo‘lmadi.");
+    } finally {
+      setTeamOtpResending(false);
+    }
+  };
+
+  const handleTeamRecoveryStart = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError(null);
+    setRecoveryBusy(true);
+    try {
+      const res = await apiFetch<{
+        username: string;
+        telegramSent: boolean;
+        totpAvailable: boolean;
+        maskedRecipient?: string | null;
+      }>("/api/team/auth/recovery/start", {
+        method: "POST",
+        body: JSON.stringify({ username: recoveryUsername.trim() }),
+      });
+      setRecoveryStep(res);
+      showToast(
+        res.telegramSent
+          ? "6 xonali tiklash kodi Telegramingizga yuborildi."
+          : "Authenticator ilovangizdagi 6 xonali kodni kiriting."
+      );
+    } catch (err) {
+      setRecoveryError(err instanceof Error ? err.message : "Tiklash so‘rovini yuborib bo‘lmadi.");
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const handleTeamRecoveryReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recoveryStep) return;
+    if (recoveryNewPassword !== recoveryConfirmPassword) {
+      setRecoveryError("Yangi parollar o‘zaro mos kelmadi.");
+      return;
+    }
+    setRecoveryError(null);
+    setRecoveryBusy(true);
+    try {
+      const res = await apiFetch<{ message: string }>("/api/team/auth/recovery/reset", {
+        method: "POST",
+        body: JSON.stringify({
+          username: recoveryStep.username,
+          code: recoveryCode.trim(),
+          newPassword: recoveryNewPassword,
+        }),
+      });
+      setLoginUsername(recoveryStep.username);
+      setLoginPassword("");
+      setTeamAuthMode("login");
+      setLoginTab("password");
+      setRecoveryStep(null);
+      setRecoveryCode("");
+      setRecoveryNewPassword("");
+      setRecoveryConfirmPassword("");
+      showToast(res.message || "Parol tiklandi! Endi yangi parol bilan kiring.");
+    } catch (err) {
+      setRecoveryError(err instanceof Error ? err.message : "Parolni tiklab bo‘lmadi.");
+    } finally {
+      setRecoveryBusy(false);
     }
   };
 
@@ -1003,6 +1228,7 @@ export default function TeamPanel({
               authenticated: true,
               actor: pData.actor,
             }));
+            maybeShowOtpConnectOffer(pData.actor);
             showToast(`Telegram orqali kirildi: ${pData.actor.displayName}`);
           } else if (pData.status === "denied") {
             stopPolling();
@@ -1044,11 +1270,147 @@ export default function TeamPanel({
     setTeamToken(null);
     setOverview(null);
     setSystemPreview(null);
+    setTeamOtpChallenge(null);
+    setOtpConnectPromptOpen(false);
+    setOtpConnectPromptDismissed(false);
     setAuthStatus((prev) => ({
       ...prev,
       authenticated: false,
       actor: null,
     }));
+  };
+
+  // --- Member Self-Service OTP & Password Handlers ---
+  const syncUpdatedSelfSecurity = async (res: { actor?: TeamActor }) => {
+    if (res.actor) {
+      setAuthStatus((prev) => ({ ...prev, actor: res.actor! }));
+      setOverview((prev) => (prev ? { ...prev, actor: res.actor! } : prev));
+      if (res.actor.otpEnabled) {
+        setOtpConnectPromptOpen(false);
+      }
+    }
+    await loadOverview();
+  };
+
+  const startTeamTotpSetup = async () => {
+    setSelfSecurityBusy(true);
+    try {
+      const data = await apiFetch<{
+        secret: string;
+        otpauthUrl: string;
+        qrDataUrl: string | null;
+        telegramSent?: boolean;
+      }>("/api/team/members/me/otp/totp/setup", { method: "POST" });
+      setSelfTotpSetup(data);
+      setSelfTotpCode("");
+      showToast("Google Authenticator uchun QR va kalit yaratildi.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "QR kodni yaratib bo‘lmadi.", "error");
+    } finally {
+      setSelfSecurityBusy(false);
+    }
+  };
+
+  const verifyEnableTeamTotp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSelfSecurityBusy(true);
+    try {
+      const res = await apiFetch<{ actor: TeamActor }>("/api/team/members/me/otp/totp/verify-enable", {
+        method: "POST",
+        body: JSON.stringify({ code: selfTotpCode.trim() }),
+      });
+      setSelfTotpSetup(null);
+      setSelfTotpCode("");
+      await syncUpdatedSelfSecurity(res);
+      showToast("Google Authenticator (2FA) muvaffaqiyatli ulandi!");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Kod noto‘g‘ri.", "error");
+    } finally {
+      setSelfSecurityBusy(false);
+    }
+  };
+
+  const configureSelfTeamOtp = async (enabled: boolean, method?: TeamOtpMethod) => {
+    setSelfSecurityBusy(true);
+    try {
+      const res = await apiFetch<{ actor: TeamActor }>("/api/team/members/me/otp/config", {
+        method: "POST",
+        body: JSON.stringify({ enabled, method }),
+      });
+      await syncUpdatedSelfSecurity(res);
+      showToast(
+        enabled
+          ? `Kirish OTP himoyasi faollashtirildi (${method === "both" ? "Telegram + Authenticator" : method === "totp" ? "Authenticator" : "Telegram Bot"}).`
+          : "Kirish OTP himoyasi o‘chirildi."
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "OTP sozlamasini saqlab bo‘lmadi.", "error");
+    } finally {
+      setSelfSecurityBusy(false);
+    }
+  };
+
+  const submitVerifiedDisableTeamOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSelfOtpDisableModal((p) => ({ ...p, busy: true, error: null }));
+    try {
+      const res = await apiFetch<{ actor: TeamActor }>("/api/team/members/me/otp/config", {
+        method: "POST",
+        body: JSON.stringify({
+          enabled: false,
+          currentPassword: selfOtpDisableModal.currentPassword,
+          otpCode: selfOtpDisableModal.otpCode.trim(),
+        }),
+      });
+      setSelfOtpDisableModal({
+        open: false,
+        currentPassword: "",
+        otpCode: "",
+        busy: false,
+        error: null,
+      });
+      await syncUpdatedSelfSecurity(res);
+      showToast("Kirish OTP himoyasi o‘chirildi.");
+    } catch (err) {
+      setSelfOtpDisableModal((p) => ({
+        ...p,
+        busy: false,
+        error: err instanceof Error ? err.message : "Tasdiqlash amalga oshmadi.",
+      }));
+    }
+  };
+
+  const handleSelfPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selfPwForm.newPassword !== selfPwForm.confirmPassword) {
+      setSelfPwForm((p) => ({ ...p, error: "Yangi parollar o‘zaro mos kelmadi." }));
+      return;
+    }
+    setSelfPwForm((p) => ({ ...p, busy: true, error: null }));
+    try {
+      const res = await apiFetch<{ message: string }>("/api/team/members/me/password", {
+        method: "POST",
+        body: JSON.stringify({
+          currentPassword: selfPwForm.currentPassword,
+          newPassword: selfPwForm.newPassword,
+        }),
+      });
+      setSelfPwForm({
+        currentPassword: "",
+        newPassword: "",
+        confirmPassword: "",
+        busy: false,
+        error: null,
+      });
+      await loadOverview();
+      showToast(res.message || "Parolingiz yangilandi!");
+    } catch (err) {
+      setSelfPwForm((p) => ({
+        ...p,
+        busy: false,
+        error: err instanceof Error ? err.message : "Parolni yangilab bo‘lmadi.",
+      }));
+    }
   };
 
   const copyValue = async (val: string, label = "Havola nusxalandi") => {
@@ -1982,10 +2344,18 @@ export default function TeamPanel({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-xl font-semibold tracking-tight text-slate-900">
-                  Boshqaruv paneliga kirish
+                  {teamAuthMode === "recovery"
+                    ? "Parolni tiklash (OTP)"
+                    : teamOtpChallenge
+                    ? "2-bosqichli OTP tasdiqlash"
+                    : "Boshqaruv paneliga kirish"}
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Jamoa logini, Master Admin kodi yoki Telegram orqali kiring
+                  {teamAuthMode === "recovery"
+                    ? "Telegram bot yoki Google Authenticator orqali parolni xavfsiz yangilang"
+                    : teamOtpChallenge
+                    ? "Hisobingizni himoyalash uchun 6 xonali tasdiqlash kodini kiriting"
+                    : "Jamoa logini, Master Admin kodi yoki Telegram orqali kiring"}
                 </p>
               </div>
               <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
@@ -1998,69 +2368,151 @@ export default function TeamPanel({
               </div>
             )}
 
-            <div className="mt-6 grid grid-cols-2 p-1 rounded-lg bg-slate-100 border border-slate-200">
-              <button
-                type="button"
-                onClick={() => {
-                  stopPolling();
-                  setLoginTab("password");
-                  setLoginError(null);
-                }}
-                className={`py-2 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
-                  loginTab === "password"
-                    ? "bg-white text-slate-900 border border-slate-200"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Login va parol
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginTab("telegram");
-                  setLoginError(null);
-                }}
-                className={`py-2 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
-                  loginTab === "telegram"
-                    ? "bg-white text-slate-900 border border-slate-200"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                Telegram orqali
-              </button>
-            </div>
+            {teamAuthMode === "recovery" ? (
+              <div className="mt-6 space-y-4">
+                {!recoveryStep ? (
+                  <form onSubmit={handleTeamRecoveryStart} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Jamoa loginingiz (username)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={recoveryUsername}
+                        onChange={(e) => setRecoveryUsername(e.target.value)}
+                        placeholder="Masalan: sardor"
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600"
+                      />
+                    </div>
+                    {recoveryError && (
+                      <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                        {recoveryError}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={recoveryBusy}
+                      className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      {recoveryBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                      <span>Tiklash kodini olish</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleTeamRecoveryReset} className="space-y-3.5">
+                    <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                      {recoveryStep.telegramSent
+                        ? `Telegram (${recoveryStep.maskedRecipient || "bot"}) orqali 6 xonali tiklash kodi yuborildi.`
+                        : "Google Authenticator ilovangizdagi 6 xonali kodni kiriting."}
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        6 xonali tasdiqlash kodi
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={recoveryCode}
+                        onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, ""))}
+                        placeholder="000000"
+                        className="w-full px-3.5 py-2.5 text-center tracking-[0.28em] font-mono text-base border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Yangi kuchli parol (kamida 8 belgi, harf + raqam)
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={recoveryNewPassword}
+                        onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Parolni tasdiqlang
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={recoveryConfirmPassword}
+                        onChange={(e) => setRecoveryConfirmPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    {recoveryError && (
+                      <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                        {recoveryError}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={recoveryBusy || recoveryCode.length !== 6}
+                      className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      {recoveryBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                      <span>Parolni yangilash</span>
+                    </button>
+                  </form>
+                )}
 
-            {loginTab === "password" ? (
-              <form onSubmit={handlePasswordLogin} className="mt-6 space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Login yoki Admin Telegram ID
-                  </label>
-                  <input
-                    type="text"
-                    value={loginUsername}
-                    onChange={(e) => setLoginUsername(e.target.value)}
-                    placeholder="Masalan: sardor yoki 123456789"
-                    autoComplete="username"
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600"
-                  />
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Master Admin kodi bilan kirishda login maydonini bo‘sh qoldirish mumkin.
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTeamAuthMode("login");
+                    setRecoveryStep(null);
+                    setRecoveryError(null);
+                  }}
+                  className="w-full py-2 text-xs text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
+                >
+                  ← Kirish oynasiga qaytish
+                </button>
+              </div>
+            ) : teamOtpChallenge ? (
+              <form onSubmit={handleVerifyTeamOtp} className="mt-6 space-y-4">
+                <div className="p-3.5 rounded-lg bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-indigo-700" />
+                    <span>
+                      {teamOtpChallenge.otpMethod === "both"
+                        ? "Telegram OTP yoki Google Authenticator"
+                        : teamOtpChallenge.otpMethod === "totp"
+                        ? "Google Authenticator (2FA)"
+                        : "Telegram Bot OTP"}
+                    </span>
+                  </div>
+                  <p className="text-indigo-800/90 leading-relaxed">
+                    {teamOtpChallenge.telegramSent
+                      ? `Tasdiqlash kodi Telegram (${teamOtpChallenge.maskedRecipient || "bot"}) ga yuborildi.`
+                      : teamOtpChallenge.totpAvailable
+                      ? "Authenticator ilovangizdagi 6 xonali kodni kiriting."
+                      : teamOtpChallenge.telegramError || "6 xonali tasdiqlash kodini kiriting."}
                   </p>
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Parol yoki Admin kodi
+                    6 xonali OTP kodi
                   </label>
                   <input
-                    type="password"
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="••••••••"
-                    autoComplete="current-password"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    autoFocus
                     required
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600"
+                    value={teamOtpCode}
+                    onChange={(e) => setTeamOtpCode(e.target.value.replace(/\D/g, ""))}
+                    placeholder="000000"
+                    className="w-full px-3.5 py-3 text-center tracking-[0.35em] font-mono text-lg border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600"
                   />
                 </div>
 
@@ -2072,94 +2524,217 @@ export default function TeamPanel({
 
                 <button
                   type="submit"
-                  disabled={loginBusy}
-                  className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+                  disabled={loginBusy || teamOtpCode.length !== 6}
+                  className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer"
                 >
-                  {loginBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
-                  <span>Kirish</span>
+                  {loginBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  <span>Tasdiqlash va Kirish</span>
                 </button>
-              </form>
-            ) : (
-              <div className="mt-6 space-y-4">
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Telegram hisobingiz {company.companyName} jamoa loginiga biriktirilgan bo‘lsa (yoki Admin ID
-                  bo‘lsa), bir bosishda bot orqali kirishingiz mumkin.
-                </p>
 
-                {!authStatus.telegramConfigured ? (
-                  <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
-                    Telegram bot ushbu muhitda sozlanmagan. Iltimos, «Login va parol» bo‘limidan kiring.
-                  </div>
-                ) : tgLoginState.status === "pending" && tgLoginState.deepLink ? (
-                  <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-slate-900 flex items-center gap-2">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-700" />
-                        Telegram tasdiqlash kutilmoqda...
-                      </span>
-                      <span className="font-mono text-slate-500">
-                        {authStatus.botUsername ? `@${authStatus.botUsername}` : ""}
-                      </span>
-                    </div>
-                    <a
-                      href={tgLoginState.deepLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium flex items-center justify-center gap-2 transition whitespace-nowrap"
+                <div className="flex items-center justify-between text-xs pt-1">
+                  {(teamOtpChallenge.otpMethod === "telegram" || teamOtpChallenge.otpMethod === "both") && (
+                    <button
+                      type="button"
+                      disabled={teamOtpResending}
+                      onClick={handleResendTeamOtp}
+                      className="text-indigo-700 hover:underline font-medium cursor-pointer disabled:opacity-60"
                     >
-                      <Send className="w-4 h-4" />
-                      <span>Telegram botda tasdiqlash</span>
-                      <ExternalLink className="w-3.5 h-3.5 opacity-70" />
-                    </a>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => copyValue(tgLoginState.deepLink!, "Bot havolasi nusxalandi")}
-                        className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                      >
-                        <Copy className="w-3 h-3" />
-                        <span>Havolani nusxalash</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          stopPolling();
-                          setTgLoginState({
-                            status: "idle",
-                            deepLink: null,
-                            code: null,
-                            sessionToken: null,
-                            error: null,
-                          });
-                        }}
-                        className="hover:text-slate-900 cursor-pointer"
-                      >
-                        Bekor qilish
-                      </button>
-                    </div>
-                  </div>
-                ) : (
+                      {teamOtpResending ? "Yuborilmoqda..." : "Kodni qayta yuborish"}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    disabled={tgLoginState.status === "starting" || !authStatus.dbConnected}
-                    onClick={handleStartTelegramLogin}
-                    className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+                    onClick={() => {
+                      setTeamOtpChallenge(null);
+                      setTeamOtpCode("");
+                      setLoginError(null);
+                    }}
+                    className="text-slate-600 hover:text-slate-900 cursor-pointer ml-auto"
                   >
-                    {tgLoginState.status === "starting" ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Send className="w-4 h-4" />
-                    )}
-                    <span>Telegram bot havolasini olish</span>
+                    ← Ortga
                   </button>
-                )}
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="mt-6 grid grid-cols-2 p-1 rounded-lg bg-slate-100 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopPolling();
+                      setLoginTab("password");
+                      setLoginError(null);
+                    }}
+                    className={`py-2 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                      loginTab === "password"
+                        ? "bg-white text-slate-900 border border-slate-200"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Login va parol
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginTab("telegram");
+                      setLoginError(null);
+                    }}
+                    className={`py-2 text-xs font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
+                      loginTab === "telegram"
+                        ? "bg-white text-slate-900 border border-slate-200"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Telegram orqali
+                  </button>
+                </div>
 
-                {tgLoginState.error && (
-                  <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                    {tgLoginState.error}
+                {loginTab === "password" ? (
+                  <form onSubmit={handlePasswordLogin} className="mt-6 space-y-4">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Login yoki Admin Telegram ID
+                      </label>
+                      <input
+                        type="text"
+                        value={loginUsername}
+                        onChange={(e) => setLoginUsername(e.target.value)}
+                        placeholder="Masalan: sardor yoki 123456789"
+                        autoComplete="username"
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600"
+                      />
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Master Admin kodi bilan kirishda login maydonini bo‘sh qoldirish mumkin.
+                      </p>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="block text-xs font-medium text-slate-700">
+                          Parol yoki Admin kodi
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecoveryUsername(loginUsername.trim());
+                            setRecoveryError(null);
+                            setRecoveryStep(null);
+                            setTeamAuthMode("recovery");
+                          }}
+                          className="text-[11px] font-medium text-indigo-700 hover:underline cursor-pointer"
+                        >
+                          Parolni unutdingizmi? Tiklash (OTP)
+                        </button>
+                      </div>
+                      <input
+                        type="password"
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder="••••••••"
+                        autoComplete="current-password"
+                        required
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/20 focus:border-indigo-600"
+                      />
+                    </div>
+
+                    {loginError && (
+                      <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                        {loginError}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={loginBusy}
+                      className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+                    >
+                      {loginBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                      <span>Kirish</span>
+                    </button>
+                  </form>
+                ) : (
+                  <div className="mt-6 space-y-4">
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Telegram hisobingiz {company.companyName} jamoa loginiga biriktirilgan bo‘lsa (yoki Admin ID
+                      bo‘lsa), bir bosishda bot orqali kirishingiz mumkin.
+                    </p>
+
+                    {!authStatus.telegramConfigured ? (
+                      <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                        Telegram bot ushbu muhitda sozlanmagan. Iltimos, «Login va parol» bo‘limidan kiring.
+                      </div>
+                    ) : tgLoginState.status === "pending" && tgLoginState.deepLink ? (
+                      <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-900 flex items-center gap-2">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-700" />
+                            Telegram tasdiqlash kutilmoqda...
+                          </span>
+                          <span className="font-mono text-slate-500">
+                            {authStatus.botUsername ? `@${authStatus.botUsername}` : ""}
+                          </span>
+                        </div>
+                        <a
+                          href={tgLoginState.deepLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium flex items-center justify-center gap-2 transition whitespace-nowrap"
+                        >
+                          <Send className="w-4 h-4" />
+                          <span>Telegram botda tasdiqlash</span>
+                          <ExternalLink className="w-3.5 h-3.5 opacity-70" />
+                        </a>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => copyValue(tgLoginState.deepLink!, "Bot havolasi nusxalandi")}
+                            className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Havolani nusxalash</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              stopPolling();
+                              setTgLoginState({
+                                status: "idle",
+                                deepLink: null,
+                                code: null,
+                                sessionToken: null,
+                                error: null,
+                              });
+                            }}
+                            className="hover:text-slate-900 cursor-pointer"
+                          >
+                            Bekor qilish
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={tgLoginState.status === "starting" || !authStatus.dbConnected}
+                        onClick={handleStartTelegramLogin}
+                        className="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-medium flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+                      >
+                        {tgLoginState.status === "starting" ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Send className="w-4 h-4" />
+                        )}
+                        <span>Telegram bot havolasini olish</span>
+                      </button>
+                    )}
+
+                    {tgLoginState.error && (
+                      <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                        {tgLoginState.error}
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
+              </>
             )}
 
             <div className="mt-6 pt-5 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
@@ -3997,6 +4572,11 @@ export default function TeamPanel({
   // ============================================================
   const renderTeam = () => {
     if (!overview) return null;
+    const activeOtpMethod: TeamOtpMethod = actor?.otpMethod || "telegram";
+    const memberOtpEnabled = Boolean(actor?.otpEnabled);
+    const hasTotpReady = Boolean(actor?.hasTotpConfigured);
+    const hasTgReady = Boolean(actor?.telegramId);
+
     return (
       <div className="space-y-6">
         {actor?.kind === "member" && !actor.telegramId && (
@@ -4004,7 +4584,7 @@ export default function TeamPanel({
             <div>
               <div className="text-sm font-semibold text-slate-900">Telegram hisobingizni bog‘lang</div>
               <p className="text-xs text-slate-600 mt-1">
-                Keyingi safar parolsiz bir bosishda kirish uchun shaxsiy havola yarating va botda Start bosing.
+                Keyingi safar parolsiz bir bosishda kirish va Telegram OTP olish uchun shaxsiy havola yarating.
               </p>
             </div>
             <button
@@ -4016,6 +4596,265 @@ export default function TeamPanel({
               <span>Telegramimni bog‘lash</span>
             </button>
           </div>
+        )}
+
+        {/* Member Self-Service 2FA OTP & Strong Password Security Card */}
+        {actor?.kind === "member" && (
+          <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center">
+                  <ShieldCheck className={`w-4 h-4 ${memberOtpEnabled ? "text-emerald-600" : "text-amber-600"}`} />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Shaxsiy Xavfsizlik: Kirish OTP (2FA) va Parol
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    @{actor.username} hisobi uchun kirishda tasdiqlash kodi va parol boshqaruvi
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`text-xs font-medium px-2.5 py-1 rounded-md border ${
+                  memberOtpEnabled
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : "bg-amber-50 text-amber-800 border-amber-200"
+                }`}
+              >
+                {memberOtpEnabled
+                  ? `OTP Yoqilgan (${activeOtpMethod === "both" ? "Telegram + 2FA" : activeOtpMethod === "totp" ? "Authenticator" : "Telegram"})`
+                  : "OTP O‘chiq (Ulash tavsiya etiladi)"}
+              </span>
+            </div>
+
+            <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Left: OTP Methods & Authenticator QR */}
+              <div className="space-y-4">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900 mb-2">
+                    Kirishda OTP tekshiruvi
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={selfSecurityBusy || !hasTgReady}
+                      onClick={() => configureSelfTeamOtp(true, "telegram")}
+                      className={`px-3 py-2 rounded-lg border text-xs font-medium text-left transition cursor-pointer disabled:opacity-50 ${
+                        memberOtpEnabled && activeOtpMethod === "telegram"
+                          ? "bg-slate-900 text-white border-slate-900"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Telegram OTP</span>
+                      </div>
+                      <div className="text-[10px] opacity-75 mt-0.5">
+                        {hasTgReady ? "Botga kod" : "Avval TG ulang"}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={selfSecurityBusy || !hasTotpReady}
+                      onClick={() => configureSelfTeamOtp(true, "totp")}
+                      className={`px-3 py-2 rounded-lg border text-xs font-medium text-left transition cursor-pointer disabled:opacity-50 ${
+                        memberOtpEnabled && activeOtpMethod === "totp"
+                          ? "bg-slate-900 text-white border-slate-900"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <Smartphone className="w-3.5 h-3.5" />
+                        <span>Authenticator</span>
+                      </div>
+                      <div className="text-[10px] opacity-75 mt-0.5">
+                        {hasTotpReady ? "Ilova kodi" : "Avval QR ulang"}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={selfSecurityBusy || !hasTgReady || !hasTotpReady}
+                      onClick={() => configureSelfTeamOtp(true, "both")}
+                      className={`px-3 py-2 rounded-lg border text-xs font-medium text-left transition cursor-pointer disabled:opacity-50 ${
+                        memberOtpEnabled && activeOtpMethod === "both"
+                          ? "bg-slate-900 text-white border-slate-900"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>Ikkalasi ham</span>
+                      </div>
+                      <div className="text-[10px] opacity-75 mt-0.5">Maksimal himoya</div>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selfSecurityBusy}
+                    onClick={startTeamTotpSetup}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>{hasTotpReady ? "Authenticator QR ni yangilash" : "Google Authenticator (QR) Ulash"}</span>
+                  </button>
+
+                  {memberOtpEnabled && (
+                    <button
+                      type="button"
+                      disabled={selfSecurityBusy}
+                      onClick={() =>
+                        setSelfOtpDisableModal({
+                          open: true,
+                          currentPassword: "",
+                          otpCode: "",
+                          busy: false,
+                          error: null,
+                        })
+                      }
+                      className="px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-medium cursor-pointer"
+                    >
+                      OTP ni o‘chirish
+                    </button>
+                  )}
+                </div>
+
+                {selfTotpSetup && (
+                  <form
+                    onSubmit={verifyEnableTeamTotp}
+                    className="p-4 rounded-xl bg-[#F7F8FA] border border-slate-200 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-900">
+                        Google Authenticator QR Skaner
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelfTotpSetup(null)}
+                        className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+                      >
+                        Yopish
+                      </button>
+                    </div>
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                      {selfTotpSetup.qrDataUrl ? (
+                        <img
+                          src={selfTotpSetup.qrDataUrl}
+                          alt="2FA QR Code"
+                          className="w-36 h-36 rounded-lg border border-slate-200 bg-white p-1.5 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-36 h-36 rounded-lg border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center p-2 text-center text-[11px] text-slate-500 shrink-0">
+                          <QrCode className="w-6 h-6 mb-1 text-slate-400" />
+                          <span>O‘ngdagi maxfiy kalitni qo‘lda kiriting</span>
+                        </div>
+                      )}
+                      <div className="flex-1 space-y-2 min-w-0 w-full">
+                        <div className="text-[11px] text-slate-600">
+                          Ilovada QR kodni skanerlang yoki maxfiy kalitni kiriting:
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <code className="flex-1 px-2.5 py-1.5 rounded bg-white border border-slate-200 font-mono text-[11px] text-slate-800 break-all">
+                            {selfTotpSetup.secret}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => copyValue(selfTotpSetup.secret, "2FA kalit nusxalandi")}
+                            className="p-2 rounded bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                            title="Kalitni nusxalash"
+                          >
+                            <Copy className="w-3.5 h-3.5 text-slate-600" />
+                          </button>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            required
+                            value={selfTotpCode}
+                            onChange={(e) => setSelfTotpCode(e.target.value.replace(/\D/g, ""))}
+                            placeholder="6 xonali kod"
+                            className="flex-1 px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                          />
+                          <button
+                            type="submit"
+                            disabled={selfSecurityBusy || selfTotpCode.length !== 6}
+                            className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+                          >
+                            Tasdiqlash
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Right: Strong Password Change Form */}
+              <form onSubmit={handleSelfPasswordChange} className="space-y-3 border-t lg:border-t-0 lg:border-l border-slate-200 pt-4 lg:pt-0 lg:pl-6">
+                <div className="text-xs font-semibold text-slate-900">
+                  Parolni yangilash (kamida 8 belgi, harf + raqam)
+                </div>
+                {myMemberRecord?.hasPassword !== false && (
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">Amaldagi parol</label>
+                    <input
+                      type="password"
+                      value={selfPwForm.currentPassword}
+                      onChange={(e) => setSelfPwForm((p) => ({ ...p, currentPassword: e.target.value }))}
+                      placeholder="••••••••"
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">Yangi parol</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={selfPwForm.newPassword}
+                      onChange={(e) => setSelfPwForm((p) => ({ ...p, newPassword: e.target.value }))}
+                      placeholder="Kamida 8 ta belgi"
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-600 mb-1">Tasdiqlash</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={selfPwForm.confirmPassword}
+                      onChange={(e) => setSelfPwForm((p) => ({ ...p, confirmPassword: e.target.value }))}
+                      placeholder="Qayta kiriting"
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </div>
+                {selfPwForm.error && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                    {selfPwForm.error}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={selfPwForm.busy}
+                  className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {selfPwForm.busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Parolni saqlash</span>
+                </button>
+              </form>
+            </div>
+          </section>
         )}
 
         <section className="bg-white border border-slate-200 rounded-2xl grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200">
@@ -4264,6 +5103,42 @@ export default function TeamPanel({
 
         {/* Scrollable body */}
         <main className="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {actor?.kind === "member" && actor.otpEnabled === false && (
+            <div className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-xs text-amber-900">
+                <ShieldAlert className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
+                <div>
+                  <span className="font-semibold">Kirish OTP himoyasi ulanmagan!</span> Hisobingizni himoyalash uchun
+                  Telegram Bot OTP yoki Google Authenticator (2FA) ni ulang.
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {actor.telegramId && (
+                  <button
+                    type="button"
+                    disabled={selfSecurityBusy}
+                    onClick={() => configureSelfTeamOtp(true, "telegram")}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+                  >
+                    Telegram OTP ni yoqish
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection("team");
+                    if (!actor.hasTotpConfigured) {
+                      void startTeamTotpSetup();
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-100/60 text-amber-900 text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  2FA Sozlash
+                </button>
+              </div>
+            </div>
+          )}
+
           {dataError && (
             <div className="mb-5 p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-3">
               <span>{dataError}</span>
@@ -5229,13 +6104,13 @@ export default function TeamPanel({
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {memberModal.editing ? "Yangi parol (ixtiyoriy)" : "Parol (ixtiyoriy, kamida 6)"}
+                  {memberModal.editing ? "Yangi parol (ixtiyoriy, kamida 8)" : "Parol (kamida 8 belgi, harf + raqam)"}
                 </label>
                 <input
                   type="password"
                   value={memberModal.password}
                   onChange={(e) => setMemberModal((p) => ({ ...p, password: e.target.value }))}
-                  placeholder={memberModal.editing ? "O‘zgartirmaslik uchun bo‘sh" : "••••••••"}
+                  placeholder={memberModal.editing ? "O‘zgartirmaslik uchun bo‘sh" : "Kamida 8 ta belgi"}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
@@ -5456,6 +6331,169 @@ export default function TeamPanel({
           uploadPreparedLogo(prepared, logoCropper.fromModal, true)
         }
       />
+
+      {/* Post-Login OTP Connection Offer Modal */}
+      {otpConnectPromptOpen && !otpConnectPromptDismissed && actor?.kind === "member" && actor.otpEnabled === false && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-5 h-5 text-amber-600" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    OTP himoyasini ulashni tavsiya qilamiz
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    @{actor.username} hisobi hozir faqat parol bilan himoyalangan
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setOtpConnectPromptOpen(false);
+                  setOtpConnectPromptDismissed(true);
+                }}
+                className="p-1.5 rounded-md text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Har safar kirganda Telegram Bot yoki Google Authenticator orqali 6 xonali tasdiqlash kodi
+              so‘ralishi hisobingizni begona kirishlardan to‘liq himoya qiladi va parolni tiklash imkonini beradi.
+            </p>
+
+            <div className="space-y-2.5 pt-1">
+              {actor.telegramId ? (
+                <button
+                  type="button"
+                  disabled={selfSecurityBusy}
+                  onClick={() => configureSelfTeamOtp(true, "telegram")}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Telegram Bot OTP ni Hoziroq Yoqish</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpConnectPromptOpen(false);
+                    setOtpConnectPromptDismissed(true);
+                    void generateTelegramLink("me", actor.displayName, actor.username);
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Telegram hisobini ulash (Bot havolasi)</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOtpConnectPromptOpen(false);
+                  setOtpConnectPromptDismissed(true);
+                  setActiveSection("team");
+                  void startTeamTotpSetup();
+                }}
+                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Google Authenticator (QR) Ulash</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOtpConnectPromptOpen(false);
+                  setOtpConnectPromptDismissed(true);
+                }}
+                className="w-full py-2 text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                Keyinroq eslatish
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Verified OTP Disable Modal */}
+      {selfOtpDisableModal.open && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={submitVerifiedDisableTeamOtp}
+            className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">OTP himoyasini o‘chirish</h3>
+              <button
+                type="button"
+                onClick={() => setSelfOtpDisableModal((p) => ({ ...p, open: false }))}
+                className="p-1.5 rounded-md text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Xavfsizlikni tasdiqlash uchun amaldagi parolingizni yoki Google Authenticator 6 xonali kodini kiriting.
+            </p>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Amaldagi parol</label>
+              <input
+                type="password"
+                value={selfOtpDisableModal.currentPassword}
+                onChange={(e) => setSelfOtpDisableModal((p) => ({ ...p, currentPassword: e.target.value }))}
+                placeholder="••••••••"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+            {actor?.hasTotpConfigured && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Yoki 6 xonali Authenticator kodi
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={selfOtpDisableModal.otpCode}
+                  onChange={(e) =>
+                    setSelfOtpDisableModal((p) => ({ ...p, otpCode: e.target.value.replace(/\D/g, "") }))
+                  }
+                  placeholder="000000"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+            )}
+            {selfOtpDisableModal.error && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {selfOtpDisableModal.error}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setSelfOtpDisableModal((p) => ({ ...p, open: false }))}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="submit"
+                disabled={selfOtpDisableModal.busy}
+                className="px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-medium cursor-pointer disabled:opacity-60"
+              >
+                {selfOtpDisableModal.busy ? "Tekshirilmoqda..." : "O‘chirishni tasdiqlash"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Toast */}
       {toast && (

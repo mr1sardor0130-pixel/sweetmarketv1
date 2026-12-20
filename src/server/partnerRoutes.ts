@@ -92,6 +92,7 @@ export function sanitizeRestaurant(rest: any) {
   const {
     loginPasswordHash: _hash,
     partnerTotpSecret: _totpSecret,
+    partnerTotpPendingSecret: _totpPendingSecret,
     partnerOtpCodeHash: _otpHash,
     partnerOtpExpiresAt: _otpExp,
     partnerOtpPurpose: _otpPurpose,
@@ -136,6 +137,16 @@ function isSafeImageRef(url: string): boolean {
   if (trimmed.startsWith("/src/assets/") || trimmed.startsWith("/assets/")) return true;
   if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) return true;
   return false;
+}
+
+function validateStrongPartnerPassword(pw: string): string | null {
+  if (!pw || pw.length < 8 || pw.length > 128) {
+    return "Yangi parol kamida 8 ta belgidan iborat bo'lishi kerak.";
+  }
+  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+    return "Parolda kamida 1 ta harf va 1 ta raqam qatnashishi shart.";
+  }
+  return null;
 }
 
 function hashOtpCode(code: string): string {
@@ -383,6 +394,7 @@ export function createPartnerRouter(): Router {
           isActive: r.isActive,
           hasLoginConfigured: Boolean(r.loginUsername && r.loginPasswordHash),
           hasTelegramLinked: Boolean(r.ownerTelegramId || r.ownerUserId),
+          hasTotpConfigured: Boolean(r.partnerTotpSecret),
           partnerOtpEnabled: Boolean(r.partnerOtpEnabled),
           partnerOtpMethod: r.partnerOtpMethod || "telegram",
           customDomain: r.customDomain || null,
@@ -399,6 +411,7 @@ export function createPartnerRouter(): Router {
 
   // Partner Restaurant Login (independent of Admin passcode; supports OTP 2FA)
   router.post("/login", partnerLoginLimiter, enforceAuthIpLockdown("partner_login"), async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       const slug = String(req.body?.slug || "").trim().toLowerCase();
       const login = String(req.body?.login || "").trim().toLowerCase();
@@ -501,7 +514,7 @@ export function createPartnerRouter(): Router {
 
       clearAuthAttemptCounter(req, "partner_login");
 
-      // Check if OTP 2FA protection is active
+      // Check if OTP 2FA protection is active (FAIL CLOSED — never silently bypass OTP!)
       if (rest.partnerOtpEnabled) {
         const method = rest.partnerOtpMethod || "telegram";
         const canTelegramOtp =
@@ -510,60 +523,72 @@ export function createPartnerRouter(): Router {
           isTelegramConfigured();
         const canTotp = Boolean(rest.partnerTotpSecret) && (method === "totp" || method === "both");
 
-        if (canTelegramOtp || canTotp) {
-          let telegramSent = false;
-          if (canTelegramOtp && rest.ownerTelegramId) {
-            const otp = generateSpecialNumericCode();
-            await db
-              .update(restaurants)
-              .set({
-                failedLoginAttempts: 0,
-                lockedUntil: null,
-                partnerOtpCodeHash: hashOtpCode(otp),
-                partnerOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000),
-                partnerOtpPurpose: "login",
-                partnerOtpAttempts: 0,
-                updatedAt: new Date(),
-              })
-              .where(eq(restaurants.id, rest.id));
-
-            const sent = await sendTelegramMessage(
-              rest.ownerTelegramId,
-              `🔐 <b>Hamkor Kabineti — Kirish OTP Kodi</b>\n\n🏪 <b>${escapeTelegramHtml(
-                rest.name
-              )}</b>\n🔢 Tasdiqlash kodi: <code>${otp}</code>\n⏳ Amal qilish muddati: 5 daqiqa\n\n⚠️ Bu kodni hech kimga bermang!`
-            ).catch(() => null);
-            telegramSent = Boolean(sent);
-          } else {
-            await db
-              .update(restaurants)
-              .set({
-                failedLoginAttempts: 0,
-                lockedUntil: null,
-                partnerOtpAttempts: 0,
-                updatedAt: new Date(),
-              })
-              .where(eq(restaurants.id, rest.id));
-          }
-
-          const challengeToken = createSessionToken(
-            {
-              userId: rest.ownerUserId || 0,
-              telegramId: rest.ownerTelegramId || null,
-              role: "partner_otp_pending",
-              restaurantId: rest.id,
-              restaurantSlug: rest.slug,
-            },
-            300
-          );
-
-          return res.json({
-            requiresOtp: true,
-            challengeToken,
-            otpMethod: canTelegramOtp && canTotp ? "both" : canTotp ? "totp" : "telegram",
-            telegramSent,
+        if (!canTelegramOtp && !canTotp) {
+          return res.status(503).json({
+            error:
+              "Kabinetda 2FA OTP himoyasi yoqilgan, lekin Telegram yoki Authenticator tasdiqlash kanali tayyor emas. Admin yoki Tiklash bo'limi orqali tekshiring.",
           });
         }
+
+        let telegramSent = false;
+        if (canTelegramOtp && rest.ownerTelegramId) {
+          const otp = generateSpecialNumericCode();
+          await db
+            .update(restaurants)
+            .set({
+              failedLoginAttempts: 0,
+              lockedUntil: null,
+              partnerOtpCodeHash: hashOtpCode(otp),
+              partnerOtpExpiresAt: new Date(Date.now() + 5 * 60 * 1000),
+              partnerOtpPurpose: "login",
+              partnerOtpAttempts: 0,
+              updatedAt: new Date(),
+            })
+            .where(eq(restaurants.id, rest.id));
+
+          const sent = await sendTelegramMessage(
+            rest.ownerTelegramId,
+            `🔐 <b>Hamkor Kabineti — Kirish OTP Kodi</b>\n\n🏪 <b>${escapeTelegramHtml(
+              rest.name
+            )}</b>\n🔢 Tasdiqlash kodi: <code>${otp}</code>\n⏳ Amal qilish muddati: 5 daqiqa\n\n⚠️ Bu kodni hech kimga bermang!`
+          ).catch(() => null);
+          telegramSent = Boolean(sent);
+
+          if (!canTotp && !telegramSent) {
+            return res.status(503).json({
+              error:
+                "Kirish OTP kodini Telegram botingizga yuborib bo'lmadi. Botga /start bosilganini tekshiring va qayta urinib ko'ring.",
+            });
+          }
+        } else {
+          await db
+            .update(restaurants)
+            .set({
+              failedLoginAttempts: 0,
+              lockedUntil: null,
+              partnerOtpAttempts: 0,
+              updatedAt: new Date(),
+            })
+            .where(eq(restaurants.id, rest.id));
+        }
+
+        const challengeToken = createSessionToken(
+          {
+            userId: rest.ownerUserId || 0,
+            telegramId: rest.ownerTelegramId || null,
+            role: "partner_otp_pending",
+            restaurantId: rest.id,
+            restaurantSlug: rest.slug,
+          },
+          300
+        );
+
+        return res.json({
+          requiresOtp: true,
+          challengeToken,
+          otpMethod: canTelegramOtp && canTotp ? "both" : canTotp ? "totp" : "telegram",
+          telegramSent,
+        });
       }
 
       const issued = await issuePartnerSession({
@@ -582,6 +607,7 @@ export function createPartnerRouter(): Router {
 
   // Step 2: Verify 6-digit OTP (Telegram Bot OTP or Authenticator TOTP)
   router.post("/login/verify-otp", partnerOtpLimiter, enforceAuthIpLockdown("partner_otp"), async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       const challengeToken = String(req.body?.challengeToken || "").trim();
       const otpCode = String(req.body?.otpCode || "").replace(/\s+/g, "").trim();
@@ -1048,11 +1074,17 @@ export function createPartnerRouter(): Router {
     }
   });
 
-  // Self-service Forgot Login / Password Recovery
-  router.post("/recovery/start", partnerLoginLimiter, async (req, res) => {
+  // Self-service Forgot Login / Password Recovery (Telegram OTP, Telegram Bot Auth, or Authenticator TOTP)
+  router.post("/recovery/start", partnerLoginLimiter, enforceAuthIpLockdown("partner_otp"), async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       const slug = String(req.body?.slug || "").trim().toLowerCase();
-      const mode = req.body?.mode === "telegram_auth" ? "telegram_auth" : "telegram_code";
+      const mode =
+        req.body?.mode === "telegram_auth"
+          ? "telegram_auth"
+          : req.body?.mode === "totp"
+          ? "totp"
+          : "telegram_code";
 
       if (!slug || !isDatabaseConfigured()) {
         return res.status(400).json({ error: "Restoran havolasi kerak." });
@@ -1068,10 +1100,30 @@ export function createPartnerRouter(): Router {
         return res.status(404).json({ error: "Restoran topilmadi." });
       }
       const rest = rows[0];
+
+      if (mode === "totp") {
+        if (!rest.partnerTotpSecret) {
+          return res.status(400).json({
+            error: "Ushbu kabinetga Google Authenticator (TOTP) ulanmagan.",
+          });
+        }
+        await db
+          .update(restaurants)
+          .set({ partnerOtpAttempts: 0, updatedAt: new Date() })
+          .where(eq(restaurants.id, rest.id));
+        return res.json({
+          mode: "totp",
+          sent: false,
+          message: "Google Authenticator / Authy ilovangizdagi joriy 6 xonali kodni kiriting.",
+        });
+      }
+
       if (!rest.ownerTelegramId) {
         return res.status(400).json({
           error:
-            "Bu restoranga Telegram hisobi bog'lanmagan. Tiklash uchun admin orqali Telegram ID biriktirilishi kerak.",
+            rest.partnerTotpSecret
+              ? "Telegram hisobi bog'lanmagan. Authenticator (2FA) kodi bilan tiklashdan foydalaning."
+              : "Bu restoranga Telegram hisobi bog'lanmagan. Tiklash uchun admin orqali Telegram ID biriktirilishi kerak.",
         });
       }
 
@@ -1120,7 +1172,7 @@ export function createPartnerRouter(): Router {
         })
         .where(eq(restaurants.id, rest.id));
 
-      await sendTelegramMessage(
+      const sent = await sendTelegramMessage(
         rest.ownerTelegramId,
         `🔑 <b>Login va Parolni Tiklash Kodi</b>\n\n🏪 <b>${escapeTelegramHtml(
           rest.name
@@ -1128,6 +1180,11 @@ export function createPartnerRouter(): Router {
           rest.loginUsername || "hali o'rnatilmagan"
         )}</code>\n🔢 Tiklash OTP kodi: <code>${otp}</code>\n⏳ 10 daqiqa amal qiladi.\n\n⚠️ Agar bu so'rovni siz yubormagan bo'lsangiz, e'tibor bermang.`
       );
+      if (!sent) {
+        return res.status(502).json({
+          error: "Telegramga tiklash kodini yuborib bo'lmadi. Botga /start bosilganini tekshiring.",
+        });
+      }
 
       res.json({
         mode: "telegram_code",
@@ -1141,6 +1198,7 @@ export function createPartnerRouter(): Router {
   });
 
   router.get("/recovery/poll", partnerOtpLimiter, async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       const sessionToken = String(req.query.sessionToken || "").trim();
       if (!sessionToken) {
@@ -1208,7 +1266,8 @@ export function createPartnerRouter(): Router {
     }
   });
 
-  router.post("/recovery/confirm-code", partnerOtpLimiter, async (req, res) => {
+  router.post("/recovery/confirm-code", partnerOtpLimiter, enforceAuthIpLockdown("partner_otp"), async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       const slug = String(req.body?.slug || "").trim().toLowerCase();
       const code = String(req.body?.code || "").replace(/\s+/g, "").trim();
@@ -1237,25 +1296,59 @@ export function createPartnerRouter(): Router {
             updatedAt: new Date(),
           })
           .where(eq(restaurants.id, rest.id));
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "partner_otp",
+          targetEndpoint: "/api/partner/portal/recovery/confirm-code",
+          attemptedIdentifier: rest.slug,
+          reason: "Tiklash OTP kodi 5 marta xato kiritildi",
+        });
         return res.status(429).json({
           error: "Kod 5 marta xato kiritildi. Yangi tiklash kodini so'rang.",
+          securityLockdown: strike.locked,
+          incident: strike.incident,
         });
       }
 
-      const valid =
+      const telegramValid =
         rest.partnerOtpPurpose === "recovery" &&
-        rest.partnerOtpExpiresAt &&
-        new Date(rest.partnerOtpExpiresAt) > new Date() &&
+        Boolean(rest.partnerOtpExpiresAt) &&
+        new Date(rest.partnerOtpExpiresAt!) > new Date() &&
         verifyOtpCodeHash(code, rest.partnerOtpCodeHash);
 
-      if (!valid) {
+      const totpValid = Boolean(
+        rest.partnerTotpSecret &&
+          verifySync({
+            secret: rest.partnerTotpSecret,
+            token: code,
+            epochTolerance: 30,
+          }).valid
+      );
+
+      if (!telegramValid && !totpValid) {
         await db
           .update(restaurants)
           .set({ partnerOtpAttempts: attempts + 1, updatedAt: new Date() })
           .where(eq(restaurants.id, rest.id));
-        return res.status(401).json({ error: "Tiklash kodi noto'g'ri yoki muddati tugagan." });
+        const strike = await recordFailedAuthAttempt(req, {
+          targetSurface: "partner_otp",
+          targetEndpoint: "/api/partner/portal/recovery/confirm-code",
+          attemptedIdentifier: rest.slug,
+          reason: "Hamkor tiklash OTP kodi noto'g'ri kiritildi",
+        });
+        if (strike.locked) {
+          return res.status(429).json({
+            error: "Xavfsizlik himoyasi: 5 marta xato OTP sababli IP bloklandi!",
+            securityLockdown: true,
+            incident: strike.incident,
+          });
+        }
+        return res.status(401).json({
+          error: `Tiklash kodi noto'g'ri yoki muddati tugagan. (${strike.remainingAttempts} ta urinish qoldi)`,
+          remainingAttempts: strike.remainingAttempts,
+        });
       }
 
+      clearAuthAttemptCounter(req, "partner_otp");
       await db
         .update(restaurants)
         .set({
@@ -1288,7 +1381,8 @@ export function createPartnerRouter(): Router {
     }
   });
 
-  router.post("/recovery/reset", partnerLoginLimiter, async (req, res) => {
+  router.post("/recovery/reset", partnerLoginLimiter, enforceAuthIpLockdown("partner_otp"), async (req, res) => {
+    setNoStoreHeaders(res);
     try {
       const recoveryToken = String(req.body?.recoveryToken || "").trim();
       const newPassword = String(req.body?.newPassword || "");
@@ -1307,10 +1401,9 @@ export function createPartnerRouter(): Router {
           error: "Tiklash sessiyasi yaroqsiz yoki muddati tugagan. Qaytadan tasdiqlang.",
         });
       }
-      if (newPassword.length < 6) {
-        return res.status(400).json({
-          error: "Yangi parol kamida 6 ta belgidan iborat bo'lishi kerak.",
-        });
+      const pwErr = validateStrongPartnerPassword(newPassword);
+      if (pwErr) {
+        return res.status(400).json({ error: pwErr });
       }
       if (rawNewUsername && rawNewUsername.length < 3) {
         return res.status(400).json({
@@ -1796,12 +1889,13 @@ export function createPartnerRouter(): Router {
         updatedAt: new Date(),
       };
       if (newPassword) {
-        if (newPassword.length < 6) {
-          return res.status(400).json({ error: "Yangi parol kamida 6 ta belgidan iborat bo'lishi kerak." });
+        const pwErr = validateStrongPartnerPassword(newPassword);
+        if (pwErr) {
+          return res.status(400).json({ error: pwErr });
         }
         patch.loginPasswordHash = hashPassword(newPassword);
       } else if (!rest.loginPasswordHash) {
-        return res.status(400).json({ error: "Birinchi marta sozlashda kamida 6 belgili parol kiriting." });
+        return res.status(400).json({ error: "Birinchi marta sozlashda kamida 8 belgili (harf + raqam) parol kiriting." });
       }
 
       const updated = await db
@@ -1963,8 +2057,9 @@ export function createPartnerRouter(): Router {
     }
   });
 
-  // Partner Authenticator TOTP 2FA Setup
+  // Partner Authenticator TOTP 2FA Setup (saves to partnerTotpPendingSecret until verified)
   router.post("/security/otp/totp/setup", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
     try {
       const restaurantId = req.auth!.restaurantId!;
       await ensureDatabaseReady();
@@ -1985,11 +2080,23 @@ export function createPartnerRouter(): Router {
         label: rest.loginUsername || rest.slug,
         secret,
       });
-      const qrDataUrl = await QRCode.toDataURL(otpauthUrl);
+
+      let qrDataUrl: string | null = null;
+      let qrFallback = false;
+      try {
+        qrDataUrl = await QRCode.toDataURL(otpauthUrl, {
+          errorCorrectionLevel: "M",
+          margin: 2,
+          width: 240,
+        });
+      } catch (qrErr) {
+        console.warn("Partner TOTP QR fallback activated:", qrErr);
+        qrFallback = true;
+      }
 
       await db
         .update(restaurants)
-        .set({ partnerTotpSecret: secret, updatedAt: new Date() })
+        .set({ partnerTotpPendingSecret: secret, updatedAt: new Date() })
         .where(eq(restaurants.id, restaurantId));
 
       let telegramSent = false;
@@ -2003,7 +2110,7 @@ export function createPartnerRouter(): Router {
         telegramSent = Boolean(sent);
       }
 
-      res.json({ secret, otpauthUrl, qrDataUrl, telegramSent });
+      res.json({ secret, otpauthUrl, qrDataUrl, qrFallback, telegramSent });
     } catch (error) {
       console.error("Partner TOTP setup error:", error);
       res.status(500).json({ error: "Authenticator QR kodini yaratib bo'lmadi." });
@@ -2011,6 +2118,7 @@ export function createPartnerRouter(): Router {
   });
 
   router.post("/security/otp/totp/verify-enable", requirePartnerAuth, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
     try {
       const restaurantId = req.auth!.restaurantId!;
       const code = String(req.body?.code || "").replace(/\s+/g, "").trim();
@@ -2024,12 +2132,13 @@ export function createPartnerRouter(): Router {
         .from(restaurants)
         .where(eq(restaurants.id, restaurantId))
         .limit(1);
-      if (!rRows.length || !rRows[0].partnerTotpSecret) {
+      const rest = rRows[0];
+      const candidateSecret = rest?.partnerTotpPendingSecret || rest?.partnerTotpSecret;
+      if (!rest || !candidateSecret) {
         return res.status(400).json({ error: "Avval Authenticator QR kodini yarating." });
       }
-      const rest = rRows[0];
       const check = verifySync({
-        secret: rest.partnerTotpSecret!,
+        secret: candidateSecret,
         token: code,
         epochTolerance: 30,
       });
@@ -2047,6 +2156,8 @@ export function createPartnerRouter(): Router {
       const updated = await db
         .update(restaurants)
         .set({
+          partnerTotpSecret: candidateSecret,
+          partnerTotpPendingSecret: null,
           partnerOtpEnabled: true,
           partnerOtpMethod: nextMethod,
           updatedAt: new Date(),
