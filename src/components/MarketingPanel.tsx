@@ -875,10 +875,14 @@ export default function MarketingPanel({
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
                   />
                 </div>
-                {(needsTotp || authStatus?.totpEnabled) && (
+                {(needsTotp || authStatus?.totpEnabled || authStatus?.loginOtpEnabled) && (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                      2FA Authenticator Kodi
+                      {authStatus?.loginOtpMethod === "telegram"
+                        ? "Telegram OTP Kodi (6 xonali)"
+                        : authStatus?.loginOtpMethod === "both"
+                        ? "2FA / Telegram OTP Kodi"
+                        : "2FA Authenticator Kodi"}
                     </label>
                     <input
                       type="text"

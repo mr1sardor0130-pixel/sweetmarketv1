@@ -325,9 +325,16 @@ export function createMarketingRouter() {
       const envPasscodeActive = (process.env.ADMIN_PASSCODE || "").trim().length > 0;
 
       let totpEnabled = false;
+      let loginOtpEnabled = false;
+      let loginOtpMethod: "totp" | "telegram" | "both" = "totp";
       if (dbReady) {
         const cred = await getCanonicalAdminCredential(getDb());
         totpEnabled = Boolean(cred?.isTotpEnabled && cred?.totpSecret);
+        loginOtpEnabled = Boolean(cred?.loginOtpEnabled || totpEnabled);
+        loginOtpMethod =
+          cred?.loginOtpMethod === "telegram" || cred?.loginOtpMethod === "both"
+            ? cred.loginOtpMethod
+            : "totp";
       }
 
       res.json({
@@ -349,6 +356,8 @@ export function createMarketingRouter() {
         envAdminIdConfigured,
         envPasscodeActive,
         totpEnabled,
+        loginOtpEnabled,
+        loginOtpMethod,
         botUsername: getTelegramBotUsername() || null,
         blobConfigured: isBlobConfigured(),
         telegramConfigured: isTelegramConfigured(),
@@ -362,6 +371,7 @@ export function createMarketingRouter() {
   // 2. One-click session exchange when caller is already logged in as Admin/Manager/Marketer
   router.post("/auth/telegram-exchange", optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      setNoStoreHeaders(res);
       const caller = await resolveMarketingCaller(req);
       if (!caller.eligible) {
         return res.status(403).json({
@@ -405,6 +415,7 @@ export function createMarketingRouter() {
     optionalAuth,
     async (req: AuthenticatedRequest, res) => {
       try {
+        setNoStoreHeaders(res);
         const mode = req.body?.mode === "admin" ? "admin" : "staff";
         const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
         const db = dbReady ? getDb() : null;
@@ -695,7 +706,24 @@ export function createMarketingRouter() {
             }
           }
           if (!otpOk) {
-            return res.status(401).json({ error: "2FA / OTP kodi noto'g'ri yoki muddati o'tgan.", requiresTotp: true });
+            const strike = await recordFailedAuthAttempt(req, {
+              targetSurface: "marketing_login",
+              targetEndpoint: "/api/marketing/auth/login",
+              attemptedIdentifier: inputAdminId || effectiveTelegramId || "admin",
+              reason: "Marketing panelda 2FA / OTP kodi noto'g'ri kiritildi",
+            });
+            if (strike.locked) {
+              return res.status(429).json({
+                error: "Xavfsizlik himoyasi: 5 marta xato 2FA / OTP kiritilgani sababli IP bloklandi.",
+                securityLockdown: true,
+                incident: strike.incident,
+              });
+            }
+            return res.status(401).json({
+              error: `2FA / OTP kodi noto'g'ri yoki muddati o'tgan. (${strike.remainingAttempts} ta urinish qoldi)`,
+              requiresTotp: true,
+              remainingAttempts: strike.remainingAttempts,
+            });
           }
         }
 
