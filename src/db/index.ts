@@ -913,6 +913,13 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_verified_at TIMESTAMP`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_checked_at TIMESTAMP`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_last_error TEXT`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS cabinet_domain TEXT NOT NULL DEFAULT 'my.sweetmarket.uz'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS cabinet_domain_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS cabinet_domain_status TEXT NOT NULL DEFAULT 'pending'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS cabinet_domain_verification_token TEXT`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS cabinet_domain_verified_at TIMESTAMP`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS cabinet_domain_checked_at TIMESTAMP`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS cabinet_domain_last_error TEXT`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS media_files (

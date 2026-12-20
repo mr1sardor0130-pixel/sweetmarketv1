@@ -74,6 +74,7 @@ import {
 } from "../lib/pricing";
 import {
   buildEskizDnsRecords,
+  DEFAULT_CABINET_DOMAIN,
   DEFAULT_SELLER_DOMAIN,
   validateCustomDomainInput,
   validateSellerPortalDomainInput,
@@ -276,6 +277,9 @@ export default function AdminPanel({
   const [isSavingSellerDomain, setIsSavingSellerDomain] = useState<boolean>(false);
   const [isVerifyingSellerDomain, setIsVerifyingSellerDomain] = useState<boolean>(false);
   const [sellerDomainVerification, setSellerDomainVerification] = useState<any | null>(null);
+  const [isSavingCabinetDomain, setIsSavingCabinetDomain] = useState<boolean>(false);
+  const [isVerifyingCabinetDomain, setIsVerifyingCabinetDomain] = useState<boolean>(false);
+  const [cabinetDomainVerification, setCabinetDomainVerification] = useState<any | null>(null);
 
   // Security Patents & Intrusion Incidents CRM state
   const [securityIncidentsList, setSecurityIncidentsList] = useState<SecurityIncidentClientPayload[]>([]);
@@ -8206,6 +8210,309 @@ export default function AdminPanel({
                             className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                           >
                             {isVerifyingSellerDomain ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            )}
+                            <span>DNS (Eskiz) ni hozir tekshirish</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Partner Cabinets Unified Domain (my.sweetmarket.uz · Eskiz DNS) */}
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Store className="w-4 h-4 text-[#5B2E10]" />
+                      <div>
+                        <h2 className="text-sm font-bold text-slate-900">
+                          Hamkorlar Dashboard Kabineti (my.sweetmarket.uz · Eskiz DNS)
+                        </h2>
+                        <p className="text-[11px] text-slate-500">
+                          Barcha hamkor va resellerlar o&apos;z kabinetiga yagona dashboard domeni orqali kiradi
+                        </p>
+                      </div>
+                    </div>
+                    {settings && (
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                          settings.cabinetDomainEnabled === false
+                            ? "bg-slate-100 text-slate-600 border-slate-200"
+                            : settings.cabinetDomainStatus === "active"
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : settings.cabinetDomainStatus === "failed"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                        }`}
+                      >
+                        {settings.cabinetDomainEnabled === false
+                          ? "O'chirilgan"
+                          : settings.cabinetDomainStatus === "active"
+                          ? "Faol (Ulangan)"
+                          : settings.cabinetDomainStatus === "failed"
+                          ? "DNS topilmadi"
+                          : "DNS kutilmoqda"}
+                      </span>
+                    )}
+                  </div>
+
+                  {settings && (() => {
+                    const currentCabDomain = String(
+                      settings.cabinetDomain ?? DEFAULT_CABINET_DOMAIN
+                    );
+                    const normalizedCabPreview = currentCabDomain.trim().toLowerCase();
+                    const cabValidationPreview = normalizedCabPreview
+                      ? validateSellerPortalDomainInput(normalizedCabPreview)
+                      : { ok: true as const, domain: null };
+                    const cabGuide =
+                      settings.cabinetDomainDnsGuide &&
+                      settings.cabinetDomainDnsGuide.domain === normalizedCabPreview
+                        ? settings.cabinetDomainDnsGuide
+                        : normalizedCabPreview &&
+                          cabValidationPreview.ok &&
+                          cabValidationPreview.domain
+                        ? buildEskizDnsRecords(
+                            cabValidationPreview.domain,
+                            settings.cabinetDomainVerificationToken || null,
+                            dnsConfig
+                          )
+                        : null;
+
+                    return (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={settings.cabinetDomainEnabled !== false}
+                              onChange={(e) =>
+                                setSettings({
+                                  ...settings,
+                                  cabinetDomainEnabled: e.target.checked,
+                                })
+                              }
+                              className="rounded border-slate-300"
+                            />
+                            <span>Yagona dashboard domeni yoqilgan</span>
+                          </label>
+                          {normalizedCabPreview !== DEFAULT_CABINET_DOMAIN && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSettings({
+                                  ...settings,
+                                  cabinetDomain: DEFAULT_CABINET_DOMAIN,
+                                  cabinetDomainEnabled: true,
+                                })
+                              }
+                              className="text-[11px] font-semibold text-[#5B2E10] hover:underline cursor-pointer"
+                            >
+                              Standart: {DEFAULT_CABINET_DOMAIN}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Barcha Hamkorlar Dashboard Domeni
+                            </label>
+                            <input
+                              type="text"
+                              value={currentCabDomain}
+                              onChange={(e) =>
+                                setSettings({
+                                  ...settings,
+                                  cabinetDomain: e.target.value,
+                                })
+                              }
+                              placeholder="my.sweetmarket.uz"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                            />
+                            {!cabValidationPreview.ok && (
+                              <p className="text-[11px] text-rose-600 mt-1">
+                                {cabValidationPreview.error}
+                              </p>
+                            )}
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-[#FAF8F5] border border-[#E6DFD6] text-[11px] text-[#5D473A] flex flex-col justify-center">
+                            <span className="font-bold text-[#23140B]">
+                              Qanday ishlaydi?
+                            </span>
+                            <span className="mt-0.5 leading-relaxed">
+                              Hamkorlar o&apos;z saytlariga alohida dashboard domeni ulamasa ham,{" "}
+                              <b className="font-mono">
+                                https://{normalizedCabPreview || DEFAULT_CABINET_DOMAIN}/
+                              </b>{" "}
+                              manzili orqali barcha hamkorlar kabinetiga kirishlari mumkin.
+                            </span>
+                          </div>
+                        </div>
+
+                        {(cabinetDomainVerification?.diagnosticUz ||
+                          settings.cabinetDomainLastError) && (
+                          <div
+                            className={`p-2.5 rounded-lg border text-[11px] font-medium ${
+                              (cabinetDomainVerification?.status ||
+                                settings.cabinetDomainStatus) === "active"
+                                ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                : (cabinetDomainVerification?.status ||
+                                    settings.cabinetDomainStatus) === "failed"
+                                ? "bg-rose-50 border-rose-200 text-rose-800"
+                                : "bg-amber-50 border-amber-200 text-amber-900"
+                            }`}
+                          >
+                            {cabinetDomainVerification?.diagnosticUz ||
+                              settings.cabinetDomainLastError}
+                          </div>
+                        )}
+
+                        {cabGuide && (
+                          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-slate-800">
+                                Eskiz.uz DNS yozuvlari ({cabGuide.rootDomain} →{" "}
+                                {cabGuide.subdomainLabel})
+                              </span>
+                              <a
+                                href={`https://${cabGuide.domain}/`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] font-semibold text-[#5B2E10] hover:underline inline-flex items-center gap-1"
+                              >
+                                <span>https://{cabGuide.domain}/</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            </div>
+
+                            <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                              <table className="w-full text-left text-[11px]">
+                                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                                  <tr>
+                                    <th className="px-2.5 py-1.5 font-semibold">Turi</th>
+                                    <th className="px-2.5 py-1.5 font-semibold">Host</th>
+                                    <th className="px-2.5 py-1.5 font-semibold">Qiymat</th>
+                                    <th className="px-2.5 py-1.5 font-semibold text-right">
+                                      Nusxa
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {cabGuide.records.map((rec: any, rIdx: number) => (
+                                    <tr key={`cab-${rec.type}-${rec.host}-${rIdx}`}>
+                                      <td className="px-2.5 py-1.5">
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">
+                                          {rec.type}
+                                        </span>
+                                      </td>
+                                      <td className="px-2.5 py-1.5 font-mono font-semibold text-slate-800">
+                                        {rec.host}
+                                      </td>
+                                      <td className="px-2.5 py-1.5 font-mono text-slate-700 break-all">
+                                        {rec.value}
+                                      </td>
+                                      <td className="px-2.5 py-1.5 text-right">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            navigator.clipboard?.writeText(rec.value);
+                                            showToast(`${rec.type} qiymati nusxalandi`);
+                                          }}
+                                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Copy className="w-3 h-3" />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+
+                            <p className="text-[10.5px] text-slate-500 leading-relaxed">
+                              Muhim: <b>Vercel Project → Settings → Domains</b> ga ham{" "}
+                              <b>{cabGuide.domain}</b> ni qo&apos;shing va Eskiz.uz → Domenlar →{" "}
+                              <b>{cabGuide.rootDomain}</b> → DNS ga Vercel bergan CNAME qiymatini
+                              (odatda <code className="font-mono">cname.vercel-dns.com</code> yoki{" "}
+                              <code className="font-mono">*.vercel-dns-*.com</code>) kiriting.
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={isSavingCabinetDomain || !cabValidationPreview.ok}
+                            onClick={async () => {
+                              setIsSavingCabinetDomain(true);
+                              setCabinetDomainVerification(null);
+                              try {
+                                const res = await apiFetch("/api/admin/settings", {
+                                  method: "PATCH",
+                                  body: JSON.stringify({
+                                    cabinetDomain: currentCabDomain.trim(),
+                                    cabinetDomainEnabled:
+                                      settings.cabinetDomainEnabled !== false,
+                                  }),
+                                });
+                                if (res.settings) setSettings(res.settings);
+                                if (res.dnsConfig) setDnsConfig(res.dnsConfig);
+                                showToast("Hamkorlar dashboard domeni sozlamalari saqlandi!");
+                              } catch (err: any) {
+                                showToast(err.message);
+                              } finally {
+                                setIsSavingCabinetDomain(false);
+                              }
+                            }}
+                            className="px-4 py-2 bg-[#5B2E10] hover:bg-[#4D2409] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                          >
+                            {isSavingCabinetDomain
+                              ? "Saqlanmoqda..."
+                              : "Dashboard Domenini Saqlash"}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={
+                              isVerifyingCabinetDomain ||
+                              !normalizedCabPreview ||
+                              !cabValidationPreview.ok
+                            }
+                            onClick={async () => {
+                              setIsVerifyingCabinetDomain(true);
+                              try {
+                                const res = await apiFetch(
+                                  "/api/admin/settings/verify-cabinet-domain",
+                                  {
+                                    method: "POST",
+                                    body: JSON.stringify({
+                                      cabinetDomain: normalizedCabPreview,
+                                    }),
+                                  }
+                                );
+                                if (res.settings) setSettings(res.settings);
+                                if (res.dnsConfig) setDnsConfig(res.dnsConfig);
+                                if (res.verification) {
+                                  setCabinetDomainVerification(res.verification);
+                                }
+                                showToast(
+                                  res.verification?.verified
+                                    ? `${normalizedCabPreview} DNS faol va ulandi!`
+                                    : res.verification?.diagnosticUz ||
+                                        "DNS yozuvi hali topilmadi"
+                                );
+                              } catch (err: any) {
+                                showToast(err.message);
+                              } finally {
+                                setIsVerifyingCabinetDomain(false);
+                              }
+                            }}
+                            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          >
+                            {isVerifyingCabinetDomain ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             ) : (
                               <RefreshCw className="w-3.5 h-3.5" />

@@ -2,6 +2,7 @@ export type CustomDomainTargetMode = "storefront" | "cabinet";
 export type SellerPortalTargetMode = "apply" | "directory";
 export type CustomDomainStatus = "none" | "pending" | "active" | "failed";
 export const DEFAULT_SELLER_DOMAIN = "seller.sweetmarket.uz";
+export const DEFAULT_CABINET_DOMAIN = "my.sweetmarket.uz";
 
 export interface EskizDnsRecordSpec {
   type: "A" | "CNAME" | "TXT";

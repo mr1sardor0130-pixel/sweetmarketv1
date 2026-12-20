@@ -226,6 +226,8 @@ export function sanitizeStoreSettingsForClient<T extends Record<string, any> | n
   | "tolovgoSecretKeyEncrypted"
   | "sellerDomainVerificationToken"
   | "sellerDomainLastError"
+  | "cabinetDomainVerificationToken"
+  | "cabinetDomainLastError"
 > | null {
   if (!row) return null;
   const {
@@ -233,6 +235,8 @@ export function sanitizeStoreSettingsForClient<T extends Record<string, any> | n
     tolovgoSecretKeyEncrypted: _secEnc,
     sellerDomainVerificationToken: _sellerTok,
     sellerDomainLastError: _sellerErr,
+    cabinetDomainVerificationToken: _cabTok,
+    cabinetDomainLastError: _cabErr,
     ...safe
   } = row as Record<string, any>;
   return safe as any;

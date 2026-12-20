@@ -26,6 +26,7 @@ import {
 } from "./seoClient.ts";
 import { resolvePublicHttpsOrigin } from "./telegram.ts";
 import {
+  DEFAULT_CABINET_DOMAIN,
   DEFAULT_SELLER_DOMAIN,
   isReservedOrPlatformDomain,
   normalizeCustomDomain,
@@ -234,6 +235,8 @@ async function loadPublicSeoCatalogSnapshot() {
             sellerDomain: settingsRow.sellerDomain,
             sellerDomainEnabled: settingsRow.sellerDomainEnabled,
             sellerDomainTargetMode: settingsRow.sellerDomainTargetMode,
+            cabinetDomain: settingsRow.cabinetDomain,
+            cabinetDomainEnabled: settingsRow.cabinetDomainEnabled,
           }
         : null,
       categories: catRows.map((c) => ({
@@ -803,7 +806,34 @@ export async function resolveRouteSeoMetadata(
     };
   }
 
-  // 9. Homepage (/): check if accessed from Seller Portal subdomain (seller.sweetmarket.uz) or a partner custom domain
+  // 9. Homepage (/): check if accessed from Seller Portal (seller.sweetmarket.uz), Cabinet Portal (my.sweetmarket.uz), or partner custom domain
+  const cabinetDomainEnabled = snapshot.storeSettings
+    ? snapshot.storeSettings.cabinetDomainEnabled !== false
+    : true;
+  const configuredCabinetHost = normalizeCustomDomain(
+    snapshot.storeSettings?.cabinetDomain ?? DEFAULT_CABINET_DOMAIN
+  );
+  if (
+    cabinetDomainEnabled &&
+    configuredCabinetHost &&
+    normalizedHost === configuredCabinetHost &&
+    !lowerPath.startsWith("/admin")
+  ) {
+    return {
+      title: clampSeoText(`Hamkorlar Dashboard Kabineti | ${storeName}`, 60),
+      description: clampSeoText(
+        `${storeName} hamkor qandolatxona, pishiriqchi va restoranlari uchun yagona boshqaruv kabineti.`,
+        160
+      ),
+      keywords: `${storeName}, hamkor kabineti, seller dashboard`,
+      canonicalUrl: `${origin}${rawPath}`,
+      ogType: "website",
+      imageUrl: defaultImage,
+      robots: "noindex, nofollow",
+      jsonLd: null,
+    };
+  }
+
   const sellerDomainEnabled = snapshot.storeSettings
     ? snapshot.storeSettings.sellerDomainEnabled !== false
     : true;

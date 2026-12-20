@@ -44,6 +44,7 @@ import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blo
 import { encryptField } from "../lib/cryptoField.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
 import {
+  DEFAULT_CABINET_DOMAIN,
   DEFAULT_SELLER_DOMAIN,
   isReservedOrPlatformDomain,
   normalizeCustomDomain,
@@ -727,7 +728,26 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
     };
   };
 
-  // Resolve active custom domain tenant or Seller Portal domain from Host / X-Forwarded-Host header
+  const resolveCabinetPortalMatch = (
+    host: string | null,
+    settingsRow?: {
+      cabinetDomain?: string | null;
+      cabinetDomainEnabled?: boolean | null;
+      cabinetDomainStatus?: string | null;
+    } | null
+  ) => {
+    const enabled = settingsRow ? settingsRow.cabinetDomainEnabled !== false : true;
+    const configured = normalizeCustomDomain(
+      settingsRow ? settingsRow.cabinetDomain : DEFAULT_CABINET_DOMAIN
+    );
+    if (!enabled || !host || !configured || host !== configured) return null;
+    return {
+      domain: configured,
+      status: settingsRow?.cabinetDomainStatus || "pending",
+    };
+  };
+
+  // Resolve active custom domain tenant, Seller Portal, or Partner Cabinet domain from Host header
   app.get("/api/tenant/resolve", async (req, res) => {
     setNoStoreHeaders(res);
     try {
@@ -739,20 +759,25 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         return res.json({
           customDomainMatched: false,
           sellerPortalMatched: false,
+          cabinetPortalMatched: false,
           host: null,
           tenant: null,
           sellerPortal: null,
+          cabinetPortal: null,
         });
       }
       const dbReady = isDatabaseConfigured() && (await ensureDatabaseReady());
       if (!dbReady) {
         const fallbackSeller = resolveSellerPortalMatch(host, null);
+        const fallbackCabinet = fallbackSeller ? null : resolveCabinetPortalMatch(host, null);
         return res.json({
           customDomainMatched: false,
           sellerPortalMatched: Boolean(fallbackSeller),
+          cabinetPortalMatched: Boolean(fallbackCabinet),
           host,
           tenant: null,
           sellerPortal: fallbackSeller,
+          cabinetPortal: fallbackCabinet,
         });
       }
       const db = getDb();
@@ -762,18 +787,34 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         return res.json({
           customDomainMatched: false,
           sellerPortalMatched: true,
+          cabinetPortalMatched: false,
           host,
           tenant: null,
           sellerPortal,
+          cabinetPortal: null,
+        });
+      }
+      const cabinetPortal = resolveCabinetPortalMatch(host, canonicalSettings);
+      if (cabinetPortal) {
+        return res.json({
+          customDomainMatched: false,
+          sellerPortalMatched: false,
+          cabinetPortalMatched: true,
+          host,
+          tenant: null,
+          sellerPortal: null,
+          cabinetPortal,
         });
       }
       if (isReservedOrPlatformDomain(host)) {
         return res.json({
           customDomainMatched: false,
           sellerPortalMatched: false,
+          cabinetPortalMatched: false,
           host,
           tenant: null,
           sellerPortal: null,
+          cabinetPortal: null,
         });
       }
       const matched = await db
@@ -803,26 +844,32 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         return res.json({
           customDomainMatched: false,
           sellerPortalMatched: false,
+          cabinetPortalMatched: false,
           host,
           tenant: null,
           sellerPortal: null,
+          cabinetPortal: null,
         });
       }
       return res.json({
         customDomainMatched: true,
         sellerPortalMatched: false,
+        cabinetPortalMatched: false,
         host,
         tenant: matched[0],
         sellerPortal: null,
+        cabinetPortal: null,
       });
     } catch (error) {
       console.error("Tenant resolve error:", error);
       return res.json({
         customDomainMatched: false,
         sellerPortalMatched: false,
+        cabinetPortalMatched: false,
         host: null,
         tenant: null,
         sellerPortal: null,
+        cabinetPortal: null,
       });
     }
   });
@@ -841,6 +888,9 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
 
       if (!dbReady) {
         const offlineSellerPortal = resolveSellerPortalMatch(normalizedBootstrapHost, null);
+        const offlineCabinetPortal = offlineSellerPortal
+          ? null
+          : resolveCabinetPortalMatch(normalizedBootstrapHost, null);
         return res.json({
           dbConnected: false,
           blobConfigured: isBlobConfigured(),
@@ -850,6 +900,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
           botUsername: getTelegramBotUsername() || null,
           customDomainTenant: null,
           sellerPortalConfig: offlineSellerPortal,
+          cabinetPortalConfig: offlineCabinetPortal,
           products: [],
           categories: [],
           banners: [],
@@ -1078,8 +1129,12 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         normalizedBootstrapHost,
         canonicalStoreSettings
       );
+      const cabinetPortalConfig = sellerPortalConfig
+        ? null
+        : resolveCabinetPortalMatch(normalizedBootstrapHost, canonicalStoreSettings);
       const customDomainTenant =
         !sellerPortalConfig &&
+        !cabinetPortalConfig &&
         normalizedBootstrapHost &&
         !isReservedOrPlatformDomain(normalizedBootstrapHost)
           ? activeRestaurants.find(
@@ -1096,6 +1151,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         imageProvider,
         botUsername: getTelegramBotUsername() || null,
         sellerPortalConfig,
+        cabinetPortalConfig,
         customDomainTenant: customDomainTenant
           ? {
               id: customDomainTenant.id,

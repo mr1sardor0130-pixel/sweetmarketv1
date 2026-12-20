@@ -264,6 +264,13 @@ function isDefaultSellerDomainRoot(): boolean {
   return host === "seller.sweetmarket.uz" && path === "/";
 }
 
+function isDefaultCabinetDomainRoot(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  return host === "my.sweetmarket.uz" && path === "/";
+}
+
 function isPartnerApplyLocation(): boolean {
   if (typeof window === "undefined") return false;
   const p = window.location.pathname.replace(/\/+$/, "");
@@ -282,7 +289,13 @@ function getPartnerSlugFromLocation(): string | null {
   if (typeof window === "undefined") return null;
   if (isAdminLocation() || isMarketingLocation() || isTeamLocation() || isGroupLocation() || isPartnerApplyLocation() || getLegalDocFromLocation()) return null;
   const rawPath = window.location.pathname.replace(/\/+$/, "");
-  if (!rawPath || rawPath === "/") return null;
+  if (!rawPath || rawPath === "/") {
+    return isDefaultCabinetDomainRoot() ? "partner" : null;
+  }
+
+  if (rawPath.toLowerCase() === "/partner") {
+    return "partner";
+  }
 
   const partnerMatch = rawPath.match(/^\/partner\/([a-z0-9][a-z0-9_-]{1,78})$/i);
   if (partnerMatch) {
@@ -381,6 +394,15 @@ export default function App() {
     typeof window !== "undefined" &&
     window.location.hostname.toLowerCase() === "seller.sweetmarket.uz"
       ? { domain: "seller.sweetmarket.uz", targetMode: "apply", status: "pending" }
+      : null
+  );
+  const [cabinetPortalDomain, setCabinetPortalDomain] = useState<{
+    domain: string;
+    status: string;
+  } | null>(() =>
+    typeof window !== "undefined" &&
+    window.location.hostname.toLowerCase() === "my.sweetmarket.uz"
+      ? { domain: "my.sweetmarket.uz", status: "pending" }
       : null
   );
   const [customDomainTenant, setCustomDomainTenant] = useState<{
@@ -655,12 +677,17 @@ export default function App() {
       setGroupUsername(nextGroupUser);
       setIsPartnerApplyRoute(nextPartnerApply);
       setLegalRoute(nextLegal);
-      if (customDomainTenant && isKabinetLocation()) {
-        setPartnerSlug(customDomainTenant.slug);
-      } else {
-        setPartnerSlug(nextPartner);
-      }
-      if (!nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPartnerApply && !nextLegal && !nextPartner && !(customDomainTenant && isKabinetLocation())) {
+      const resolvedPartnerNow =
+        customDomainTenant && isKabinetLocation()
+          ? customDomainTenant.slug
+          : sellerPortalDomain && sellerPortalDomain.targetMode === "directory" && pathNow === "/"
+          ? "partner"
+          : cabinetPortalDomain && pathNow === "/" && !nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPartnerApply && !nextLegal
+          ? "partner"
+          : nextPartner;
+
+      setPartnerSlug(resolvedPartnerNow);
+      if (!nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPartnerApply && !nextLegal && !resolvedPartnerNow) {
         const parsed = parseStorefrontRouteFromLocation();
         if (parsed.tab === "product_detail" && parsed.productLookup) {
           pendingProductLookupRef.current = parsed.productLookup;
@@ -691,10 +718,6 @@ export default function App() {
             });
             setActiveTab("store_portfolio");
           }
-        } else if (sellerPortalDomain && sellerPortalDomain.targetMode === "directory" && pathNow === "/") {
-          setDetailProductId(null);
-          setPortfolioTarget(null);
-          setActiveTab("restaurants");
         } else {
           setDetailProductId(null);
           setPortfolioTarget(null);
@@ -718,7 +741,7 @@ export default function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [productsList, restaurantsList, categoriesList, customDomainTenant, sellerPortalDomain]);
+  }, [productsList, restaurantsList, categoriesList, customDomainTenant, sellerPortalDomain, cabinetPortalDomain]);
 
   const openAdminPanel = () => {
     if (typeof window !== "undefined") {
@@ -798,6 +821,14 @@ export default function App() {
   };
 
   const exitPartnerPortal = () => {
+    if (
+      typeof window !== "undefined" &&
+      cabinetPortalDomain &&
+      window.location.hostname.toLowerCase() === cabinetPortalDomain.domain.toLowerCase()
+    ) {
+      window.location.href = "https://www.sweetmarket.uz/";
+      return;
+    }
     if (typeof window !== "undefined") {
       window.history.pushState({}, "", "/");
     }
@@ -1294,7 +1325,7 @@ export default function App() {
         if (!onReservedSellerRoute && pathNow === "/") {
           if (data.sellerPortalConfig.targetMode === "directory") {
             setIsPartnerApplyRoute(false);
-            setActiveTab("restaurants");
+            setPartnerSlug("partner");
           } else {
             setIsPartnerApplyRoute(true);
           }
@@ -1303,6 +1334,19 @@ export default function App() {
         setSellerPortalDomain(null);
         if (!isPartnerApplyLocation()) {
           setIsPartnerApplyRoute(false);
+        }
+      }
+
+      if (data.cabinetPortalConfig && data.cabinetPortalConfig.domain) {
+        setCabinetPortalDomain(data.cabinetPortalConfig);
+        if (!onReservedSellerRoute && pathNow === "/") {
+          setIsPartnerApplyRoute(false);
+          setPartnerSlug((prev) => prev || "partner");
+        }
+      } else {
+        setCabinetPortalDomain(null);
+        if (isDefaultCabinetDomainRoot()) {
+          setPartnerSlug(null);
         }
       }
 
@@ -4160,7 +4204,12 @@ export default function App() {
     return (
       <>
         {gmpQuotaBanner}
-        <PartnerPortal slug={partnerSlug} onExitPortal={exitPartnerPortal} />
+        <PartnerPortal
+          slug={partnerSlug}
+          onExitPortal={exitPartnerPortal}
+          myDomainMode={Boolean(cabinetPortalDomain)}
+          cabinetDomainName={cabinetPortalDomain?.domain}
+        />
       </>
     );
   }

@@ -85,8 +85,10 @@ export async function verifyCustomDomainDns(
     .map((chunks) => chunks.join("").trim())
     .filter(Boolean);
 
-  const cnameOk = normalizedCnames.some((cn) =>
-    acceptedCnameSuffixes.some((suffix) => cn === suffix || cn.endsWith(`.${suffix}`))
+  const cnameOk = normalizedCnames.some(
+    (cn) =>
+      acceptedCnameSuffixes.some((suffix) => cn === suffix || cn.endsWith(`.${suffix}`)) ||
+      /^(?:[a-z0-9-]+\.)?vercel-dns(?:-\d+)?\.com$/.test(cn)
   );
   const aOk = normalizedIps.some((ip) => acceptedAValues.includes(ip));
   const txtOk = Boolean(

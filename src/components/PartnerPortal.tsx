@@ -80,6 +80,8 @@ type PartnerSection =
 interface PartnerPortalProps {
   slug: string;
   onExitPortal: () => void;
+  myDomainMode?: boolean;
+  cabinetDomainName?: string;
 }
 
 interface AdminDeliveryStandard {
@@ -136,7 +138,12 @@ const DEFAULT_ADMIN_STANDARD: AdminDeliveryStandard = {
   ],
 };
 
-export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps) {
+export default function PartnerPortal({
+  slug,
+  onExitPortal,
+  myDomainMode = false,
+  cabinetDomainName,
+}: PartnerPortalProps) {
   const [activeSlug, setActiveSlug] = useState<string>(slug);
   useEffect(() => {
     setActiveSlug(slug);
@@ -147,6 +154,8 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
 
   const [directoryRestaurants, setDirectoryRestaurants] = useState<any[]>([]);
+  const [directorySearch, setDirectorySearch] = useState<string>("");
+  const [activeSessionRestaurant, setActiveSessionRestaurant] = useState<any | null>(null);
   const [publicInfo, setPublicInfo] = useState<any | null>(null);
   const [notFoundError, setNotFoundError] = useState<string | null>(null);
 
@@ -506,10 +515,23 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
 
       try {
         if (activeSlug === "partner") {
-          const dirRes = await fetch("/api/partner/portal/directory", { credentials: "include" });
+          const [dirRes, meCheckRes] = await Promise.all([
+            fetch("/api/partner/portal/directory", { credentials: "include" }),
+            fetch("/api/partner/portal/me", { credentials: "include" }).catch(() => null),
+          ]);
           const dirData = await dirRes.json().catch(() => ({}));
           if (!cancelled) {
             setDirectoryRestaurants(Array.isArray(dirData.restaurants) ? dirData.restaurants : []);
+          }
+          if (meCheckRes && meCheckRes.ok) {
+            const meCheckData = await meCheckRes.json().catch(() => ({}));
+            if (!cancelled && meCheckData?.restaurant?.slug) {
+              setActiveSessionRestaurant(meCheckData.restaurant);
+            } else if (!cancelled) {
+              setActiveSessionRestaurant(null);
+            }
+          } else if (!cancelled) {
+            setActiveSessionRestaurant(null);
           }
           if (tgInitData) {
             const waDirRes = await fetch("/api/partner/portal/auth/telegram-webapp-directory", {
@@ -1026,7 +1048,16 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     setPartnerToken(null);
     setAuthenticated(false);
     setRestaurant(null);
+    setActiveSessionRestaurant(null);
     setOtpChallenge(null);
+  };
+
+  const openDirectorySelector = () => {
+    if (typeof window !== "undefined") {
+      window.history.pushState({}, "", myDomainMode ? "/" : "/partner");
+    }
+    setNotFoundError(null);
+    setActiveSlug("partner");
   };
 
   const uploadImage = async (
@@ -1368,27 +1399,102 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
     );
   }
 
-  // Partner Directory selector when visiting /partner without a store slug
+  // Partner Directory selector when visiting /partner or my.sweetmarket.uz without a store slug
   if (activeSlug === "partner") {
+    const q = directorySearch.trim().toLowerCase();
+    const filteredDirectory = q
+      ? directoryRestaurants.filter((r) => {
+          const name = String(r.name || "").toLowerCase();
+          const slugVal = String(r.slug || "").toLowerCase();
+          const cat = String(r.partnerCategory || "").toLowerCase();
+          const addr = String(r.address || "").toLowerCase();
+          return (
+            name.includes(q) ||
+            slugVal.includes(q) ||
+            cat.includes(q) ||
+            addr.includes(q)
+          );
+        })
+      : directoryRestaurants;
+
     return (
       <div className="min-h-screen bg-[#FAF8F5] flex flex-col justify-center items-center p-4 sm:p-8">
-        <div className="w-full max-w-2xl bg-white border border-[#E6DFD6] rounded-2xl p-6 sm:p-8 space-y-6">
-          <div className="flex items-center justify-between gap-4 border-b border-[#F0EAE2] pb-4">
+        <div className="w-full max-w-2xl bg-white border border-[#E6DFD6] rounded-2xl p-6 sm:p-8 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F0EAE2] pb-4">
             <div>
-              <h1 className="text-lg font-bold text-[#23140B]">Hamkor Do&apos;konlar Kabineti</h1>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-lg font-bold text-[#23140B]">
+                  {myDomainMode
+                    ? "SweetMarket Hamkorlar Dashboardi"
+                    : "Hamkor Do'konlar Kabineti"}
+                </h1>
+                {myDomainMode && (
+                  <span className="px-2 py-0.5 rounded bg-[#FAF6F0] border border-[#E6DFD6] text-[10.5px] font-mono font-semibold text-[#5B2E10]">
+                    {cabinetDomainName || "my.sweetmarket.uz"}
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-[#6E5647] mt-0.5">
-                Kirish uchun o&apos;zingizning restoran yoki qandolatxonangizni tanlang
+                {myDomainMode
+                  ? "Barcha seller va hamkorlar o'z do'kon dashboardiga shu yerdan kiradi"
+                  : "Kirish uchun o'zingizning restoran yoki qandolatxonangizni tanlang"}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onExitPortal}
-              className="px-3 py-1.5 rounded-lg border border-[#E6DFD6] text-xs font-semibold text-[#5D473A] hover:bg-[#FAF6F0] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Asosiy do&apos;kon</span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <a
+                href="https://seller.sweetmarket.uz/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Store className="w-3.5 h-3.5" />
+                <span>Yangi hamkor bo&apos;lish</span>
+              </a>
+              <button
+                type="button"
+                onClick={onExitPortal}
+                className="px-3 py-1.5 rounded-lg border border-[#E6DFD6] text-xs font-semibold text-[#5D473A] hover:bg-[#FAF6F0] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Asosiy do&apos;kon</span>
+              </button>
+            </div>
           </div>
+
+          {activeSessionRestaurant?.slug && (
+            <div className="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-emerald-700 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                  {String(activeSessionRestaurant.name || "S").slice(0, 2).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-emerald-800">
+                    Sizning faol kabinet sessiyangiz topildi
+                  </div>
+                  <div className="text-sm font-bold text-emerald-950 truncate">
+                    {activeSessionRestaurant.name}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.history.pushState(
+                      {},
+                      "",
+                      `/partner/${activeSessionRestaurant.slug}`
+                    );
+                  }
+                  setActiveSlug(activeSessionRestaurant.slug);
+                }}
+                className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <span>Kabinetni ochish</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {webAppDirectoryMatches.length > 0 && (
             <div className="p-4 rounded-xl bg-sky-50/70 border border-sky-200 space-y-2.5">
@@ -1424,41 +1530,70 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {directoryRestaurants.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => {
-                  if (typeof window !== "undefined") {
-                    window.history.pushState({}, "", `/partner/${r.slug}`);
-                  }
-                  setActiveSlug(r.slug);
-                }}
-                className="p-4 rounded-xl border border-[#E6DFD6] bg-[#FAF8F5] hover:bg-[#F4ECE2] text-left flex items-center gap-3 transition cursor-pointer"
-              >
-                {r.logoUrl ? (
-                  <img
-                    src={r.logoUrl}
-                    alt={r.name}
-                    referrerPolicy="no-referrer"
-                    className="w-11 h-11 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
-                  />
-                ) : (
-                  <div className="w-11 h-11 rounded-lg bg-[#4B2510] text-white flex items-center justify-center font-bold text-xs shrink-0">
-                    {String(r.name || "R").slice(0, 2).toUpperCase()}
+          {directoryRestaurants.length > 0 && (
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#8A6D5B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={directorySearch}
+                onChange={(e) => setDirectorySearch(e.target.value)}
+                placeholder="Do'kon nomi, slug yoki yo'nalish bo'yicha qidiring..."
+                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] text-xs text-[#23140B] focus:outline-none focus:border-[#4B2510]"
+              />
+            </div>
+          )}
+
+          {filteredDirectory.length === 0 ? (
+            <div className="p-6 rounded-xl bg-[#FAF8F5] border border-[#E6DFD6] text-center space-y-1">
+              <div className="text-xs font-bold text-[#23140B]">
+                Hamkor do&apos;kon topilmadi
+              </div>
+              <div className="text-[11px] text-[#6E5647]">
+                {directorySearch.trim()
+                  ? "Boshqa kalit so'z bilan urinib ko'ring."
+                  : "Hozircha ro'yxatdan o'tgan hamkor do'konlar mavjud emas."}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {filteredDirectory.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => {
+                    if (typeof window !== "undefined") {
+                      window.history.pushState({}, "", `/partner/${r.slug}`);
+                    }
+                    setActiveSlug(r.slug);
+                  }}
+                  className="p-4 rounded-xl border border-[#E6DFD6] bg-[#FAF8F5] hover:bg-[#F4ECE2] text-left flex items-center gap-3 transition cursor-pointer"
+                >
+                  {r.logoUrl ? (
+                    <img
+                      src={r.logoUrl}
+                      alt={r.name}
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-lg object-cover border border-[#E6DFD6] shrink-0"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-lg bg-[#4B2510] text-white flex items-center justify-center font-bold text-xs shrink-0">
+                      {String(r.name || "R").slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1">
+                      <span className="font-bold text-sm text-[#23140B] truncate">{r.name}</span>
+                      {r.isVerified && <BadgeCheck className="w-4 h-4 text-sky-600 shrink-0" />}
+                    </div>
+                    <div className="text-[11px] font-mono text-[#8A6D5B] truncate">
+                      /{r.slug}
+                      {r.partnerCategory ? ` · ${r.partnerCategory}` : ""}
+                    </div>
                   </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1">
-                    <span className="font-bold text-sm text-[#23140B] truncate">{r.name}</span>
-                    {r.isVerified && <BadgeCheck className="w-4 h-4 text-sky-600 shrink-0" />}
-                  </div>
-                  <div className="text-[11px] font-mono text-[#8A6D5B] truncate">/{r.slug}</div>
-                </div>
-              </button>
-            ))}
-          </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1506,14 +1641,24 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
                   <p className="text-xs text-[#8A6D5B] font-mono truncate">/{activeSlug}</p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onExitPortal}
-                className="text-xs text-[#6E5647] hover:text-[#23140B] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Do&apos;kon</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={openDirectorySelector}
+                  className="text-xs text-[#6E5647] hover:text-[#23140B] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Kabinetlar</span>
+                </button>
+                <span className="text-[#E6DFD6]">|</span>
+                <button
+                  type="button"
+                  onClick={onExitPortal}
+                  className="text-xs text-[#6E5647] hover:text-[#23140B] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Do&apos;kon</span>
+                </button>
+              </div>
             </div>
 
             {!otpChallenge && (
@@ -2202,6 +2347,16 @@ export default function PartnerPortal({ slug, onExitPortal }: PartnerPortalProps
               {restaurant.isAcceptingOrders ? "Ochiq" : "Yopiq"}
             </button>
           </div>
+          {myDomainMode && (
+            <button
+              type="button"
+              onClick={openDirectorySelector}
+              className="w-full px-3 py-2 rounded-lg border border-[#E6DFD6] bg-white hover:bg-[#FAF6F0] text-[#5B2E10] text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>Barcha Kabinetlar</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onExitPortal}

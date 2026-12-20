@@ -479,6 +479,13 @@ export const storeSettings = pgTable("store_settings", {
   sellerDomainVerifiedAt: timestamp("seller_domain_verified_at"),
   sellerDomainCheckedAt: timestamp("seller_domain_checked_at"),
   sellerDomainLastError: text("seller_domain_last_error"),
+  cabinetDomain: text("cabinet_domain").notNull().default("my.sweetmarket.uz"),
+  cabinetDomainEnabled: boolean("cabinet_domain_enabled").notNull().default(true),
+  cabinetDomainStatus: text("cabinet_domain_status").notNull().default("pending"),
+  cabinetDomainVerificationToken: text("cabinet_domain_verification_token"),
+  cabinetDomainVerifiedAt: timestamp("cabinet_domain_verified_at"),
+  cabinetDomainCheckedAt: timestamp("cabinet_domain_checked_at"),
+  cabinetDomainLastError: text("cabinet_domain_last_error"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 

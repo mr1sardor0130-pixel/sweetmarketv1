@@ -106,6 +106,7 @@ import {
 import { sanitizeRestaurant } from "./partnerRoutes.ts";
 import {
   buildEskizDnsRecords,
+  DEFAULT_CABINET_DOMAIN,
   DEFAULT_SELLER_DOMAIN,
   normalizeCustomDomain,
   normalizeCustomDomainTargetMode,
@@ -3798,6 +3799,14 @@ export function createAdminRouter() {
       ? buildEskizDnsRecords(sellerDomain, sellerDomainVerificationToken, dnsConfig)
       : null;
 
+    const cabinetDomain = (row?.cabinetDomain ?? DEFAULT_CABINET_DOMAIN).trim();
+    const cabinetDomainEnabled = row ? row.cabinetDomainEnabled !== false : true;
+    const cabinetDomainStatus = row?.cabinetDomainStatus || (cabinetDomain ? "pending" : "none");
+    const cabinetDomainVerificationToken = row?.cabinetDomainVerificationToken || null;
+    const cabinetDomainDnsGuide = cabinetDomain
+      ? buildEskizDnsRecords(cabinetDomain, cabinetDomainVerificationToken, dnsConfig)
+      : null;
+
     return {
       sellerDomain,
       sellerDomainEnabled,
@@ -3808,6 +3817,14 @@ export function createAdminRouter() {
       sellerDomainCheckedAt: row?.sellerDomainCheckedAt || null,
       sellerDomainLastError: row?.sellerDomainLastError || null,
       sellerDomainDnsGuide,
+      cabinetDomain,
+      cabinetDomainEnabled,
+      cabinetDomainStatus,
+      cabinetDomainVerificationToken,
+      cabinetDomainVerifiedAt: row?.cabinetDomainVerifiedAt || null,
+      cabinetDomainCheckedAt: row?.cabinetDomainCheckedAt || null,
+      cabinetDomainLastError: row?.cabinetDomainLastError || null,
+      cabinetDomainDnsGuide,
     };
   };
 
@@ -3818,14 +3835,22 @@ export function createAdminRouter() {
       await ensureDatabaseReady();
       const db = getDb();
       let row = await getCanonicalStoreSettings(db);
-      if (row && row.sellerDomain && !row.sellerDomainVerificationToken) {
-        const generatedToken = generateDomainVerificationToken();
-        const patched = await db
-          .update(storeSettings)
-          .set({ sellerDomainVerificationToken: generatedToken })
-          .where(eq(storeSettings.id, row.id))
-          .returning();
-        if (patched[0]) row = patched[0];
+      if (row) {
+        const tokenPatch: Record<string, unknown> = {};
+        if (row.sellerDomain && !row.sellerDomainVerificationToken) {
+          tokenPatch.sellerDomainVerificationToken = generateDomainVerificationToken();
+        }
+        if (row.cabinetDomain && !row.cabinetDomainVerificationToken) {
+          tokenPatch.cabinetDomainVerificationToken = generateDomainVerificationToken();
+        }
+        if (Object.keys(tokenPatch).length > 0) {
+          const patched = await db
+            .update(storeSettings)
+            .set(tokenPatch)
+            .where(eq(storeSettings.id, row.id))
+            .returning();
+          if (patched[0]) row = patched[0];
+        }
       }
       const legal = resolveLegalDocuments(row);
       const host = req.get("x-forwarded-host") || req.get("host");
@@ -4104,6 +4129,76 @@ export function createAdminRouter() {
         }
       }
 
+      // Cabinet Portal Subdomain (e.g. my.sweetmarket.uz) Settings
+      let cabinetDomainChanged = false;
+      if (typeof req.body?.cabinetDomainEnabled === "boolean") {
+        patch.cabinetDomainEnabled = req.body.cabinetDomainEnabled;
+        if (req.body.cabinetDomainEnabled !== Boolean(existingRow?.cabinetDomainEnabled ?? true)) {
+          cabinetDomainChanged = true;
+        }
+      }
+      if (req.body?.cabinetDomain !== undefined) {
+        const cabCheck = validateSellerPortalDomainInput(req.body.cabinetDomain);
+        if (!cabCheck.ok) {
+          return res.status(400).json({ error: cabCheck.error });
+        }
+        const nextCabDomain = cabCheck.domain || "";
+        const activeSellerCandidate =
+          (typeof patch.sellerDomain === "string"
+            ? patch.sellerDomain
+            : existingRow?.sellerDomain || ""
+          )
+            .trim()
+            .toLowerCase();
+        if (nextCabDomain && activeSellerCandidate && nextCabDomain === activeSellerCandidate) {
+          return res.status(409).json({
+            error: "Kabinet domeni (my.sweetmarket.uz) Seller ariza domenidan farqli bo'lishi kerak.",
+          });
+        }
+        if (nextCabDomain) {
+          const restCollision = await db
+            .select({ id: restaurants.id, name: restaurants.name })
+            .from(restaurants)
+            .where(eq(restaurants.customDomain, nextCabDomain))
+            .limit(1);
+          if (restCollision.length > 0) {
+            return res.status(409).json({
+              error: `Bu domen allaqachon "${restCollision[0].name}" hamkoriga biriktirilgan.`,
+            });
+          }
+        }
+        const prevCabDomain = (existingRow?.cabinetDomain || "").trim().toLowerCase();
+        if (nextCabDomain !== prevCabDomain) {
+          patch.cabinetDomain = nextCabDomain;
+          patch.cabinetDomainStatus = nextCabDomain ? "pending" : "none";
+          patch.cabinetDomainVerificationToken = nextCabDomain
+            ? generateDomainVerificationToken()
+            : null;
+          patch.cabinetDomainVerifiedAt = null;
+          patch.cabinetDomainCheckedAt = null;
+          patch.cabinetDomainLastError = null;
+          cabinetDomainChanged = true;
+        } else if (nextCabDomain && !existingRow?.cabinetDomainVerificationToken) {
+          patch.cabinetDomainVerificationToken = generateDomainVerificationToken();
+        }
+      }
+
+      if (
+        patch.sellerDomain &&
+        String(patch.sellerDomain).trim().toLowerCase() ===
+          String(
+            patch.cabinetDomain !== undefined
+              ? patch.cabinetDomain
+              : existingRow?.cabinetDomain || ""
+          )
+            .trim()
+            .toLowerCase()
+      ) {
+        return res.status(409).json({
+          error: "Seller domeni va Kabinet domeni bir xil bo'lishi mumkin emas.",
+        });
+      }
+
       let updated;
       if (existingRow) {
         const updatedRows = await db
@@ -4125,7 +4220,9 @@ export function createAdminRouter() {
 
       await logAudit(
         "Admin",
-        sellerDomainChanged
+        cabinetDomainChanged
+          ? "cabinet_domain_updated"
+          : sellerDomainChanged
           ? "seller_domain_updated"
           : tolovgoChanged
           ? "tolovgo_settings_updated"
@@ -4134,7 +4231,11 @@ export function createAdminRouter() {
           : "settings_updated",
         "store_settings",
         updated[0].id,
-        sellerDomainChanged
+        cabinetDomainChanged
+          ? `Kabinet domeni: ${updated[0].cabinetDomain || "o'chirilgan"} (${
+              updated[0].cabinetDomainEnabled ? "Faol" : "O'chiq"
+            })`
+          : sellerDomainChanged
           ? `Seller domeni: ${updated[0].sellerDomain || "o'chirilgan"} (${
               updated[0].sellerDomainEnabled ? "Faol" : "O'chiq"
             }, rejim: ${updated[0].sellerDomainTargetMode})`
@@ -4245,6 +4346,87 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Verify seller domain error:", error);
       res.status(500).json({ error: "Seller domeni DNS yozuvini tekshirib bo'lmadi." });
+    }
+  });
+
+  // Verify Unified Partner Cabinet domain DNS (e.g. my.sweetmarket.uz)
+  router.post("/settings/verify-cabinet-domain", async (req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const existingRow = await getCanonicalStoreSettings(db);
+      if (!existingRow) {
+        return res.status(404).json({ error: "Sozlamalar topilmadi." });
+      }
+      const targetDomain = normalizeCustomDomain(
+        req.body?.cabinetDomain !== undefined
+          ? req.body.cabinetDomain
+          : existingRow.cabinetDomain || DEFAULT_CABINET_DOMAIN
+      );
+      if (!targetDomain) {
+        return res.status(400).json({
+          error: "Avval Kabinet domenini kiriting (masalan: my.sweetmarket.uz).",
+        });
+      }
+      const cabCheck = validateSellerPortalDomainInput(targetDomain);
+      if (!cabCheck.ok || !cabCheck.domain) {
+        return res.status(400).json({
+          error: cabCheck.ok ? "Kabinet domeni bo'sh bo'lmasligi kerak." : cabCheck.error,
+        });
+      }
+
+      const token =
+        existingRow.cabinetDomainVerificationToken || generateDomainVerificationToken();
+      const dnsConfig = resolveServerDnsTargets();
+      const verification = await verifyCustomDomainDns(cabCheck.domain, token);
+
+      const updatedRows = await db
+        .update(storeSettings)
+        .set({
+          cabinetDomain: cabCheck.domain,
+          cabinetDomainVerificationToken: token,
+          cabinetDomainStatus: verification.status,
+          cabinetDomainCheckedAt: new Date(),
+          cabinetDomainVerifiedAt: verification.verified
+            ? new Date()
+            : existingRow.cabinetDomainVerifiedAt || null,
+          cabinetDomainLastError: verification.verified ? null : verification.diagnosticUz,
+          updatedAt: new Date(),
+        })
+        .where(eq(storeSettings.id, existingRow.id))
+        .returning();
+
+      const updatedRow = updatedRows[0] || existingRow;
+      await logAudit(
+        "Admin",
+        "cabinet_domain_verified",
+        "store_settings",
+        updatedRow.id,
+        `${cabCheck.domain} -> ${verification.status}: ${verification.diagnosticUz}`
+      );
+
+      const legal = resolveLegalDocuments(updatedRow);
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const origin = resolvePublicHttpsOrigin(host, proto);
+      const tolovgoSummary = buildAdminTolovGoSummary(updatedRow, origin);
+      const sellerDomainSummary = buildAdminSellerDomainPayload(updatedRow, dnsConfig);
+
+      res.json({
+        settings: {
+          ...sanitizeStoreSettingsForClient(updatedRow),
+          ...tolovgoSummary,
+          ...sellerDomainSummary,
+          resolvedPrivacyPolicyText: legal.privacyPolicyText,
+          resolvedPublicOfferText: legal.publicOfferText,
+        },
+        verification,
+        dnsConfig,
+      });
+    } catch (error) {
+      console.error("Verify cabinet domain error:", error);
+      res.status(500).json({ error: "Kabinet domeni DNS yozuvini tekshirib bo'lmadi." });
     }
   });
 

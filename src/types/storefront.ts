@@ -71,6 +71,9 @@ export interface StoreSettingsData {
   sellerDomainEnabled?: boolean;
   sellerDomainTargetMode?: string | null;
   sellerDomainStatus?: string | null;
+  cabinetDomain?: string | null;
+  cabinetDomainEnabled?: boolean;
+  cabinetDomainStatus?: string | null;
 }
 
 export interface PartnerRestaurant {
