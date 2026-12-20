@@ -1,5 +1,7 @@
 export type CustomDomainTargetMode = "storefront" | "cabinet";
+export type SellerPortalTargetMode = "apply" | "directory";
 export type CustomDomainStatus = "none" | "pending" | "active" | "failed";
+export const DEFAULT_SELLER_DOMAIN = "seller.sweetmarket.uz";
 
 export interface EskizDnsRecordSpec {
   type: "A" | "CNAME" | "TXT";
@@ -65,6 +67,23 @@ const RESERVED_SUFFIXES = [
   ".sslip.io",
 ];
 
+const SELLER_PORTAL_BLOCKED_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".internal",
+  ".home",
+  ".lan",
+  ".test",
+  ".invalid",
+  ".example",
+  ".wentric.uz",
+  ".vercel.app",
+  ".run.app",
+  ".nip.io",
+  ".xip.io",
+  ".sslip.io",
+];
+
 const STRICT_FQDN_REGEX =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
@@ -119,8 +138,39 @@ export function validateCustomDomainInput(raw: unknown):
   return { ok: true, domain: normalized };
 }
 
+export function validateSellerPortalDomainInput(raw: unknown):
+  | { ok: true; domain: string | null }
+  | { ok: false; error: string } {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) {
+    return { ok: true, domain: null };
+  }
+  const normalized = normalizeCustomDomain(text);
+  if (!normalized) {
+    return {
+      ok: false,
+      error: "Seller domeni formati noto'g'ri. Masalan: seller.sweetmarket.uz kiriting.",
+    };
+  }
+  if (
+    RESERVED_EXACT_DOMAINS.has(normalized) ||
+    SELLER_PORTAL_BLOCKED_SUFFIXES.some((suffix) => normalized.endsWith(suffix))
+  ) {
+    return {
+      ok: false,
+      error:
+        "Asosiy marketpleys (sweetmarket.uz) yoki texnik domen o'rniga alohida subdomen kiriting (masalan: seller.sweetmarket.uz).",
+    };
+  }
+  return { ok: true, domain: normalized };
+}
+
 export function normalizeCustomDomainTargetMode(raw: unknown): CustomDomainTargetMode {
   return raw === "cabinet" ? "cabinet" : "storefront";
+}
+
+export function normalizeSellerPortalTargetMode(raw: unknown): SellerPortalTargetMode {
+  return raw === "directory" ? "directory" : "apply";
 }
 
 export function splitDomainApexAndSubdomain(domain: string): {

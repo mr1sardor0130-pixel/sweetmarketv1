@@ -72,7 +72,12 @@ import {
   computeCustomerPrice,
   normalizeMarkupType,
 } from "../lib/pricing";
-import { buildEskizDnsRecords, validateCustomDomainInput } from "../lib/customDomain";
+import {
+  buildEskizDnsRecords,
+  DEFAULT_SELLER_DOMAIN,
+  validateCustomDomainInput,
+  validateSellerPortalDomainInput,
+} from "../lib/customDomain";
 import { RealInteractiveMap } from "./RealInteractiveMap";
 import { downloadOfficialReceiptPdf } from "../lib/receiptPdf";
 import {
@@ -268,6 +273,9 @@ export default function AdminPanel({
   const [domainModalRest, setDomainModalRest] = useState<any | null>(null);
   const [domainModalVerification, setDomainModalVerification] = useState<any | null>(null);
   const [isVerifyingDomainId, setIsVerifyingDomainId] = useState<number | null>(null);
+  const [isSavingSellerDomain, setIsSavingSellerDomain] = useState<boolean>(false);
+  const [isVerifyingSellerDomain, setIsVerifyingSellerDomain] = useState<boolean>(false);
+  const [sellerDomainVerification, setSellerDomainVerification] = useState<any | null>(null);
 
   // Security Patents & Intrusion Incidents CRM state
   const [securityIncidentsList, setSecurityIncidentsList] = useState<SecurityIncidentClientPayload[]>([]);
@@ -677,6 +685,12 @@ export default function AdminPanel({
         ]);
         setDashboard(dData);
         setSettings(sData.settings);
+        if (sData.dnsConfig) {
+          setDnsConfig({
+            cnameTarget: sData.dnsConfig.cnameTarget || "cname.vercel-dns.com",
+            aTargetIp: sData.dnsConfig.aTargetIp || "76.76.21.21",
+          });
+        }
         setDiagnostics(diagData.diagnostics || null);
       }
     } catch (err: any) {
@@ -7907,8 +7921,303 @@ export default function AdminPanel({
                 </div>
               </div>
 
-              {/* TolovGo Gateway, Telegram Bot Webhook & Broadcast */}
+              {/* Seller Portal Subdomain, TolovGo Gateway, Telegram Bot Webhook & Broadcast */}
               <div className="space-y-6">
+                {/* Seller Portal Domain (seller.sweetmarket.uz · Eskiz DNS) */}
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Globe className="w-4 h-4 text-[#5B2E10]" />
+                      <div>
+                        <h2 className="text-sm font-bold text-slate-900">
+                          Seller Portali Domeni (seller.sweetmarket.uz · Eskiz DNS)
+                        </h2>
+                        <p className="text-[11px] text-slate-500">
+                          Yangi seller/hamkor bo&apos;lmoqchi bo&apos;lganlar uchun alohida kirish va ariza domeni
+                        </p>
+                      </div>
+                    </div>
+                    {settings && (
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                          settings.sellerDomainEnabled === false
+                            ? "bg-slate-100 text-slate-600 border-slate-200"
+                            : settings.sellerDomainStatus === "active"
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : settings.sellerDomainStatus === "failed"
+                            ? "bg-rose-50 text-rose-700 border-rose-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200"
+                        }`}
+                      >
+                        {settings.sellerDomainEnabled === false
+                          ? "O'chirilgan"
+                          : settings.sellerDomainStatus === "active"
+                          ? "Faol (Ulangan)"
+                          : settings.sellerDomainStatus === "failed"
+                          ? "DNS topilmadi"
+                          : "DNS kutilmoqda"}
+                      </span>
+                    )}
+                  </div>
+
+                  {settings && (() => {
+                    const currentDomain = String(settings.sellerDomain ?? DEFAULT_SELLER_DOMAIN);
+                    const normalizedPreview = currentDomain.trim().toLowerCase();
+                    const validationPreview = normalizedPreview
+                      ? validateSellerPortalDomainInput(normalizedPreview)
+                      : { ok: true as const, domain: null };
+                    const guide =
+                      settings.sellerDomainDnsGuide &&
+                      settings.sellerDomainDnsGuide.domain === normalizedPreview
+                        ? settings.sellerDomainDnsGuide
+                        : normalizedPreview && validationPreview.ok && validationPreview.domain
+                        ? buildEskizDnsRecords(
+                            validationPreview.domain,
+                            settings.sellerDomainVerificationToken || null,
+                            dnsConfig
+                          )
+                        : null;
+
+                    return (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={settings.sellerDomainEnabled !== false}
+                              onChange={(e) =>
+                                setSettings({ ...settings, sellerDomainEnabled: e.target.checked })
+                              }
+                              className="rounded border-slate-300"
+                            />
+                            <span>Seller domeni yoqilgan</span>
+                          </label>
+                          {normalizedPreview !== DEFAULT_SELLER_DOMAIN && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSettings({
+                                  ...settings,
+                                  sellerDomain: DEFAULT_SELLER_DOMAIN,
+                                  sellerDomainEnabled: true,
+                                })
+                              }
+                              className="text-[11px] font-semibold text-[#5B2E10] hover:underline cursor-pointer"
+                            >
+                              Standart: {DEFAULT_SELLER_DOMAIN}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Seller / Hamkor Domeni
+                            </label>
+                            <input
+                              type="text"
+                              value={currentDomain}
+                              onChange={(e) =>
+                                setSettings({ ...settings, sellerDomain: e.target.value })
+                              }
+                              placeholder="seller.sweetmarket.uz"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                            />
+                            {!validationPreview.ok && (
+                              <p className="text-[11px] text-rose-600 mt-1">
+                                {validationPreview.error}
+                              </p>
+                            )}
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Domenda ochiladigan sahifa
+                            </label>
+                            <select
+                              value={settings.sellerDomainTargetMode || "apply"}
+                              onChange={(e) =>
+                                setSettings({
+                                  ...settings,
+                                  sellerDomainTargetMode: e.target.value,
+                                })
+                              }
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold"
+                            >
+                              <option value="apply">
+                                Seller bo&apos;lish arizasi sahifasi (/hamkor-bolish)
+                              </option>
+                              <option value="directory">
+                                Hamkorlar va Kabinetga kirish (/partner)
+                              </option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {(sellerDomainVerification?.diagnosticUz || settings.sellerDomainLastError) && (
+                          <div
+                            className={`p-2.5 rounded-lg border text-[11px] font-medium ${
+                              (sellerDomainVerification?.status || settings.sellerDomainStatus) ===
+                              "active"
+                                ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                : (sellerDomainVerification?.status ||
+                                    settings.sellerDomainStatus) === "failed"
+                                ? "bg-rose-50 border-rose-200 text-rose-800"
+                                : "bg-amber-50 border-amber-200 text-amber-900"
+                            }`}
+                          >
+                            {sellerDomainVerification?.diagnosticUz || settings.sellerDomainLastError}
+                          </div>
+                        )}
+
+                        {guide && (
+                          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-slate-800">
+                                Eskiz.uz DNS yozuvlari ({guide.rootDomain} → {guide.subdomainLabel})
+                              </span>
+                              <a
+                                href={`https://${guide.domain}/`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] font-semibold text-[#5B2E10] hover:underline inline-flex items-center gap-1"
+                              >
+                                <span>https://{guide.domain}/</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            </div>
+
+                            <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                              <table className="w-full text-left text-[11px]">
+                                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                                  <tr>
+                                    <th className="px-2.5 py-1.5 font-semibold">Turi</th>
+                                    <th className="px-2.5 py-1.5 font-semibold">Host</th>
+                                    <th className="px-2.5 py-1.5 font-semibold">Qiymat</th>
+                                    <th className="px-2.5 py-1.5 font-semibold text-right">Nusxa</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {guide.records.map((rec: any, rIdx: number) => (
+                                    <tr key={`${rec.type}-${rec.host}-${rIdx}`}>
+                                      <td className="px-2.5 py-1.5">
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">
+                                          {rec.type}
+                                        </span>
+                                      </td>
+                                      <td className="px-2.5 py-1.5 font-mono font-semibold text-slate-800">
+                                        {rec.host}
+                                      </td>
+                                      <td className="px-2.5 py-1.5 font-mono text-slate-700 break-all">
+                                        {rec.value}
+                                      </td>
+                                      <td className="px-2.5 py-1.5 text-right">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            navigator.clipboard?.writeText(rec.value);
+                                            showToast(`${rec.type} qiymati nusxalandi`);
+                                          }}
+                                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Copy className="w-3 h-3" />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+
+                            <p className="text-[10.5px] text-slate-500 leading-relaxed">
+                              Eskiz.uz → Domenlar → <b>{guide.rootDomain}</b> → DNS boshqaruvi bo&apos;limiga
+                              yuqoridagi <b>CNAME</b> yozuvini qo&apos;shing va Vercel Project → Domains
+                              ro&apos;yxatiga <b>{guide.domain}</b> ni biriktiring.
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={isSavingSellerDomain || !validationPreview.ok}
+                            onClick={async () => {
+                              setIsSavingSellerDomain(true);
+                              setSellerDomainVerification(null);
+                              try {
+                                const res = await apiFetch("/api/admin/settings", {
+                                  method: "PATCH",
+                                  body: JSON.stringify({
+                                    sellerDomain: currentDomain.trim(),
+                                    sellerDomainEnabled: settings.sellerDomainEnabled !== false,
+                                    sellerDomainTargetMode:
+                                      settings.sellerDomainTargetMode || "apply",
+                                  }),
+                                });
+                                if (res.settings) setSettings(res.settings);
+                                if (res.dnsConfig) setDnsConfig(res.dnsConfig);
+                                showToast("Seller domeni sozlamalari saqlandi!");
+                              } catch (err: any) {
+                                showToast(err.message);
+                              } finally {
+                                setIsSavingSellerDomain(false);
+                              }
+                            }}
+                            className="px-4 py-2 bg-[#5B2E10] hover:bg-[#4D2409] text-white font-semibold rounded-lg cursor-pointer disabled:opacity-60"
+                          >
+                            {isSavingSellerDomain ? "Saqlanmoqda..." : "Seller Domenini Saqlash"}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={
+                              isVerifyingSellerDomain ||
+                              !normalizedPreview ||
+                              !validationPreview.ok
+                            }
+                            onClick={async () => {
+                              setIsVerifyingSellerDomain(true);
+                              try {
+                                const res = await apiFetch(
+                                  "/api/admin/settings/verify-seller-domain",
+                                  {
+                                    method: "POST",
+                                    body: JSON.stringify({
+                                      sellerDomain: normalizedPreview,
+                                    }),
+                                  }
+                                );
+                                if (res.settings) setSettings(res.settings);
+                                if (res.dnsConfig) setDnsConfig(res.dnsConfig);
+                                if (res.verification) {
+                                  setSellerDomainVerification(res.verification);
+                                }
+                                showToast(
+                                  res.verification?.verified
+                                    ? `${normalizedPreview} DNS faol va ulandi!`
+                                    : res.verification?.diagnosticUz ||
+                                        "DNS yozuvi hali topilmadi"
+                                );
+                              } catch (err: any) {
+                                showToast(err.message);
+                              } finally {
+                                setIsVerifyingSellerDomain(false);
+                              }
+                            }}
+                            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          >
+                            {isVerifyingSellerDomain ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            )}
+                            <span>DNS (Eskiz) ni hozir tekshirish</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
                 {/* TolovGo Unified Payment Gateway & Webhook Security */}
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">

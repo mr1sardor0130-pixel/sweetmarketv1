@@ -105,8 +105,13 @@ import {
 } from "../lib/tolovgo.ts";
 import { sanitizeRestaurant } from "./partnerRoutes.ts";
 import {
+  buildEskizDnsRecords,
+  DEFAULT_SELLER_DOMAIN,
+  normalizeCustomDomain,
   normalizeCustomDomainTargetMode,
+  normalizeSellerPortalTargetMode,
   validateCustomDomainInput,
+  validateSellerPortalDomainInput,
 } from "../lib/customDomain.ts";
 import {
   generateDomainVerificationToken,
@@ -3780,29 +3785,68 @@ export function createAdminRouter() {
     }
   });
 
+  const buildAdminSellerDomainPayload = (
+    row: typeof storeSettings.$inferSelect | null | undefined,
+    dnsConfig = resolveServerDnsTargets()
+  ) => {
+    const sellerDomain = (row?.sellerDomain ?? DEFAULT_SELLER_DOMAIN).trim();
+    const sellerDomainEnabled = row ? row.sellerDomainEnabled !== false : true;
+    const sellerDomainTargetMode = normalizeSellerPortalTargetMode(row?.sellerDomainTargetMode);
+    const sellerDomainStatus = row?.sellerDomainStatus || (sellerDomain ? "pending" : "none");
+    const sellerDomainVerificationToken = row?.sellerDomainVerificationToken || null;
+    const sellerDomainDnsGuide = sellerDomain
+      ? buildEskizDnsRecords(sellerDomain, sellerDomainVerificationToken, dnsConfig)
+      : null;
+
+    return {
+      sellerDomain,
+      sellerDomainEnabled,
+      sellerDomainTargetMode,
+      sellerDomainStatus,
+      sellerDomainVerificationToken,
+      sellerDomainVerifiedAt: row?.sellerDomainVerifiedAt || null,
+      sellerDomainCheckedAt: row?.sellerDomainCheckedAt || null,
+      sellerDomainLastError: row?.sellerDomainLastError || null,
+      sellerDomainDnsGuide,
+    };
+  };
+
   // Store Settings CRUD
   router.get("/settings", async (req, res) => {
     setNoStoreHeaders(res);
     try {
       await ensureDatabaseReady();
       const db = getDb();
-      const row = await getCanonicalStoreSettings(db);
+      let row = await getCanonicalStoreSettings(db);
+      if (row && row.sellerDomain && !row.sellerDomainVerificationToken) {
+        const generatedToken = generateDomainVerificationToken();
+        const patched = await db
+          .update(storeSettings)
+          .set({ sellerDomainVerificationToken: generatedToken })
+          .where(eq(storeSettings.id, row.id))
+          .returning();
+        if (patched[0]) row = patched[0];
+      }
       const legal = resolveLegalDocuments(row);
       const host = req.get("x-forwarded-host") || req.get("host");
       const proto = req.get("x-forwarded-proto") || req.protocol;
       const origin = resolvePublicHttpsOrigin(host, proto);
       const tolovgoSummary = buildAdminTolovGoSummary(row, origin);
+      const dnsConfig = resolveServerDnsTargets();
+      const sellerDomainSummary = buildAdminSellerDomainPayload(row, dnsConfig);
 
       res.json({
         settings: row
           ? {
               ...sanitizeStoreSettingsForClient(row),
               ...tolovgoSummary,
+              ...sellerDomainSummary,
               resolvedPrivacyPolicyText: legal.privacyPolicyText,
               resolvedPublicOfferText: legal.publicOfferText,
             }
           : null,
         legal,
+        dnsConfig,
       });
     } catch (error) {
       console.error("Admin settings get error:", error);
@@ -4013,6 +4057,53 @@ export function createAdminRouter() {
         }
       }
 
+      // Seller Portal Subdomain (e.g. seller.sweetmarket.uz) Settings
+      let sellerDomainChanged = false;
+      if (typeof req.body?.sellerDomainEnabled === "boolean") {
+        patch.sellerDomainEnabled = req.body.sellerDomainEnabled;
+        if (req.body.sellerDomainEnabled !== Boolean(existingRow?.sellerDomainEnabled ?? true)) {
+          sellerDomainChanged = true;
+        }
+      }
+      if (typeof req.body?.sellerDomainTargetMode === "string") {
+        const nextMode = normalizeSellerPortalTargetMode(req.body.sellerDomainTargetMode);
+        patch.sellerDomainTargetMode = nextMode;
+        if (nextMode !== (existingRow?.sellerDomainTargetMode || "apply")) {
+          sellerDomainChanged = true;
+        }
+      }
+      if (req.body?.sellerDomain !== undefined) {
+        const sellerCheck = validateSellerPortalDomainInput(req.body.sellerDomain);
+        if (!sellerCheck.ok) {
+          return res.status(400).json({ error: sellerCheck.error });
+        }
+        const nextDomain = sellerCheck.domain || "";
+        if (nextDomain) {
+          const restCollision = await db
+            .select({ id: restaurants.id, name: restaurants.name })
+            .from(restaurants)
+            .where(eq(restaurants.customDomain, nextDomain))
+            .limit(1);
+          if (restCollision.length > 0) {
+            return res.status(409).json({
+              error: `Bu domen allaqachon "${restCollision[0].name}" hamkoriga biriktirilgan.`,
+            });
+          }
+        }
+        const prevDomain = (existingRow?.sellerDomain || "").trim().toLowerCase();
+        if (nextDomain !== prevDomain) {
+          patch.sellerDomain = nextDomain;
+          patch.sellerDomainStatus = nextDomain ? "pending" : "none";
+          patch.sellerDomainVerificationToken = nextDomain ? generateDomainVerificationToken() : null;
+          patch.sellerDomainVerifiedAt = null;
+          patch.sellerDomainCheckedAt = null;
+          patch.sellerDomainLastError = null;
+          sellerDomainChanged = true;
+        } else if (nextDomain && !existingRow?.sellerDomainVerificationToken) {
+          patch.sellerDomainVerificationToken = generateDomainVerificationToken();
+        }
+      }
+
       let updated;
       if (existingRow) {
         const updatedRows = await db
@@ -4034,14 +4125,20 @@ export function createAdminRouter() {
 
       await logAudit(
         "Admin",
-        tolovgoChanged
+        sellerDomainChanged
+          ? "seller_domain_updated"
+          : tolovgoChanged
           ? "tolovgo_settings_updated"
           : welcomeChanged
           ? "welcome_bonus_settings_updated"
           : "settings_updated",
         "store_settings",
         updated[0].id,
-        tolovgoChanged
+        sellerDomainChanged
+          ? `Seller domeni: ${updated[0].sellerDomain || "o'chirilgan"} (${
+              updated[0].sellerDomainEnabled ? "Faol" : "O'chiq"
+            }, rejim: ${updated[0].sellerDomainTargetMode})`
+          : tolovgoChanged
           ? `TolovGo webhook domain: ${updated[0].tolovgoWebhookDomain}`
           : welcomeChanged
           ? `Xush kelibsiz bonusi: ${updated[0].welcomeBonusEnabled ? "Yoqilgan" : "O'chirilgan"} (${Number(
@@ -4054,18 +4151,100 @@ export function createAdminRouter() {
       const proto = req.get("x-forwarded-proto") || req.protocol;
       const origin = resolvePublicHttpsOrigin(host, proto);
       const tolovgoSummary = buildAdminTolovGoSummary(updated[0], origin);
+      const dnsConfig = resolveServerDnsTargets();
+      const sellerDomainSummary = buildAdminSellerDomainPayload(updated[0], dnsConfig);
       res.json({
         settings: {
           ...sanitizeStoreSettingsForClient(updated[0]),
           ...tolovgoSummary,
+          ...sellerDomainSummary,
           resolvedPrivacyPolicyText: legal.privacyPolicyText,
           resolvedPublicOfferText: legal.publicOfferText,
         },
         legal,
+        dnsConfig,
       });
     } catch (error) {
       console.error("Admin settings update error:", error);
       res.status(500).json({ error: "Sozlamalarni saqlab bo'lmadi." });
+    }
+  });
+
+  // Verify Seller Portal domain DNS (Eskiz CNAME / A / TXT check)
+  router.post("/settings/verify-seller-domain", async (req, res) => {
+    setNoStoreHeaders(res);
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const existingRow = await getCanonicalStoreSettings(db);
+      if (!existingRow) {
+        return res.status(404).json({ error: "Sozlamalar topilmadi." });
+      }
+      const targetDomain = normalizeCustomDomain(
+        req.body?.sellerDomain !== undefined ? req.body.sellerDomain : existingRow.sellerDomain || DEFAULT_SELLER_DOMAIN
+      );
+      if (!targetDomain) {
+        return res.status(400).json({
+          error: "Avval Seller domenini kiriting (masalan: seller.sweetmarket.uz).",
+        });
+      }
+      const sellerCheck = validateSellerPortalDomainInput(targetDomain);
+      if (!sellerCheck.ok || !sellerCheck.domain) {
+        return res.status(400).json({
+          error: sellerCheck.ok ? "Seller domeni bo'sh bo'lmasligi kerak." : sellerCheck.error,
+        });
+      }
+
+      const token = existingRow.sellerDomainVerificationToken || generateDomainVerificationToken();
+      const dnsConfig = resolveServerDnsTargets();
+      const verification = await verifyCustomDomainDns(sellerCheck.domain, token);
+
+      const updatedRows = await db
+        .update(storeSettings)
+        .set({
+          sellerDomain: sellerCheck.domain,
+          sellerDomainVerificationToken: token,
+          sellerDomainStatus: verification.status,
+          sellerDomainCheckedAt: new Date(),
+          sellerDomainVerifiedAt: verification.verified
+            ? new Date()
+            : existingRow.sellerDomainVerifiedAt || null,
+          sellerDomainLastError: verification.verified ? null : verification.diagnosticUz,
+          updatedAt: new Date(),
+        })
+        .where(eq(storeSettings.id, existingRow.id))
+        .returning();
+
+      const updatedRow = updatedRows[0] || existingRow;
+      await logAudit(
+        "Admin",
+        "seller_domain_verified",
+        "store_settings",
+        updatedRow.id,
+        `${sellerCheck.domain} -> ${verification.status}: ${verification.diagnosticUz}`
+      );
+
+      const legal = resolveLegalDocuments(updatedRow);
+      const host = req.get("x-forwarded-host") || req.get("host");
+      const proto = req.get("x-forwarded-proto") || req.protocol;
+      const origin = resolvePublicHttpsOrigin(host, proto);
+      const tolovgoSummary = buildAdminTolovGoSummary(updatedRow, origin);
+      const sellerDomainSummary = buildAdminSellerDomainPayload(updatedRow, dnsConfig);
+
+      res.json({
+        settings: {
+          ...sanitizeStoreSettingsForClient(updatedRow),
+          ...tolovgoSummary,
+          ...sellerDomainSummary,
+          resolvedPrivacyPolicyText: legal.privacyPolicyText,
+          resolvedPublicOfferText: legal.publicOfferText,
+        },
+        verification,
+        dnsConfig,
+      });
+    } catch (error) {
+      console.error("Verify seller domain error:", error);
+      res.status(500).json({ error: "Seller domeni DNS yozuvini tekshirib bo'lmadi." });
     }
   });
 

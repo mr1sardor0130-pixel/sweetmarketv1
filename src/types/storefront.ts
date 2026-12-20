@@ -67,6 +67,10 @@ export interface StoreSettingsData {
   platformPaused?: boolean;
   platformPauseMessage?: string | null;
   platformPausedAt?: string | null;
+  sellerDomain?: string | null;
+  sellerDomainEnabled?: boolean;
+  sellerDomainTargetMode?: string | null;
+  sellerDomainStatus?: string | null;
 }
 
 export interface PartnerRestaurant {

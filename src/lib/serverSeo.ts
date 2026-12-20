@@ -25,7 +25,12 @@ import {
   resolveAbsoluteSeoUrl,
 } from "./seoClient.ts";
 import { resolvePublicHttpsOrigin } from "./telegram.ts";
-import { isReservedOrPlatformDomain, normalizeCustomDomain } from "./customDomain.ts";
+import {
+  DEFAULT_SELLER_DOMAIN,
+  isReservedOrPlatformDomain,
+  normalizeCustomDomain,
+  normalizeSellerPortalTargetMode,
+} from "./customDomain.ts";
 
 export interface ResolvedServerSeo {
   title: string;
@@ -226,6 +231,9 @@ async function loadPublicSeoCatalogSnapshot() {
             tagline: settingsRow.tagline,
             supportPhone: settingsRow.supportPhone,
             workingHours: settingsRow.workingHours,
+            sellerDomain: settingsRow.sellerDomain,
+            sellerDomainEnabled: settingsRow.sellerDomainEnabled,
+            sellerDomainTargetMode: settingsRow.sellerDomainTargetMode,
           }
         : null,
       categories: catRows.map((c) => ({
@@ -795,7 +803,76 @@ export async function resolveRouteSeoMetadata(
     };
   }
 
-  // 9. Homepage (/): check if accessed from a connected partner custom domain
+  // 9. Homepage (/): check if accessed from Seller Portal subdomain (seller.sweetmarket.uz) or a partner custom domain
+  const sellerDomainEnabled = snapshot.storeSettings
+    ? snapshot.storeSettings.sellerDomainEnabled !== false
+    : true;
+  const configuredSellerHost = normalizeCustomDomain(
+    snapshot.storeSettings?.sellerDomain ?? DEFAULT_SELLER_DOMAIN
+  );
+  if (
+    (lowerPath === "/" || lowerPath === "") &&
+    sellerDomainEnabled &&
+    configuredSellerHost &&
+    normalizedHost === configuredSellerHost
+  ) {
+    const sellerMode = normalizeSellerPortalTargetMode(
+      snapshot.storeSettings?.sellerDomainTargetMode
+    );
+    if (sellerMode === "directory") {
+      const title = clampSeoText(`Hamkor Qandolatxonalar va Kabinetlar | ${storeName}`, 60);
+      const description = clampSeoText(
+        `${storeName} hamkor qandolatxonalari va seller kabinetiga kirish portali.`,
+        160
+      );
+      return {
+        title,
+        description,
+        keywords: `${defaultKeywords}, hamkor kabineti, seller`,
+        canonicalUrl: `${origin}/`,
+        ogType: "website",
+        imageUrl: defaultImage,
+        robots: "index, follow, max-image-preview:large, max-snippet:-1",
+        jsonLd: buildRestaurantsDirectoryJsonLd({
+          restaurants: snapshot.restaurants,
+          storeSettings: snapshot.storeSettings,
+          origin,
+        }),
+      };
+    }
+    const title = clampSeoText(`Hamkor (Seller) bo'lish – Qandolatxonalar | ${storeName}`, 60);
+    const description = clampSeoText(
+      `${storeName} seller hamkori bo'ling: AI tort buyurtmalari, rasmiy QR cheklar va raqamli kabinet orqali savdongizni oshiring.`,
+      160
+    );
+    return {
+      title,
+      description,
+      keywords: `${defaultKeywords}, seller sweetmarket, qandolatxona hamkorlik, SweetMarket hamkor`,
+      canonicalUrl: `${origin}/`,
+      ogType: "website",
+      imageUrl: defaultImage,
+      robots: "index, follow, max-image-preview:large, max-snippet:-1",
+      jsonLd: buildPartnerApplyJsonLd({ storeSettings: snapshot.storeSettings, origin }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: `Hamkor (Seller) bo'lish — ${storeName}`,
+        lead: description,
+        sectionsHtml: `
+          <section>
+            <h2>Sotuvchilar (Sellerlar) uchun imkoniyatlar</h2>
+            <ul>
+              <li>Onlayn vitrina va shaxsiy qandolatxona sahifasi</li>
+              <li>AI Tort dizayn buyurtmalari bo'yicha real mijozlardan so'rovlar</li>
+              <li>Telegram bot va boshqaruv kabineti orqali buyurtmalar qabuli</li>
+              <li>Shaffof komissiya, rasmiy QR cheklar va tezkor hisob-kitob</li>
+            </ul>
+          </section>`,
+      }),
+    };
+  }
+
   if (normalizedHost && !isReservedOrPlatformDomain(normalizedHost)) {
     const customTenant = snapshot.restaurants.find(
       (r) => (r.customDomain || "").toLowerCase() === normalizedHost

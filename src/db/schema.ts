@@ -471,6 +471,14 @@ export const storeSettings = pgTable("store_settings", {
     "Platformada texnik tanaffus (YaTT ga o'tish ishlari olib borilmoqda). Tez orada qaytamiz!"
   ),
   platformPausedAt: timestamp("platform_paused_at"),
+  sellerDomain: text("seller_domain").notNull().default("seller.sweetmarket.uz"),
+  sellerDomainEnabled: boolean("seller_domain_enabled").notNull().default(true),
+  sellerDomainTargetMode: text("seller_domain_target_mode").notNull().default("apply"),
+  sellerDomainStatus: text("seller_domain_status").notNull().default("pending"),
+  sellerDomainVerificationToken: text("seller_domain_verification_token"),
+  sellerDomainVerifiedAt: timestamp("seller_domain_verified_at"),
+  sellerDomainCheckedAt: timestamp("seller_domain_checked_at"),
+  sellerDomainLastError: text("seller_domain_last_error"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 

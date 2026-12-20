@@ -24,9 +24,10 @@ const SPECIALTY_OPTIONS = [
   "Shakarssiz / parhez shirinliklar",
 ];
 
-export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
-  onBackToMarket,
-}) => {
+export const PartnerApplyPage: React.FC<{
+  onBackToMarket?: () => void;
+  sellerDomainMode?: boolean;
+}> = ({ onBackToMarket, sellerDomainMode = false }) => {
   const [partnerCategory, setPartnerCategory] = useState<"Pishiriqchi" | "Restoran" | "Sexchi">(
     "Pishiriqchi"
   );
@@ -61,21 +62,23 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
   } | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
 
-  // Dynamic SEO Head Sync for /hamkor-bolish
+  // Dynamic SEO Head Sync for /hamkor-bolish or seller.sweetmarket.uz
   useEffect(() => {
     void import("../lib/seoClient").then(({ applyPageSeo, buildPartnerApplyJsonLd }) => {
       applyPageSeo({
-        title: "Hamkor bo'lish – Qandolatxonalar | SweetMarket",
+        title: sellerDomainMode
+          ? "Hamkor (Seller) bo'lish – Qandolatxonalar | SweetMarket"
+          : "Hamkor bo'lish – Qandolatxonalar | SweetMarket",
         description:
           "SweetMarket hamkori bo'ling: AI tort buyurtmalari, rasmiy QR cheklar va bepul raqamli kabinet orqali savdongizni oshiring.",
-        canonicalPath: "/hamkor-bolish",
+        canonicalPath: sellerDomainMode ? "/" : "/hamkor-bolish",
         keywords:
-          "SweetMarket hamkorlik, qandolatxona hamkor, pishiriqchilar, restoranlar, qandolat sexi, AI tort buyurtma",
+          "SweetMarket hamkorlik, seller sweetmarket, qandolatxona hamkor, pishiriqchilar, restoranlar, qandolat sexi, AI tort buyurtma",
         ogType: "website",
         jsonLd: buildPartnerApplyJsonLd({}),
       });
     });
-  }, []);
+  }, [sellerDomainMode]);
 
   const toggleSpecialty = (item: string) => {
     setSpecialties((prev) =>
@@ -150,9 +153,9 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
       <header className="sticky top-0 z-30 border-b border-[#E6DCD0] bg-[#FAF6F0]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
           <a
-            href="/"
+            href={sellerDomainMode ? "https://www.sweetmarket.uz/" : "/"}
             onClick={(e) => {
-              if (onBackToMarket) {
+              if (!sellerDomainMode && onBackToMarket) {
                 e.preventDefault();
                 onBackToMarket();
               }
@@ -172,7 +175,7 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
                 SweetMarket
               </span>
               <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8E735E]">
-                Hamkorlik Platformasi
+                {sellerDomainMode ? "Seller & Hamkor Portali" : "Hamkorlik Platformasi"}
               </span>
             </div>
           </a>
@@ -191,9 +194,9 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
 
           <div className="flex items-center gap-2.5">
             <a
-              href="/"
+              href={sellerDomainMode ? "https://www.sweetmarket.uz/" : "/"}
               onClick={(e) => {
-                if (onBackToMarket) {
+                if (!sellerDomainMode && onBackToMarket) {
                   e.preventDefault();
                   onBackToMarket();
                 }
@@ -201,7 +204,7 @@ export const PartnerApplyPage: React.FC<{ onBackToMarket?: () => void }> = ({
               className="hidden items-center gap-1.5 rounded-xl border border-[#DFD3C5] bg-white px-3.5 py-2 text-xs font-bold text-[#4B2510] hover:bg-[#F5EFE6] sm:inline-flex"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Bozorga qaytish
+              {sellerDomainMode ? "SweetMarket Bozor" : "Bozorga qaytish"}
             </a>
             <button
               type="button"

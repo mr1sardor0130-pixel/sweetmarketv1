@@ -43,7 +43,12 @@ import {
 import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
 import { encryptField } from "../lib/cryptoField.ts";
 import { buildOfficialReceiptData } from "../lib/receiptBuilder.ts";
-import { isReservedOrPlatformDomain, normalizeCustomDomain } from "../lib/customDomain.ts";
+import {
+  DEFAULT_SELLER_DOMAIN,
+  isReservedOrPlatformDomain,
+  normalizeCustomDomain,
+  normalizeSellerPortalTargetMode,
+} from "../lib/customDomain.ts";
 import {
   matchesGiftAudience,
   normalizeSingleRecipient,
@@ -701,7 +706,28 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
     });
   });
 
-  // Resolve active custom domain tenant strictly from request Host / X-Forwarded-Host header
+  const resolveSellerPortalMatch = (
+    host: string | null,
+    settingsRow?: {
+      sellerDomain?: string | null;
+      sellerDomainEnabled?: boolean | null;
+      sellerDomainTargetMode?: string | null;
+      sellerDomainStatus?: string | null;
+    } | null
+  ) => {
+    const enabled = settingsRow ? settingsRow.sellerDomainEnabled !== false : true;
+    const configured = normalizeCustomDomain(
+      settingsRow ? settingsRow.sellerDomain : DEFAULT_SELLER_DOMAIN
+    );
+    if (!enabled || !host || !configured || host !== configured) return null;
+    return {
+      domain: configured,
+      targetMode: normalizeSellerPortalTargetMode(settingsRow?.sellerDomainTargetMode),
+      status: settingsRow?.sellerDomainStatus || "pending",
+    };
+  };
+
+  // Resolve active custom domain tenant or Seller Portal domain from Host / X-Forwarded-Host header
   app.get("/api/tenant/resolve", async (req, res) => {
     setNoStoreHeaders(res);
     try {
@@ -709,13 +735,47 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         .split(",")[0]
         .trim();
       const host = normalizeCustomDomain(rawHost);
-      if (!host || isReservedOrPlatformDomain(host)) {
-        return res.json({ customDomainMatched: false, host: host || null, tenant: null });
+      if (!host) {
+        return res.json({
+          customDomainMatched: false,
+          sellerPortalMatched: false,
+          host: null,
+          tenant: null,
+          sellerPortal: null,
+        });
       }
-      if (!isDatabaseConfigured() || !(await ensureDatabaseReady())) {
-        return res.json({ customDomainMatched: false, host, tenant: null });
+      const dbReady = isDatabaseConfigured() && (await ensureDatabaseReady());
+      if (!dbReady) {
+        const fallbackSeller = resolveSellerPortalMatch(host, null);
+        return res.json({
+          customDomainMatched: false,
+          sellerPortalMatched: Boolean(fallbackSeller),
+          host,
+          tenant: null,
+          sellerPortal: fallbackSeller,
+        });
       }
       const db = getDb();
+      const canonicalSettings = await getCanonicalStoreSettings(db);
+      const sellerPortal = resolveSellerPortalMatch(host, canonicalSettings);
+      if (sellerPortal) {
+        return res.json({
+          customDomainMatched: false,
+          sellerPortalMatched: true,
+          host,
+          tenant: null,
+          sellerPortal,
+        });
+      }
+      if (isReservedOrPlatformDomain(host)) {
+        return res.json({
+          customDomainMatched: false,
+          sellerPortalMatched: false,
+          host,
+          tenant: null,
+          sellerPortal: null,
+        });
+      }
       const matched = await db
         .select({
           id: restaurants.id,
@@ -740,16 +800,30 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         .limit(1);
 
       if (!matched.length) {
-        return res.json({ customDomainMatched: false, host, tenant: null });
+        return res.json({
+          customDomainMatched: false,
+          sellerPortalMatched: false,
+          host,
+          tenant: null,
+          sellerPortal: null,
+        });
       }
       return res.json({
         customDomainMatched: true,
+        sellerPortalMatched: false,
         host,
         tenant: matched[0],
+        sellerPortal: null,
       });
     } catch (error) {
       console.error("Tenant resolve error:", error);
-      return res.json({ customDomainMatched: false, host: null, tenant: null });
+      return res.json({
+        customDomainMatched: false,
+        sellerPortalMatched: false,
+        host: null,
+        tenant: null,
+        sellerPortal: null,
+      });
     }
   });
 
@@ -760,8 +834,13 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       await tryAutoSetupWebhook(req);
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       const imageProvider = detectImageProvider();
+      const rawBootstrapHost = String(req.get("x-forwarded-host") || req.get("host") || "")
+        .split(",")[0]
+        .trim();
+      const normalizedBootstrapHost = normalizeCustomDomain(rawBootstrapHost);
 
       if (!dbReady) {
+        const offlineSellerPortal = resolveSellerPortalMatch(normalizedBootstrapHost, null);
         return res.json({
           dbConnected: false,
           blobConfigured: isBlobConfigured(),
@@ -769,6 +848,8 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
           imageAiConfigured: Boolean(imageProvider),
           imageProvider,
           botUsername: getTelegramBotUsername() || null,
+          customDomainTenant: null,
+          sellerPortalConfig: offlineSellerPortal,
           products: [],
           categories: [],
           banners: [],
@@ -993,14 +1074,16 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         .orderBy(desc(reviews.createdAt))
         .limit(80);
 
-      const rawReqHost = String(req.get("x-forwarded-host") || req.get("host") || "")
-        .split(",")[0]
-        .trim();
-      const normalizedReqHost = normalizeCustomDomain(rawReqHost);
+      const sellerPortalConfig = resolveSellerPortalMatch(
+        normalizedBootstrapHost,
+        canonicalStoreSettings
+      );
       const customDomainTenant =
-        normalizedReqHost && !isReservedOrPlatformDomain(normalizedReqHost)
+        !sellerPortalConfig &&
+        normalizedBootstrapHost &&
+        !isReservedOrPlatformDomain(normalizedBootstrapHost)
           ? activeRestaurants.find(
-              (r) => (r.customDomain || "").toLowerCase() === normalizedReqHost
+              (r) => (r.customDomain || "").toLowerCase() === normalizedBootstrapHost
             ) || null
           : null;
 
@@ -1012,6 +1095,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         imageAiConfigured: Boolean(imageProvider),
         imageProvider,
         botUsername: getTelegramBotUsername() || null,
+        sellerPortalConfig,
         customDomainTenant: customDomainTenant
           ? {
               id: customDomainTenant.id,

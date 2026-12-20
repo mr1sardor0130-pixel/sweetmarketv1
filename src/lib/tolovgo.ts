@@ -222,12 +222,17 @@ export function sanitizeStoreSettingsForClient<T extends Record<string, any> | n
   row: T
 ): Omit<
   NonNullable<T>,
-  "tolovgoApiKeyEncrypted" | "tolovgoSecretKeyEncrypted"
+  | "tolovgoApiKeyEncrypted"
+  | "tolovgoSecretKeyEncrypted"
+  | "sellerDomainVerificationToken"
+  | "sellerDomainLastError"
 > | null {
   if (!row) return null;
   const {
     tolovgoApiKeyEncrypted: _apiEnc,
     tolovgoSecretKeyEncrypted: _secEnc,
+    sellerDomainVerificationToken: _sellerTok,
+    sellerDomainLastError: _sellerErr,
     ...safe
   } = row as Record<string, any>;
   return safe as any;

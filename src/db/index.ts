@@ -905,6 +905,14 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_paused BOOLEAN NOT NULL DEFAULT FALSE`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_pause_message TEXT DEFAULT 'Platformada texnik tanaffus (YaTT ga o''tish ishlari olib borilmoqda). Tez orada qaytamiz!'`;
     await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS platform_paused_at TIMESTAMP`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain TEXT NOT NULL DEFAULT 'seller.sweetmarket.uz'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_target_mode TEXT NOT NULL DEFAULT 'apply'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_status TEXT NOT NULL DEFAULT 'pending'`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_verification_token TEXT`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_verified_at TIMESTAMP`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_checked_at TIMESTAMP`;
+    await sql`ALTER TABLE store_settings ADD COLUMN IF NOT EXISTS seller_domain_last_error TEXT`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS media_files (

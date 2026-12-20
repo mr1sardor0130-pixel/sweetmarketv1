@@ -257,6 +257,13 @@ function isKabinetLocation(): boolean {
   return p === "/kabinet" || p === "/login";
 }
 
+function isDefaultSellerDomainRoot(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname.toLowerCase();
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  return host === "seller.sweetmarket.uz" && path === "/";
+}
+
 function isPartnerApplyLocation(): boolean {
   if (typeof window === "undefined") return false;
   const p = window.location.pathname.replace(/\/+$/, "");
@@ -345,7 +352,9 @@ export default function App() {
   const [isTeamMode, setIsTeamMode] = useState<boolean>(isTeamLocation);
   const [isGroupMode, setIsGroupMode] = useState<boolean>(isGroupLocation);
   const [groupUsername, setGroupUsername] = useState<string | null>(getGroupUsernameFromLocation);
-  const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(isPartnerApplyLocation);
+  const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(
+    () => isPartnerApplyLocation() || isDefaultSellerDomainRoot()
+  );
   const [legalRoute, setLegalRoute] = useState<LegalDocKind | null>(getLegalDocFromLocation);
   const [partnerSlug, setPartnerSlug] = useState<string | null>(getPartnerSlugFromLocation);
   const [activeTab, setActiveTab] = useState<string>(() =>
@@ -364,6 +373,16 @@ export default function App() {
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
   const [dbConnected, setDbConnected] = useState<boolean>(true);
   const [lockdownIncident, setLockdownIncident] = useState<SecurityIncidentClientPayload | null>(null);
+  const [sellerPortalDomain, setSellerPortalDomain] = useState<{
+    domain: string;
+    targetMode: string;
+    status: string;
+  } | null>(() =>
+    typeof window !== "undefined" &&
+    window.location.hostname.toLowerCase() === "seller.sweetmarket.uz"
+      ? { domain: "seller.sweetmarket.uz", targetMode: "apply", status: "pending" }
+      : null
+  );
   const [customDomainTenant, setCustomDomainTenant] = useState<{
     id: number;
     slug: string;
@@ -615,12 +634,18 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
+      const pathNow =
+        typeof window !== "undefined"
+          ? window.location.pathname.replace(/\/+$/, "").toLowerCase() || "/"
+          : "/";
       const nextAdmin = isAdminLocation();
       const nextMarketing = isMarketingLocation();
       const nextTeam = isTeamLocation();
       const nextGroup = isGroupLocation();
       const nextGroupUser = getGroupUsernameFromLocation();
-      const nextPartnerApply = isPartnerApplyLocation();
+      const nextPartnerApply =
+        isPartnerApplyLocation() ||
+        Boolean(sellerPortalDomain && sellerPortalDomain.targetMode !== "directory" && pathNow === "/");
       const nextLegal = getLegalDocFromLocation();
       const nextPartner = getPartnerSlugFromLocation();
       setIsAdminMode(nextAdmin);
@@ -666,6 +691,10 @@ export default function App() {
             });
             setActiveTab("store_portfolio");
           }
+        } else if (sellerPortalDomain && sellerPortalDomain.targetMode === "directory" && pathNow === "/") {
+          setDetailProductId(null);
+          setPortfolioTarget(null);
+          setActiveTab("restaurants");
         } else {
           setDetailProductId(null);
           setPortfolioTarget(null);
@@ -689,7 +718,7 @@ export default function App() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [productsList, restaurantsList, categoriesList, customDomainTenant]);
+  }, [productsList, restaurantsList, categoriesList, customDomainTenant, sellerPortalDomain]);
 
   const openAdminPanel = () => {
     if (typeof window !== "undefined") {
@@ -1248,20 +1277,40 @@ export default function App() {
         setRestaurantsList(data.restaurants);
       }
 
+      const pathNow =
+        typeof window !== "undefined"
+          ? window.location.pathname.replace(/\/+$/, "").toLowerCase() || "/"
+          : "/";
+      const onReservedSellerRoute =
+        isAdminLocation() ||
+        isMarketingLocation() ||
+        isTeamLocation() ||
+        isGroupLocation() ||
+        Boolean(getLegalDocFromLocation()) ||
+        Boolean(getPartnerSlugFromLocation());
+
+      if (data.sellerPortalConfig && data.sellerPortalConfig.domain) {
+        setSellerPortalDomain(data.sellerPortalConfig);
+        if (!onReservedSellerRoute && pathNow === "/") {
+          if (data.sellerPortalConfig.targetMode === "directory") {
+            setIsPartnerApplyRoute(false);
+            setActiveTab("restaurants");
+          } else {
+            setIsPartnerApplyRoute(true);
+          }
+        }
+      } else {
+        setSellerPortalDomain(null);
+        if (!isPartnerApplyLocation()) {
+          setIsPartnerApplyRoute(false);
+        }
+      }
+
       if (data.customDomainTenant && data.customDomainTenant.slug) {
         const tenant = data.customDomainTenant;
         setCustomDomainTenant(tenant);
-        const pathNow =
-          typeof window !== "undefined"
-            ? window.location.pathname.replace(/\/+$/, "").toLowerCase() || "/"
-            : "/";
         const onReservedRoute =
-          isAdminLocation() ||
-          isMarketingLocation() ||
-          isTeamLocation() ||
-          isGroupLocation() ||
-          isPartnerApplyLocation() ||
-          Boolean(getLegalDocFromLocation());
+          onReservedSellerRoute || isPartnerApplyLocation();
         if (!onReservedRoute) {
           if (isKabinetLocation()) {
             setPartnerSlug(tenant.slug);
@@ -4080,7 +4129,10 @@ export default function App() {
     return (
       <>
         {gmpQuotaBanner}
-        <PartnerApplyPage onBackToMarket={exitSubPage} />
+        <PartnerApplyPage
+          sellerDomainMode={Boolean(sellerPortalDomain)}
+          onBackToMarket={exitSubPage}
+        />
       </>
     );
   }
