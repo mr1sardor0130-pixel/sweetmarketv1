@@ -124,3 +124,73 @@ export function applySecurityHeaders(_req: Request, res: Response, next: NextFun
   res.setHeader("Permissions-Policy", "camera=(), microphone=()");
   next();
 }
+
+/**
+ * Validates that an outbound URL is strictly HTTPS, contains no embedded credentials,
+ * and does not target loopback, link-local, metadata, private RFC1918, CGNAT, or IPv6-local hosts.
+ */
+export function isSafeExternalHttpsUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return false;
+    if (u.username || u.password) return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host) return false;
+
+    if (
+      host === "localhost" ||
+      host === "ip6-localhost" ||
+      host === "ip6-loopback" ||
+      host === "::1" ||
+      host === "::" ||
+      host === "0.0.0.0" ||
+      host.startsWith("::ffff:") ||
+      host.startsWith("fe80:") ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host.endsWith(".localhost")
+    ) {
+      return false;
+    }
+
+    // Block obfuscated single-integer, hex, or octal IPv4 forms (e.g., 2130706433, 0x7f000001)
+    if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
+      return false;
+    }
+
+    const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (ipv4Match) {
+      const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+      if (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 100 && b >= 64 && b <= 127) ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        (a === 198 && (b === 18 || b === 19)) ||
+        a >= 224
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function validateStrongPasswordPolicy(password: unknown): string | null {
+  if (typeof password !== "string") return "Parol kiritilishi shart.";
+  if (password.length < 8) return "Parol kamida 8 ta belgidan iborat bo'lishi kerak.";
+  if (password.length > 128) return "Parol 128 ta belgidan oshmasligi kerak.";
+  if (!/[a-zA-Z]/.test(password) || !/\d/.test(password)) {
+    return "Parolda kamida bitta harf va bitta raqam bo'lishi kerak.";
+  }
+  return null;
+}
+

@@ -142,7 +142,7 @@ export const PartnerApplyPage: React.FC<{
     if (token) {
       setAuthToken(token);
       try {
-        window.localStorage.setItem("sweetmarket_auth_token", token);
+        window.localStorage.removeItem("sweetmarket_auth_token");
       } catch {
         // Ignore storage errors
       }
@@ -163,20 +163,17 @@ export const PartnerApplyPage: React.FC<{
     let cancelled = false;
     const init = async () => {
       try {
-        let savedToken: string | null = null;
         try {
-          savedToken = window.localStorage.getItem("sweetmarket_auth_token");
+          window.localStorage.removeItem("sweetmarket_auth_token");
         } catch {
-          savedToken = null;
+          // Ignore storage errors
         }
-        const headers: Record<string, string> = {};
-        if (savedToken) headers.Authorization = `Bearer ${savedToken}`;
 
-        const res = await fetch("/api/bootstrap", { headers, credentials: "include" });
+        const res = await fetch("/api/bootstrap", { credentials: "include" });
         if (res.ok) {
           const data = await res.json();
           if (!cancelled && data?.user?.telegramId) {
-            applyVerifiedUser(data.user, savedToken, true);
+            applyVerifiedUser(data.user, null, true);
             return;
           }
         }

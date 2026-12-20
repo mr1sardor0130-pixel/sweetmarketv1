@@ -5,6 +5,7 @@ import { aiCakes, auditLogs, mediaFiles, restaurants, users } from "../db/schema
 import { estimateAdvisoryCakePriceAndMatchRestaurant } from "./aiCakeMatcher.ts";
 import { getEnvAdminTelegramIds } from "./auth.ts";
 import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
+import { isSafeExternalHttpsUrl } from "./security.ts";
 import {
   computeBirthdayExtrasSummary,
   GIFT_RECIPIENT_OPTIONS,
@@ -279,8 +280,11 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
             model: rwModel,
           };
         }
-        if (typeof item?.imageURL === "string" && item.imageURL.startsWith("https://")) {
-          const imgFetch = await fetch(item.imageURL, { signal: AbortSignal.timeout(25000) });
+        if (typeof item?.imageURL === "string" && isSafeExternalHttpsUrl(item.imageURL)) {
+          const imgFetch = await fetch(item.imageURL, {
+            redirect: "error",
+            signal: AbortSignal.timeout(25000),
+          });
           if (!imgFetch.ok) {
             throw new Error(`Runware rasmni yuklab bo'lmadi (HTTP ${imgFetch.status})`);
           }
@@ -377,10 +381,13 @@ export async function generateAiCakeAndSave(params: GenerateAiCakeParams) {
         });
         const falJson: any = await falRes.json().catch(() => ({}));
         const imgUrl = falJson?.images?.[0]?.url;
-        if (!falRes.ok || !imgUrl || !String(imgUrl).startsWith("https://")) {
+        if (!falRes.ok || !imgUrl || !isSafeExternalHttpsUrl(String(imgUrl))) {
           throw new Error(falJson?.detail || `fal.ai error (HTTP ${falRes.status})`);
         }
-        const imgFetch = await fetch(imgUrl, { signal: AbortSignal.timeout(25000) });
+        const imgFetch = await fetch(imgUrl, {
+          redirect: "error",
+          signal: AbortSignal.timeout(25000),
+        });
         const buf = await imgFetch.arrayBuffer();
         return {
           base64: Buffer.from(buf).toString("base64"),

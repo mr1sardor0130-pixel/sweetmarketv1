@@ -212,13 +212,15 @@ export default function GroupMemberDashboard({
   onOpenFullTeamPanel,
   onActorChange,
 }: GroupMemberDashboardProps) {
-  const [token, setToken] = useState<string>(() => {
+  const [token, setToken] = useState<string>("");
+
+  useEffect(() => {
     try {
-      return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
     } catch {
-      return "";
+      // ignore
     }
-  });
+  }, []);
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [data, setData] = useState<DashboardPayload | null>(null);
@@ -412,11 +414,6 @@ export default function GroupMemberDashboard({
         return;
       }
       if (json.token) {
-        try {
-          localStorage.setItem(TOKEN_STORAGE_KEY, json.token);
-        } catch {
-          // ignore
-        }
         setToken(json.token);
         await loadDashboard(json.token);
       } else {
@@ -461,11 +458,6 @@ export default function GroupMemberDashboard({
             setTgPolling(false);
             setTgLinkUrl(null);
             if (pollData.token) {
-              try {
-                localStorage.setItem(TOKEN_STORAGE_KEY, pollData.token);
-              } catch {
-                // ignore
-              }
               setToken(pollData.token);
               await loadDashboard(pollData.token);
             } else {

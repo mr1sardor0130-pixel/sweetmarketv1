@@ -39,6 +39,7 @@ import {
   requireAuth,
   setSessionCookie,
   timingSafeStringMatch,
+  verifyCookieOrigin,
 } from "../lib/auth.ts";
 import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
 import { encryptField } from "../lib/cryptoField.ts";
@@ -1778,7 +1779,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       });
     } catch (error: any) {
       console.error("Blob upload failed:", error);
-      res.status(400).json({ error: error.message || "Faylni Blob bazasiga yuklab bo'lmadi." });
+      res.status(400).json({ error: "Faylni yuklab bo'lmadi. Format va hajmni (maks. 8 MB) tekshiring." });
     }
   });
 
@@ -3940,6 +3941,9 @@ MUHIM QOIDALAR:
   app.post("/api/partner-applications", partnerApplyLimiter, optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       setNoStoreHeaders(res);
+      if (req.authSource === "cookie" && !verifyCookieOrigin(req)) {
+        return res.status(403).json({ error: "Xavfsizlik tekshiruvi: so'rov manbasi tasdiqlanmadi." });
+      }
       if (!isDatabaseConfigured()) {
         return res.status(503).json({ error: "Ma'lumotlar bazasi hali ulanmagan." });
       }

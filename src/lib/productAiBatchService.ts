@@ -6,7 +6,7 @@ import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts
 import { mediaFiles } from "../db/schema.ts";
 import { isBlobConfigured, uploadImageToBlob } from "./blob.ts";
 import { normalizeTargetGender, normalizeTargetRecipients } from "./cakeRules.ts";
-import { MAX_MONEY_UZS } from "./security.ts";
+import { isSafeExternalHttpsUrl, MAX_MONEY_UZS } from "./security.ts";
 
 export interface ParsedUzbekCaptionResult {
   name: string;
@@ -87,26 +87,7 @@ function roundToThousand(val: number): number {
 }
 
 function isAllowedRemoteAssetUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    if (u.protocol !== "https:") return false;
-    const host = u.hostname.toLowerCase();
-    if (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "0.0.0.0" ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      host.endsWith(".local") ||
-      host.endsWith(".internal")
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  return isSafeExternalHttpsUrl(url);
 }
 
 async function loadImageInputToBuffer(params: {
@@ -135,8 +116,14 @@ async function loadImageInputToBuffer(params: {
 
   if (cleanUrl.startsWith("/src/assets/") || cleanUrl.startsWith("/assets/")) {
     const rel = cleanUrl.replace(/^\/+/, "");
+    const allowedRoots = [
+      path.resolve(process.cwd(), "src", "assets"),
+      path.resolve(process.cwd(), "public", "assets"),
+      path.resolve(process.cwd(), "dist", "assets"),
+    ];
     const absPath = path.resolve(process.cwd(), rel);
-    if (!absPath.startsWith(process.cwd())) return null;
+    const inAllowedDir = allowedRoots.some((root) => absPath.startsWith(root + path.sep));
+    if (!inAllowedDir) return null;
     try {
       const buf = await fs.readFile(absPath);
       const ext = absPath.toLowerCase().endsWith(".png")
@@ -152,7 +139,10 @@ async function loadImageInputToBuffer(params: {
 
   if (cleanUrl.startsWith("https://") && isAllowedRemoteAssetUrl(cleanUrl)) {
     try {
-      const res = await fetch(cleanUrl, { signal: AbortSignal.timeout(15000) });
+      const res = await fetch(cleanUrl, {
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+      });
       if (!res.ok) return null;
       const buf = Buffer.from(await res.arrayBuffer());
       if (!buf.length || buf.length > 8 * 1024 * 1024) return null;
@@ -817,7 +807,7 @@ export async function polishProductPhotoStudio(params: {
           return { base64: item.imageBase64Data, mime: "image/jpeg", model: rwModel };
         }
         if (typeof item?.imageURL === "string" && isAllowedRemoteAssetUrl(item.imageURL)) {
-          const r = await fetch(item.imageURL, { signal: AbortSignal.timeout(20000) });
+          const r = await fetch(item.imageURL, { redirect: "error", signal: AbortSignal.timeout(20000) });
           const b = Buffer.from(await r.arrayBuffer());
           return { base64: b.toString("base64"), mime: "image/jpeg", model: rwModel };
         }
@@ -874,7 +864,7 @@ export async function polishProductPhotoStudio(params: {
         if (!res.ok || !imgUrl || !isAllowedRemoteAssetUrl(String(imgUrl))) {
           throw new Error(json?.detail || `fal.ai HTTP ${res.status}`);
         }
-        const dl = await fetch(imgUrl, { signal: AbortSignal.timeout(25000) });
+        const dl = await fetch(imgUrl, { redirect: "error", signal: AbortSignal.timeout(25000) });
         const b = Buffer.from(await dl.arrayBuffer());
         return { base64: b.toString("base64"), mime: "image/png", model: "fal-ai/flux/schnell" };
       },

@@ -76,14 +76,15 @@ export default function MarketingPanel({
   onOpenAdmin,
   initialStorefrontToken,
 }: MarketingPanelProps) {
-  const [token, setToken] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
+  const [token, setToken] = useState<string | null>(null);
+
+  useEffect(() => {
     try {
-      return window.localStorage.getItem(MARKETING_TOKEN_KEY);
+      window.localStorage.removeItem(MARKETING_TOKEN_KEY);
     } catch {
-      return null;
+      // ignore storage errors
     }
-  });
+  }, []);
 
   const [authStatus, setAuthStatus] = useState<any>(null);
   const [authenticated, setAuthenticated] = useState(false);
@@ -200,8 +201,7 @@ export default function MarketingPanel({
     setToken(nextToken);
     if (typeof window === "undefined") return;
     try {
-      if (nextToken) window.localStorage.setItem(MARKETING_TOKEN_KEY, nextToken);
-      else window.localStorage.removeItem(MARKETING_TOKEN_KEY);
+      window.localStorage.removeItem(MARKETING_TOKEN_KEY);
     } catch {
       // ignore storage errors
     }

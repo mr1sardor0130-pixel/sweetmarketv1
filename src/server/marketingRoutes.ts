@@ -57,6 +57,7 @@ import {
   MAX_MONEY_UZS,
   parseStrictInt,
   setNoStoreHeaders,
+  validateStrongPasswordPolicy,
 } from "../lib/security.ts";
 import {
   escapeTelegramHtml,
@@ -1849,8 +1850,9 @@ export function createMarketingRouter() {
       if (rawUsername && rawUsername.length < 3) {
         return res.status(400).json({ error: "Login kamida 3 ta belgidan iborat bo'lishi kerak." });
       }
-      if (password && password.length < 6) {
-        return res.status(400).json({ error: "Parol kamida 6 ta belgidan iborat bo'lishi kerak." });
+      if (password) {
+        const pwdErr = validateStrongPasswordPolicy(password);
+        if (pwdErr) return res.status(400).json({ error: pwdErr });
       }
 
       if (existingUserId && Number.isInteger(existingUserId)) {
@@ -1888,7 +1890,7 @@ export function createMarketingRouter() {
       const firstName = String(req.body?.firstName || "").trim().slice(0, 60);
       const lastName = typeof req.body?.lastName === "string" ? req.body.lastName.trim().slice(0, 60) || null : null;
       if (!firstName || !rawUsername || !password) {
-        return res.status(400).json({ error: "Ism, login va kamida 6 belgili parolni kiriting." });
+        return res.status(400).json({ error: "Ism, login va kuchli parolni (kamida 8 belgi, harf va raqam) kiriting." });
       }
 
       const inserted = await db
@@ -1952,7 +1954,8 @@ export function createMarketingRouter() {
         patch.staffUsername = cleanU;
       }
       if (typeof req.body?.password === "string" && req.body.password.length > 0) {
-        if (req.body.password.length < 6) return res.status(400).json({ error: "Parol kamida 6 ta belgi bo'lishi kerak." });
+        const pwdErr = validateStrongPasswordPolicy(req.body.password);
+        if (pwdErr) return res.status(400).json({ error: pwdErr });
         patch.staffPasswordHash = hashPassword(req.body.password);
       }
 
