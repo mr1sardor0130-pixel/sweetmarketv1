@@ -103,6 +103,7 @@ export async function ensureAdminCredentialSchema(): Promise<void> {
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     )
   `;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS label TEXT NOT NULL DEFAULT 'Primary Admin'`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS password_hash TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`;
@@ -114,6 +115,26 @@ export async function ensureAdminCredentialSchema(): Promise<void> {
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_purpose TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_attempts INTEGER NOT NULL DEFAULT 0`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT TRUE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT NOW()`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
+  await sql`ALTER TABLE admin_credentials ALTER COLUMN password_hash DROP NOT NULL`.catch(() => {});
+  await sql`ALTER TABLE admin_credentials ALTER COLUMN label SET DEFAULT 'Primary Admin'`.catch(() => {});
+  await sql`ALTER TABLE admin_credentials ALTER COLUMN created_at SET DEFAULT NOW()`.catch(() => {});
+  await sql`ALTER TABLE admin_credentials ALTER COLUMN updated_at SET DEFAULT NOW()`.catch(() => {});
+  await sql`UPDATE admin_credentials SET is_totp_enabled = FALSE WHERE is_totp_enabled IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET login_otp_enabled = FALSE WHERE login_otp_enabled IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET login_otp_method = 'totp' WHERE login_otp_method IS NULL OR login_otp_method = ''`.catch(() => {});
+  await sql`UPDATE admin_credentials SET action_otp_attempts = 0 WHERE action_otp_attempts IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET is_master_admin = TRUE WHERE is_master_admin IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET label = 'Primary Admin' WHERE label IS NULL OR label = ''`.catch(() => {});
+  await sql`UPDATE admin_credentials SET updated_at = NOW() WHERE updated_at IS NULL`.catch(() => {});
+  await sql`
+    SELECT setval(
+      pg_get_serial_sequence('admin_credentials', 'id'),
+      COALESCE((SELECT MAX(id) FROM admin_credentials), 0) + 1,
+      false
+    )
+  `.catch(() => {});
 }
 
 export async function ensureStoreSettingsPauseSchema(): Promise<void> {
@@ -419,6 +440,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       )
     `;
 
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS label TEXT NOT NULL DEFAULT 'Primary Admin'`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS password_hash TEXT`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`;
@@ -430,6 +452,9 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_purpose TEXT`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_attempts INTEGER NOT NULL DEFAULT 0`;
     await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT TRUE`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT NOW()`;
+    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
+    await sql`ALTER TABLE admin_credentials ALTER COLUMN password_hash DROP NOT NULL`.catch(() => {});
 
     await sql`
       CREATE TABLE IF NOT EXISTS telegram_auth_sessions (
@@ -1092,6 +1117,8 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       )
     `;
     await sql`ALTER TABLE partner_applications ADD COLUMN IF NOT EXISTS partner_category TEXT NOT NULL DEFAULT 'Pishiriqchi'`;
+    await sql`ALTER TABLE partner_applications ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION`;
+    await sql`ALTER TABLE partner_applications ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS api_keys (

@@ -5028,10 +5028,38 @@ export default function AdminPanel({
                             </div>
                             <div>
                               <span className="text-slate-400 block">Manzil & Telegram:</span>
-                              <strong className="text-slate-900">
+                              <strong className="text-slate-900 block">
                                 {app.cityAddress}
                                 {app.telegramUsername ? ` · @${app.telegramUsername}` : ""}
                               </strong>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                {app.telegramId && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-700 text-[10px] font-semibold">
+                                    TG tasdiqlangan
+                                  </span>
+                                )}
+                                {typeof app.latitude === "number" &&
+                                  typeof app.longitude === "number" && (
+                                    <>
+                                      <a
+                                        href={`https://maps.google.com/?q=${app.latitude},${app.longitude}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold hover:bg-emerald-100"
+                                      >
+                                        Google Maps
+                                      </a>
+                                      <a
+                                        href={`https://yandex.uz/maps/?pt=${app.longitude},${app.latitude}&z=16&l=map`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold hover:bg-amber-100"
+                                      >
+                                        Yandex
+                                      </a>
+                                    </>
+                                  )}
+                              </div>
                             </div>
                           </div>
 

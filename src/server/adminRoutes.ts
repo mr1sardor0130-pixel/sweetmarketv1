@@ -11,6 +11,7 @@ import {
   getCanonicalAdminCredential,
   getCanonicalStoreSettings,
   getDb,
+  getSqlClient,
   isDatabaseConfigured,
 } from "../db/index.ts";
 import {
@@ -122,6 +123,7 @@ import {
 import { sendPartnerAccessCardToTelegram } from "../lib/partnerBotAuth.ts";
 import {
   callTelegramBotApi,
+  escapeTelegramHtml,
   getTelegramBotToken,
   getTelegramBotUsername,
   getTelegramWebhookInfo,
@@ -129,6 +131,18 @@ import {
   resolvePublicHttpsOrigin,
   sendTelegramMessage,
 } from "../lib/telegram.ts";
+
+function extractSafePgErrorCode(err: unknown): string | null {
+  if (!err || typeof err !== "object") return null;
+  const e = err as { code?: unknown; cause?: { code?: unknown } };
+  const candidate =
+    typeof e.code === "string"
+      ? e.code
+      : e.cause && typeof e.cause.code === "string"
+      ? e.cause.code
+      : "";
+  return /^[A-Z0-9]{5}$/.test(candidate) ? candidate : null;
+}
 
 function slugify(text: string): string {
   return (
@@ -1307,8 +1321,7 @@ export function createAdminRouter() {
     setNoStoreHeaders(res);
     let stage: "DB_INIT" | "SCHEMA" | "SECRET" | "QR" | "DB_SAVE" | "TELEGRAM" = "DB_INIT";
     try {
-      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      if (!dbReady) {
+      if (!isDatabaseConfigured()) {
         return res.status(503).json({
           error: "Ma'lumotlar bazasi (Neon PostgreSQL) ulanmagan. 2FA kalitini saqlab bo'lmadi.",
         });
@@ -1316,6 +1329,7 @@ export function createAdminRouter() {
       stage = "SCHEMA";
       await ensureAdminCredentialSchema();
       const db = getDb();
+      const sqlClient = getSqlClient();
 
       stage = "SECRET";
       const secret = generateTotpSecret(20);
@@ -1341,21 +1355,69 @@ export function createAdminRouter() {
       }
 
       stage = "DB_SAVE";
-      const existing = await getCanonicalAdminCredential(db);
-      if (existing) {
-        await db
-          .update(adminCredentials)
-          .set({ totpPendingSecret: secret, updatedAt: new Date() })
-          .where(eq(adminCredentials.id, existing.id));
+      let existingId: number | null = null;
+      let hasActiveTotp = false;
+      try {
+        const rows = (await sqlClient`
+          SELECT id, is_totp_enabled, totp_secret
+          FROM admin_credentials
+          ORDER BY updated_at DESC NULLS LAST, id DESC
+          LIMIT 1
+        `) as Array<{ id: number; is_totp_enabled?: boolean | null; totp_secret?: string | null }>;
+        if (rows[0]?.id) {
+          existingId = Number(rows[0].id);
+          hasActiveTotp = Boolean(rows[0].is_totp_enabled && rows[0].totp_secret);
+        }
+      } catch {
+        const fallbackRows = (await sqlClient`
+          SELECT id
+          FROM admin_credentials
+          ORDER BY id DESC
+          LIMIT 1
+        `) as Array<{ id: number }>;
+        if (fallbackRows[0]?.id) {
+          existingId = Number(fallbackRows[0].id);
+        }
+      }
+
+      if (existingId !== null) {
+        await sqlClient`
+          UPDATE admin_credentials
+          SET totp_pending_secret = ${secret},
+              updated_at = NOW()
+          WHERE id = ${existingId}
+        `;
       } else {
-        await db.insert(adminCredentials).values({
-          label: "SweetMarket Master Admin",
-          passwordHash: null,
-          totpSecret: null,
-          totpPendingSecret: secret,
-          isTotpEnabled: false,
-          isMasterAdmin: true,
-        });
+        const inserted = (await sqlClient`
+          INSERT INTO admin_credentials (
+            label,
+            password_hash,
+            totp_secret,
+            totp_pending_secret,
+            is_totp_enabled,
+            login_otp_enabled,
+            login_otp_method,
+            action_otp_attempts,
+            is_master_admin,
+            created_at,
+            updated_at
+          )
+          VALUES (
+            'SweetMarket Master Admin',
+            NULL,
+            NULL,
+            ${secret},
+            FALSE,
+            FALSE,
+            'totp',
+            0,
+            TRUE,
+            NOW(),
+            NOW()
+          )
+          RETURNING id
+        `) as Array<{ id: number }>;
+        existingId = inserted[0]?.id ? Number(inserted[0].id) : 1;
       }
 
       stage = "TELEGRAM";
@@ -1366,7 +1428,7 @@ export function createAdminRouter() {
         if (!isTelegramConfigured()) {
           telegramError = "Telegram Bot tokeni serverda sozlanmagan (TELEGRAM_BOT_TOKEN).";
         } else {
-          const targetTgId = await resolveAdminTelegramRecipient(req, db);
+          const targetTgId = await resolveAdminTelegramRecipient(req, db).catch(() => null);
           if (!targetTgId) {
             telegramError =
               "Admin Telegram ID topilmadi. Botga ulangan Admin akkaunt yoki ADMIN_TELEGRAM_ID sozlang.";
@@ -1375,7 +1437,7 @@ export function createAdminRouter() {
             const sent = await sendTelegramMessage(
               targetTgId,
               `🔐 <b>SweetMarket Admin CRM — 2FA Authenticator Kaliti</b>\n\nGoogle Authenticator / Authy ilovasida hisob qo'shish uchun ushbu maxfiy kalitni kiriting:\n\n<code>${secret}</code>\n\nSo'ngra Admin Paneldagi <b>6 xonali tasdiqlash kodi</b> maydoniga ilovadagi kodni kiritib faollashtiring.`
-            );
+            ).catch(() => false);
             telegramSent = Boolean(sent);
             if (!telegramSent) {
               telegramError =
@@ -1389,9 +1451,9 @@ export function createAdminRouter() {
         "Master Admin",
         "totp_setup_started",
         "admin_credentials",
-        existing?.id || 1,
+        existingId || 1,
         telegramSent ? "Telegramga kalit yuborildi" : qrFallback ? "Kalit yaratildi (QRsiz)" : "QR yaratildi"
-      );
+      ).catch(() => {});
       res.json({
         secret,
         otpauthUrl,
@@ -1400,12 +1462,13 @@ export function createAdminRouter() {
         telegramSent,
         telegramError,
         maskedRecipient,
-        hasActiveTotp: Boolean(existing?.isTotpEnabled && existing?.totpSecret),
+        hasActiveTotp,
       });
     } catch (error) {
-      console.error(`TOTP setup error [${stage}]:`, error);
+      const pgCode = extractSafePgErrorCode(error);
+      console.error(`TOTP setup error [${stage}]${pgCode ? ` (${pgCode})` : ""}:`, error);
       res.status(500).json({
-        error: `2FA Authenticator kalitini yaratib bo'lmadi (${stage}).`,
+        error: `2FA Authenticator kalitini yaratib bo'lmadi (${stage}${pgCode ? `:${pgCode}` : ""}).`,
       });
     }
   });
@@ -1418,8 +1481,7 @@ export function createAdminRouter() {
       if (!/^\d{6}$/.test(code)) {
         return res.status(400).json({ error: "6 xonali Authenticator kodini kiriting." });
       }
-      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      if (!dbReady) {
+      if (!isDatabaseConfigured()) {
         return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
       }
       await ensureAdminCredentialSchema();
@@ -1457,15 +1519,18 @@ export function createAdminRouter() {
         })
         .where(eq(adminCredentials.id, existing.id));
 
-      await logAudit("Master Admin", "totp_enabled", "admin_credentials", existing.id);
+      await logAudit("Master Admin", "totp_enabled", "admin_credentials", existing.id).catch(() => {});
       res.json({
         totpEnabled: true,
         loginOtpEnabled: true,
         loginOtpMethod: nextLoginMethod,
       });
     } catch (error) {
-      console.error("TOTP verify error:", error);
-      res.status(500).json({ error: "2FA ni faollashtirib bo'lmadi." });
+      const pgCode = extractSafePgErrorCode(error);
+      console.error(`TOTP verify error${pgCode ? ` (${pgCode})` : ""}:`, error);
+      res.status(500).json({
+        error: `2FA ni faollashtirib bo'lmadi${pgCode ? ` (${pgCode})` : ""}.`,
+      });
     }
   });
 
@@ -1475,8 +1540,7 @@ export function createAdminRouter() {
       if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
         return res.status(403).json({ error: "Faqat Master Admin 2FA ni o'chira oladi." });
       }
-      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      if (!dbReady) {
+      if (!isDatabaseConfigured()) {
         return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
       }
       await ensureAdminCredentialSchema();
@@ -1545,8 +1609,7 @@ export function createAdminRouter() {
       if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
         return res.status(403).json({ error: "Faqat Master Admin OTP sozlamalarini o'zgartira oladi." });
       }
-      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
-      if (!dbReady) {
+      if (!isDatabaseConfigured()) {
         return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
       }
       await ensureAdminCredentialSchema();
@@ -5760,7 +5823,25 @@ export function createAdminRouter() {
         return res.status(404).json({ error: "Ariza topilmadi." });
       }
       const row = updated[0];
-      await logAudit("Admin", "partner_application_updated", "partner_applications", id, `${row.applicationCode}: ${row.status}`);
+      await logAudit("Admin", "partner_application_updated", "partner_applications", id, `${row.applicationCode}: ${row.status}`).catch(() => {});
+
+      if (row.telegramId && isTelegramConfigured() && (nextStatus === "contacted" || nextStatus === "rejected")) {
+        const statusTitle =
+          nextStatus === "contacted"
+            ? "Arizangiz ko'rib chiqilmoqda (bog'lanildi) 📞"
+            : "Arizangiz hozircha rad etildi ❌";
+        const noteBlock = row.adminNote
+          ? `\n💬 Izoh: <i>${escapeTelegramHtml(row.adminNote)}</i>`
+          : "";
+        await sendTelegramMessage(
+          row.telegramId,
+          `📢 <b>Hamkorlik arizasi holati yangilandi</b>\n\n` +
+            `🆔 Kod: <code>${escapeTelegramHtml(row.applicationCode)}</code>\n` +
+            `🏪 Brend: <b>${escapeTelegramHtml(row.businessName)}</b>\n` +
+            `📊 Holat: <b>${statusTitle}</b>${noteBlock}`
+        ).catch(() => {});
+      }
+
       res.json({
         application: {
           ...row,
@@ -5842,6 +5923,18 @@ export function createAdminRouter() {
             appRow.description ||
             `${appRow.partnerCategory || "Pishiriqchi"} (${appRow.businessType}) rasmiy hamkori`,
           address: appRow.cityAddress,
+          latitude:
+            typeof appRow.latitude === "number" && Number.isFinite(appRow.latitude)
+              ? appRow.latitude
+              : null,
+          longitude:
+            typeof appRow.longitude === "number" && Number.isFinite(appRow.longitude)
+              ? appRow.longitude
+              : null,
+          locationUpdatedAt:
+            typeof appRow.latitude === "number" && typeof appRow.longitude === "number"
+              ? new Date()
+              : null,
           phone: decryptedPhone || null,
           specialties: Array.isArray(appRow.specialties) ? appRow.specialties : ["Tortlar"],
           ownerName: appRow.ownerName,
@@ -5899,12 +5992,19 @@ export function createAdminRouter() {
       if (appRow.telegramId && isTelegramConfigured()) {
         await sendTelegramMessage(
           appRow.telegramId,
-          `🎉 <b>Tabriklaymiz, ${appRow.businessName}!</b>\n\n` +
-            `Sizning SweetMarket hamkorlik arizangiz (<code>${appRow.applicationCode}</code>) tasdiqlandi!\n\n` +
-            `🔐 <b>Shaxsiy kabinet havolangiz:</b>\n${fullPortalUrl}\n` +
-            `👤 Login: <code>${loginUsername}</code>\n` +
-            `🔑 Parol: <code>${initialPassword}</code>\n\n` +
-            `Kabinetga kirib parolingizni yangilang va Telegram 2FA himoyasini faollashtiring.`
+          `🎉 <b>Tabriklaymiz, ${escapeTelegramHtml(appRow.businessName)}!</b>\n\n` +
+            `Sizning SweetMarket hamkorlik arizangiz (<code>${escapeTelegramHtml(appRow.applicationCode)}</code>) <b>tasdiqlandi ✅</b>!\n\n` +
+            `🔐 <b>Shaxsiy kabinet havolangiz:</b>\n${escapeTelegramHtml(fullPortalUrl)}\n` +
+            `👤 Login: <code>${escapeTelegramHtml(loginUsername)}</code>\n` +
+            `🔑 Parol: <code>${escapeTelegramHtml(initialPassword)}</code>\n\n` +
+            `Kabinetga kirib parolingizni yangilang va Telegram 2FA himoyasini faollashtiring.`,
+          fullPortalUrl.startsWith("https://")
+            ? {
+                reply_markup: {
+                  inline_keyboard: [[{ text: "🔐 Hamkor Kabinetiga Kirish", url: fullPortalUrl }]],
+                },
+              }
+            : undefined
         ).catch(() => {});
       }
 

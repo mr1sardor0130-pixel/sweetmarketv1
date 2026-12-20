@@ -657,6 +657,8 @@ export const partnerApplications = pgTable("partner_applications", {
   telegramUsername: text("telegram_username"),
   telegramId: text("telegram_id"),
   cityAddress: text("city_address").notNull(),
+  latitude: doublePrecision("latitude"),
+  longitude: doublePrecision("longitude"),
   specialties: jsonb("specialties").$type<string[]>().notNull().default([]),
   description: text("description"),
   status: text("status").notNull().default("pending"), // pending | contacted | approved | rejected

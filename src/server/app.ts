@@ -3936,9 +3936,48 @@ MUHIM QOIDALAR:
     }
   });
 
-  // Public Partner Onboarding Application ("Hamkor bo'ling") with AES-256 Encryption + Telegram Admin Alert
-  app.post("/api/partner-applications", partnerApplyLimiter, async (req, res) => {
+  // Public Partner Onboarding Application ("Hamkor bo'ling") with Verified Telegram Auth + Maps Coordinates + AES-256 Encryption
+  app.post("/api/partner-applications", partnerApplyLimiter, optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      setNoStoreHeaders(res);
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi hali ulanmagan." });
+      }
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      // Require verified Telegram login session (never trust forged client telegramId)
+      let verifiedTelegramId: string | null = req.auth?.telegramId ? String(req.auth.telegramId).trim() : null;
+      let verifiedTelegramUsername: string | null = null;
+      if (req.auth?.userId) {
+        const authUserRows = await db
+          .select({
+            id: users.id,
+            telegramId: users.telegramId,
+            telegramUsername: users.telegramUsername,
+            isBlocked: users.isBlocked,
+          })
+          .from(users)
+          .where(eq(users.id, req.auth.userId))
+          .limit(1);
+        if (authUserRows[0]?.isBlocked) {
+          return res.status(403).json({ error: "Hisobingiz bloklangan." });
+        }
+        if (authUserRows[0]?.telegramId) {
+          verifiedTelegramId = authUserRows[0].telegramId;
+          verifiedTelegramUsername = authUserRows[0].telegramUsername
+            ? authUserRows[0].telegramUsername.replace(/^@+/, "").slice(0, 64)
+            : null;
+        }
+      }
+
+      if (!verifiedTelegramId) {
+        return res.status(401).json({
+          error: "Ariza topshirishdan avval Telegram orqali tizimga kiring.",
+          requiresTelegramAuth: true,
+        });
+      }
+
       const partnerCategory = ["Pishiriqchi", "Restoran", "Sexchi"].includes(req.body?.partnerCategory)
         ? String(req.body.partnerCategory)
         : "Pishiriqchi";
@@ -3952,15 +3991,29 @@ MUHIM QOIDALAR:
       const bankAccount = String(req.body?.bankAccount || "").replace(/\s+/g, "").slice(0, 34);
       const ownerName = String(req.body?.ownerName || "").trim().slice(0, 120);
       const phone = String(req.body?.phone || "").trim().slice(0, 40);
-      const telegramUsername =
+      const manualTelegramUsername =
         typeof req.body?.telegramUsername === "string"
           ? req.body.telegramUsername.trim().replace(/^@+/, "").slice(0, 64) || null
           : null;
-      const telegramId =
-        typeof req.body?.telegramId === "string"
-          ? req.body.telegramId.trim().replace(/[^0-9-]/g, "").slice(0, 32) || null
-          : null;
+      const telegramUsername = verifiedTelegramUsername || manualTelegramUsername;
       const cityAddress = String(req.body?.cityAddress || "").trim().slice(0, 200);
+      const rawLat = Number(req.body?.latitude);
+      const rawLng = Number(req.body?.longitude);
+      const hasValidCoords =
+        req.body?.latitude !== null &&
+        req.body?.latitude !== undefined &&
+        req.body?.latitude !== "" &&
+        req.body?.longitude !== null &&
+        req.body?.longitude !== undefined &&
+        req.body?.longitude !== "" &&
+        Number.isFinite(rawLat) &&
+        Number.isFinite(rawLng) &&
+        rawLat >= -90 &&
+        rawLat <= 90 &&
+        rawLng >= -180 &&
+        rawLng <= 180;
+      const latitude = hasValidCoords ? Number(rawLat.toFixed(6)) : null;
+      const longitude = hasValidCoords ? Number(rawLng.toFixed(6)) : null;
       const description =
         typeof req.body?.description === "string" && req.body.description.trim()
           ? req.body.description.trim().slice(0, 400)
@@ -3992,12 +4045,12 @@ MUHIM QOIDALAR:
       if (cityAddress.length < 4) {
         return res.status(400).json({ error: "Shahar va manzilni kiriting." });
       }
-
-      if (!isDatabaseConfigured()) {
-        return res.status(503).json({ error: "Ma'lumotlar bazasi hali ulanmagan." });
+      if (latitude === null || longitude === null) {
+        return res.status(400).json({
+          error: "Xaritadan do'kon yoki ustaxonaning aniq joylashuvini (lokatsiyasini) belgilang.",
+        });
       }
-      await ensureDatabaseReady();
-      const db = getDb();
+
       const applicationCode = `HMK-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 
       await db.insert(partnerApplications).values({
@@ -4012,8 +4065,10 @@ MUHIM QOIDALAR:
         ownerName,
         phone: encryptField(phone) ?? phone,
         telegramUsername,
-        telegramId,
+        telegramId: verifiedTelegramId,
         cityAddress,
+        latitude,
+        longitude,
         specialties,
         description,
         status: "pending",
@@ -4024,8 +4079,11 @@ MUHIM QOIDALAR:
         action: "partner_application_submitted",
         entityType: "partner_applications",
         entityId: applicationCode,
-        details: `${partnerCategory} · ${entityType} | ${cityAddress} (YaTT/MChJ ma'lumotlari AES-256 shifrlandi)`,
+        details: `${partnerCategory} · ${entityType} | ${cityAddress} (${latitude}, ${longitude}) | TG:${verifiedTelegramId}`,
       });
+
+      const googleMapsUrl = `https://maps.google.com/?q=${latitude},${longitude}`;
+      const yandexMapsUrl = `https://yandex.uz/maps/?pt=${longitude},${latitude}&z=16&l=map`;
 
       if (isTelegramConfigured()) {
         const adminIds = getEnvAdminTelegramIds();
@@ -4037,8 +4095,11 @@ MUHIM QOIDALAR:
           `👤 Mas'ul: <b>${escapeTelegramHtml(ownerName)}</b>${
             telegramUsername ? ` (@${escapeTelegramHtml(telegramUsername)})` : ""
           }\n` +
+          `✅ Telegram ID: <code>${escapeTelegramHtml(verifiedTelegramId)}</code>\n` +
           `📍 Manzil: <b>${escapeTelegramHtml(cityAddress)}</b>\n` +
-          `🔐 YaTT/MChJ, STIR va aloqa raqami bazada <b>AES-256</b> shifri bilan himoyalangan.\n\n` +
+          `🗺 Koordinata: <code>${latitude}, ${longitude}</code>\n` +
+          `<a href="${googleMapsUrl}">Google Maps</a> · <a href="${yandexMapsUrl}">Yandex Xarita</a>\n\n` +
+          `🔐 YaTT/MChJ, STIR va aloqa raqami bazada <b>AES-256</b> shifri bilan himoyalangan.\n` +
           `Admin paneldagi <b>Restoranlar &rarr; Arizalar</b> bo'limidan tasdiqlang.` +
           (origin ? `\n🔗 ${origin}/admin` : "");
 
@@ -4047,12 +4108,29 @@ MUHIM QOIDALAR:
             ...(origin
               ? {
                   reply_markup: {
-                    inline_keyboard: [[{ text: "📋 Admin Panelda Ko'rish", web_app: { url: `${origin}/admin` } }]],
+                    inline_keyboard: [
+                      [{ text: "📍 Google Mapsda ochish", url: googleMapsUrl }],
+                      [{ text: "📋 Admin Panelda Ko'rish", web_app: { url: `${origin}/admin` } }],
+                    ],
                   },
                 }
               : {}),
           }).catch(() => {});
         }
+
+        // Send immediate receipt confirmation to the applicant's verified Telegram bot chat
+        const applicantMsg =
+          `📩 <b>Hamkorlik arizangiz qabul qilindi!</b>\n\n` +
+          `🆔 Ariza kodi: <code>${escapeTelegramHtml(applicationCode)}</code>\n` +
+          `🏪 Brend: <b>${escapeTelegramHtml(businessName)}</b> (${escapeTelegramHtml(partnerCategory)})\n` +
+          `📍 Manzil: ${escapeTelegramHtml(cityAddress)}\n` +
+          `📊 Holat: <b>Ko'rib chiqilmoqda ⏳</b>\n\n` +
+          `Administrator arizangizni tekshirgach, <b>tasdiqlanganlik holati va kabinet ma'lumotlari</b> aynan shu Telegram botga yuboriladi!`;
+        await sendTelegramMessage(verifiedTelegramId, applicantMsg, {
+          reply_markup: {
+            inline_keyboard: [[{ text: "📍 Belgilangan manzil", url: googleMapsUrl }]],
+          },
+        }).catch(() => {});
       }
 
       res.json({
@@ -4061,6 +4139,9 @@ MUHIM QOIDALAR:
         businessName,
         partnerCategory,
         entityType,
+        latitude,
+        longitude,
+        telegramNotified: isTelegramConfigured(),
         status: "pending",
       });
     } catch (error) {
