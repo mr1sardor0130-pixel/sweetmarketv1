@@ -277,7 +277,7 @@ export async function exportPitchDeckPdf({
         ? Math.max(0.18, Math.min(0.92, s.overlayOpacity))
         : s.layout === "cover"
         ? 0.44
-        : 0.74;
+        : 0.50;
 
     // Background fill
     ctx.fillStyle = tc.bg;
@@ -289,9 +289,9 @@ export async function exportPitchDeckPdf({
       if (img) {
         drawCoverImage(ctx, img, 0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
         const grad = ctx.createLinearGradient(0, 0, PDF_CANVAS_W, PDF_CANVAS_H * 0.25);
-        grad.addColorStop(0, `rgba(10, 12, 18, ${Math.min(0.94, scrim + 0.14)})`);
-        grad.addColorStop(0.56, `rgba(10, 12, 18, ${scrim})`);
-        grad.addColorStop(1, `rgba(10, 12, 18, ${Math.max(0.16, scrim - 0.24)})`);
+        grad.addColorStop(0, `rgba(10, 12, 18, ${Math.min(0.78, scrim + 0.12)})`);
+        grad.addColorStop(0.52, `rgba(10, 12, 18, ${scrim})`);
+        grad.addColorStop(1, `rgba(10, 12, 18, ${Math.max(0.08, scrim - 0.26)})`);
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, PDF_CANVAS_W, PDF_CANVAS_H);
       }

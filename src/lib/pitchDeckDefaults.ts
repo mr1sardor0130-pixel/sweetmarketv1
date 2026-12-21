@@ -64,9 +64,9 @@ export const DECK_BACKDROP_PRESETS: Array<{
     url: "/src/assets/images/deck_catalog_macarons_1797845335897.jpg",
   },
   {
-    id: "competitors_landscape",
-    label: "09 · Raqobatchilar — Bozor panoramasi",
-    url: "/src/assets/images/deck_competitors_landscape_1797849931332.jpg",
+    id: "competitors_city",
+    label: "09 · Raqobatchilar — Toshkent savdo shoh ko'chasi",
+    url: "/src/assets/images/deck_competitors_city_1797883848349.jpg",
   },
   {
     id: "quality_craft",
@@ -79,9 +79,9 @@ export const DECK_BACKDROP_PRESETS: Array<{
     url: "/src/assets/images/deck_growth_abstract_1797844512512.jpg",
   },
   {
-    id: "artisan_display",
-    label: "12 · Budjet ($50 000) — Desertlar va tosh fon",
-    url: "/src/assets/images/deck_artisan_display_1797844511660.jpg",
+    id: "budget_executive",
+    label: "12 · Budjet ($50 000) — Investitsiya va boshqaruv",
+    url: "/src/assets/images/deck_budget_executive_1797883832297.jpg",
   },
   {
     id: "roadmap_tashkent",
@@ -194,7 +194,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[0].url,
-      overlayOpacity: 0.44,
+      overlayOpacity: 0.34,
       metrics: [
         { label: "Platforma holati", value: isPreLaunch ? "Hamkor yig'imi" : periodLabel },
         { label: "Ulangan hamkorlar", value: formatNumber(activePartners) },
@@ -218,7 +218,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "cocoa",
       accentColor: "#F59E0B",
       backgroundImage: DECK_BACKDROP_PRESETS[1].url,
-      overlayOpacity: 0.56,
+      overlayOpacity: 0.42,
       metrics: [
         { label: "Buyurtma kanali", value: "DM / qo'ng'iroq", note: "Standartlashmagan" },
         { label: "To'lov ishonchi", value: "Naqd / karta", note: "Kafolatsiz o'tkazma" },
@@ -245,7 +245,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#F59E0B",
       backgroundImage: DECK_BACKDROP_PRESETS[2].url,
-      overlayOpacity: 0.68,
+      overlayOpacity: 0.48,
       metrics: [
         { label: "Yagona vitrina", value: "sweetmarket.uz", note: "Katalog va do'konlar" },
         { label: "AI Konstruktor", value: "Eskiz → Narx", note: "Individual buyurtma" },
@@ -273,7 +273,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[3].url,
-      overlayOpacity: 0.74,
+      overlayOpacity: 0.50,
       metrics: [
         { label: "TAM", value: "$820 mln", note: "Yillik umumiy bozor" },
         { label: "SAM", value: "$95 mln", note: "11,6% · yirik shaharlar" },
@@ -337,7 +337,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[4].url,
-      overlayOpacity: 0.72,
+      overlayOpacity: 0.46,
       metrics: isPreLaunch
         ? [
             {
@@ -415,7 +415,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#F59E0B",
       backgroundImage: DECK_BACKDROP_PRESETS[5].url,
-      overlayOpacity: 0.76,
+      overlayOpacity: 0.48,
       metrics: isPreLaunch
         ? [
             { label: "1-yil maqsadli GMV", value: formatMoneyCompact(launchYear1Gmv) },
@@ -482,7 +482,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[6].url,
-      overlayOpacity: 0.78,
+      overlayOpacity: 0.54,
       metrics: [
         { label: "Faol hamkorlar", value: formatNumber(activePartners) },
         { label: "Tasdiqlangan", value: formatNumber(verifiedPartners) },
@@ -518,7 +518,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "cocoa",
       accentColor: "#F59E0B",
       backgroundImage: DECK_BACKDROP_PRESETS[7].url,
-      overlayOpacity: 0.76,
+      overlayOpacity: 0.46,
       metrics: [
         { label: "AI Tort dizaynlari", value: formatNumber(c.aiCakesCount) },
         { label: "O'rtacha baho", value: c.avgRating > 0 ? `${c.avgRating} / 5` : "Yangi" },
@@ -565,7 +565,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[8].url,
-      overlayOpacity: 0.8,
+      overlayOpacity: 0.56,
       metrics: [
         { label: "Yirik tarmoqlar", value: "Safia · CakeLab" },
         { label: "Marketpleys", value: "Flowwow (5%+)" },
@@ -629,7 +629,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[9].url,
-      overlayOpacity: 0.78,
+      overlayOpacity: 0.48,
       metrics: [
         { label: "Komissiya modeli", value: "10%", note: "Yakunlangan buyurtmadan" },
         { label: "Faol tariflar", value: formatNumber(org.tariffs.length || 3) },
@@ -660,7 +660,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[10].url,
-      overlayOpacity: 0.76,
+      overlayOpacity: 0.50,
       metrics: [
         {
           label: "1-yil GMV (Asosiy)",
@@ -748,7 +748,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[11].url,
-      overlayOpacity: 0.72,
+      overlayOpacity: 0.44,
       metrics: [
         { label: "Jami 12 oylik budjet", value: "$50,000", note: "100%" },
         { label: "Jamoa maoshlari", value: "$21,000", note: "42%" },
@@ -797,7 +797,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[12].url,
-      overlayOpacity: 0.78,
+      overlayOpacity: 0.54,
       metrics: [
         { label: "Jamoa", value: `${formatNumber(org.teamMembersCount || 1)} mutaxassis` },
         { label: "Bosh kompaniya", value: contact.companyName },

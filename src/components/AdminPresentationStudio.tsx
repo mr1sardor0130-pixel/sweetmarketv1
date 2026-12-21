@@ -199,10 +199,10 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
     hasBgImage && !baseTheme.isDark ? THEME_STYLES.obsidian : baseTheme;
   const scrimOpacity =
     typeof slide.overlayOpacity === "number"
-      ? Math.max(0.15, Math.min(0.92, slide.overlayOpacity))
+      ? Math.max(0.15, Math.min(0.86, slide.overlayOpacity))
       : slide.layout === "cover"
-      ? 0.44
-      : 0.72;
+      ? 0.34
+      : 0.5;
   const accent = slide.accentColor || theme.defaultAccent;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
@@ -276,11 +276,11 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
           <div
             style={{
               background: `linear-gradient(105deg, rgba(10, 12, 18, ${Math.min(
-                0.94,
-                scrimOpacity + 0.14
-              )}) 0%, rgba(10, 12, 18, ${scrimOpacity}) 56%, rgba(10, 12, 18, ${Math.max(
-                0.14,
-                scrimOpacity - 0.24
+                0.78,
+                scrimOpacity + 0.12
+              )}) 0%, rgba(10, 12, 18, ${scrimOpacity}) 52%, rgba(10, 12, 18, ${Math.max(
+                0.08,
+                scrimOpacity - 0.26
               )}) 100%)`,
             }}
             className="absolute inset-0 pointer-events-none"
@@ -328,6 +328,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                 className={compact ? "w-[14cqw] h-[1cqw]" : "w-[5.2cqw] h-[0.26cqw]"}
               />
               <h2
+                style={hasBgImage ? { textShadow: "0 2px 18px rgba(0,0,0,0.65)" } : undefined}
                 className={`font-display font-bold tracking-tight leading-[1.05] [text-wrap:balance] ${
                   compact ? "text-[9cqw]" : "text-[4.2cqw]"
                 }`}
@@ -376,6 +377,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
           <>
             <div className={`shrink-0 ${compact ? "space-y-[0.8cqw]" : "space-y-[0.45cqw]"}`}>
               <h2
+                style={hasBgImage ? { textShadow: "0 2px 14px rgba(0,0,0,0.62)" } : undefined}
                 className={`font-display font-bold tracking-tight leading-[1.1] [text-wrap:balance] ${
                   compact ? "text-[5.8cqw] truncate" : "text-[2.38cqw] truncate"
                 }`}
@@ -1036,6 +1038,36 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           autoAddedBudget = true;
         }
       }
+      let autoUpgradedVisuals = false;
+      const defaultById = new Map(freshDefaults.map((d) => [d.id, d]));
+      const legacyImageReplacements: Record<string, string> = {
+        "/src/assets/images/deck_competitors_landscape_1797849931332.jpg":
+          "/src/assets/images/deck_competitors_city_1797883848349.jpg",
+        "/src/assets/images/deck_artisan_display_1797844511660.jpg":
+          "/src/assets/images/deck_budget_executive_1797883832297.jpg",
+      };
+      if (data.deck.isCustomSaved) {
+        nextSlides = nextSlides.map((s) => {
+          let nextBg = s.backgroundImage;
+          let nextOpacity = s.overlayOpacity;
+          const def = defaultById.get(s.id);
+          if (nextBg && legacyImageReplacements[nextBg]) {
+            nextBg = legacyImageReplacements[nextBg];
+            autoUpgradedVisuals = true;
+          } else if (!nextBg && def?.backgroundImage) {
+            nextBg = def.backgroundImage;
+            autoUpgradedVisuals = true;
+          }
+          if (typeof nextOpacity === "number" && nextOpacity >= 0.72) {
+            nextOpacity = def?.overlayOpacity ?? 0.5;
+            autoUpgradedVisuals = true;
+          }
+          if (nextBg !== s.backgroundImage || nextOpacity !== s.overlayOpacity) {
+            return { ...s, backgroundImage: nextBg, overlayOpacity: nextOpacity };
+          }
+          return s;
+        });
+      }
       setSlides(nextSlides);
       setActiveSlideId((prev) => {
         if (autoAddedBudget) return "slide-budget";
@@ -1044,7 +1076,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       setUpdatedAt(data.deck.updatedAt);
       setIsCustomSaved(Boolean(data.deck.isCustomSaved));
       setIsDirty(false);
-      if (autoAddedBudget) {
+      if (autoAddedBudget || autoUpgradedVisuals) {
         apiFetch("/api/admin/pitch-deck", {
           method: "PUT",
           body: JSON.stringify({
@@ -1060,7 +1092,11 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           .catch(() => {
             setIsDirty(true);
           });
-        showNotice("$50 000 — 12 oylik budjet slaydi qo'shildi va saqlandi.");
+        if (autoAddedBudget) {
+          showNotice("$50 000 — 12 oylik budjet slaydi qo'shildi va fon rasmlari yangilandi.");
+        } else {
+          showNotice("Barcha slaydlarning fon rasmlari va yorug'ligi professional darajada yangilandi.");
+        }
       }
     } catch (err: any) {
       setError(err?.message || "Taqdimotni yuklab bo'lmadi.");
