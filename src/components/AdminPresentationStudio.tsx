@@ -254,9 +254,14 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
     <div
       ref={containerRef}
       onPointerDown={() => interactive && onSelectElement?.(null)}
-      style={{ backgroundColor: theme.bg, color: theme.text, borderColor: theme.border }}
+      style={{
+        backgroundColor: theme.bg,
+        color: theme.text,
+        borderColor: theme.border,
+        containerType: "inline-size",
+      }}
       className={`relative w-full aspect-[16/9] overflow-hidden select-none flex flex-col justify-between border ${
-        compact ? "p-3 text-[6px] rounded-md" : "p-[5.2%] text-[14px]"
+        compact ? "p-[4cqw] rounded-md" : "px-[4.2cqw] py-[2.8cqw]"
       }`}
     >
       {/* Full-bleed 16:9 Background Image + Directional Scrim */}
@@ -284,25 +289,25 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
       )}
 
       {/* Top quiet bar */}
-      <div className="flex items-center justify-between gap-4 relative z-10">
+      <div className="flex items-center justify-between gap-[2cqw] relative z-10 shrink-0 leading-none">
         <div
           style={{ color: theme.muted }}
           className={
             compact
-              ? "text-[5px] font-medium tracking-wider uppercase truncate"
-              : "text-[clamp(10px,0.85vw,12px)] font-medium tracking-wider uppercase"
+              ? "text-[3.4cqw] font-medium tracking-wider uppercase truncate"
+              : "text-[0.95cqw] font-medium tracking-[0.08em] uppercase truncate"
           }
         >
           <span>{slide.sectionLabel || String(slideIndex + 1).padStart(2, "0")}</span>
-          <span className="mx-2 opacity-50">·</span>
+          <span className="mx-[0.6em] opacity-50">·</span>
           <span>{storeName}</span>
         </div>
         <div
           style={{ color: theme.muted }}
           className={
             compact
-              ? "text-[5px] font-mono tabular-nums"
-              : "text-[clamp(10px,0.8vw,12px)] font-mono tabular-nums"
+              ? "text-[3.4cqw] font-mono tabular-nums shrink-0"
+              : "text-[0.92cqw] font-mono tabular-nums shrink-0"
           }
         >
           {String(slideIndex + 1).padStart(2, "0")} / {String(totalSlides).padStart(2, "0")}
@@ -311,20 +316,20 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
 
       {/* Main Slide Content */}
       <div
-        className={`flex-1 flex flex-col justify-center min-h-0 relative z-10 ${
-          compact ? "py-1.5 gap-1.5" : "py-[2.6%] gap-[3.5%]"
+        className={`flex-1 flex flex-col justify-center min-h-0 relative z-10 overflow-hidden ${
+          compact ? "py-[2cqw] gap-[2cqw]" : "py-[1.35cqw] gap-[1.5cqw]"
         }`}
       >
         {slide.layout === "cover" ? (
           <div className="flex flex-col justify-between h-full">
-            <div className={`flex-1 flex flex-col justify-center ${compact ? "gap-1" : "gap-4 max-w-[68%]"}`}>
+            <div className={`flex-1 flex flex-col justify-center ${compact ? "gap-[2.5cqw]" : "gap-[1.8cqw] max-w-[68%]"}`}>
               <div
                 style={{ backgroundColor: accent }}
-                className={compact ? "w-5 h-[2px]" : "w-14 h-[3px]"}
+                className={compact ? "w-[14cqw] h-[1cqw]" : "w-[5.2cqw] h-[0.26cqw]"}
               />
               <h2
                 className={`font-display font-bold tracking-tight leading-[1.05] [text-wrap:balance] ${
-                  compact ? "text-[11px]" : "text-[clamp(28px,4vw,56px)]"
+                  compact ? "text-[9cqw]" : "text-[4.2cqw]"
                 }`}
               >
                 {slide.title}
@@ -334,8 +339,8 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                   style={{ color: theme.muted }}
                   className={
                     compact
-                      ? "text-[5px] leading-snug line-clamp-2"
-                      : "text-[clamp(12px,1.25vw,18px)] leading-relaxed max-w-[54ch]"
+                      ? "text-[3.4cqw] leading-snug line-clamp-2"
+                      : "text-[1.42cqw] leading-[1.42] max-w-[54ch] line-clamp-3"
                   }
                 >
                   {slide.subtitle}
@@ -345,19 +350,19 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
             {slide.metrics.length > 0 && (
               <div
                 style={{ borderColor: theme.border }}
-                className={`grid grid-cols-4 border-t ${compact ? "pt-1.5 gap-1.5" : "pt-5 gap-6"}`}
+                className={`grid grid-cols-4 border-t shrink-0 ${compact ? "pt-[2.2cqw] gap-[2cqw]" : "pt-[1.5cqw] gap-[2.2cqw]"}`}
               >
                 {slide.metrics.slice(0, 4).map((m, i) => (
                   <div key={i} className="min-w-0">
                     <div
                       style={{ color: theme.muted }}
-                      className={compact ? "text-[4.5px] truncate" : "text-[clamp(9px,0.78vw,11px)] truncate"}
+                      className={compact ? "text-[2.8cqw] truncate" : "text-[0.9cqw] truncate"}
                     >
                       {m.label}
                     </div>
                     <div
                       className={`font-mono font-semibold tabular-nums truncate ${
-                        compact ? "text-[6.5px] mt-0.5" : "text-[clamp(12px,1.18vw,17px)] mt-1"
+                        compact ? "text-[4cqw] mt-[0.6cqw]" : "text-[1.42cqw] mt-[0.35cqw]"
                       }`}
                     >
                       {m.value}
@@ -369,10 +374,10 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
           </div>
         ) : (
           <>
-            <div className={compact ? "space-y-0.5" : "space-y-1.5"}>
+            <div className={`shrink-0 ${compact ? "space-y-[0.8cqw]" : "space-y-[0.45cqw]"}`}>
               <h2
-                className={`font-display font-bold tracking-tight leading-[1.12] [text-wrap:balance] ${
-                  compact ? "text-[8px] truncate" : "text-[clamp(18px,2.3vw,32px)]"
+                className={`font-display font-bold tracking-tight leading-[1.1] [text-wrap:balance] ${
+                  compact ? "text-[5.8cqw] truncate" : "text-[2.38cqw] truncate"
                 }`}
               >
                 {slide.title}
@@ -382,8 +387,8 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                   style={{ color: theme.muted }}
                   className={
                     compact
-                      ? "text-[4.5px] truncate"
-                      : "text-[clamp(11px,1.0vw,14.5px)] leading-snug max-w-[68ch]"
+                      ? "text-[3cqw] truncate"
+                      : "text-[1.06cqw] leading-[1.3] max-w-[78ch] line-clamp-2"
                   }
                 >
                   {slide.subtitle}
@@ -393,9 +398,12 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
 
             {/* TAM / SAM / SOM Concentric Market Sizing */}
             {slide.layout === "market" && (
-              <div className={`flex-1 grid grid-cols-12 items-center min-h-0 ${compact ? "gap-1.5" : "gap-6"}`}>
+              <div className={`flex-1 grid grid-cols-12 items-center min-h-0 ${compact ? "gap-[2.5cqw]" : "gap-[2.8cqw]"}`}>
                 <div className="col-span-5 h-full flex items-center justify-center min-h-0">
-                  <svg viewBox="0 0 320 320" className={compact ? "w-14 h-14" : "w-full max-w-[270px] aspect-square"}>
+                  <svg
+                    viewBox="0 0 320 320"
+                    className={compact ? "w-[28cqw] h-[28cqw]" : "w-full max-w-[29cqw] max-h-[30cqw] aspect-square"}
+                  >
                     <circle cx="160" cy="160" r="146" fill="rgba(148,163,184,0.12)" stroke={theme.border} strokeWidth="1.5" />
                     <circle cx="160" cy="190" r="106" fill="rgba(217,119,6,0.18)" stroke={accent} strokeWidth="1.5" strokeOpacity="0.65" />
                     <circle cx="160" cy="224" r="64" fill={accent} fillOpacity="0.88" />
@@ -413,7 +421,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                     </text>
                   </svg>
                 </div>
-                <div className={`col-span-7 flex flex-col justify-center ${compact ? "gap-1" : "gap-3"}`}>
+                <div className={`col-span-7 flex flex-col justify-center min-h-0 ${compact ? "gap-[1.6cqw]" : "gap-[1.1cqw]"}`}>
                   {[market.tam, market.sam, market.som].map((tier, idx) => (
                     <div
                       key={tier.code}
@@ -422,34 +430,34 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                         borderColor: idx === 2 ? accent : theme.border,
                         color: idx === 2 ? "#FFFFFF" : theme.text,
                       }}
-                      className={`border backdrop-blur-xs ${compact ? "p-1 rounded-sm" : "px-4 py-3 rounded-lg"}`}
+                      className={`border backdrop-blur-xs ${compact ? "px-[2cqw] py-[1.2cqw] rounded-sm" : "px-[1.6cqw] py-[1.05cqw] rounded-[0.65cqw]"}`}
                     >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className={`font-mono font-bold ${compact ? "text-[5px]" : "text-[clamp(10px,0.85vw,12px)]"}`}>
+                      <div className="flex items-baseline justify-between gap-[1cqw]">
+                        <div className="min-w-0 truncate">
+                          <span className={`font-mono font-bold ${compact ? "text-[3.4cqw]" : "text-[0.96cqw]"}`}>
                             {tier.code}
                           </span>
-                          <span className={`mx-1.5 opacity-60 ${compact ? "hidden" : ""}`}>·</span>
-                          <span className={`font-semibold truncate ${compact ? "hidden" : "text-[clamp(11px,0.95vw,13.5px)]"}`}>
+                          <span className={`mx-[0.45em] opacity-60 ${compact ? "hidden" : ""}`}>·</span>
+                          <span className={`font-semibold ${compact ? "hidden" : "text-[1.08cqw]"}`}>
                             {tier.title}
                           </span>
                         </div>
                         <div className="text-right shrink-0 font-mono tabular-nums">
-                          <div className={`font-bold ${compact ? "text-[5.5px]" : "text-[clamp(12px,1.2vw,16px)]"}`}>
+                          <div className={`font-bold ${compact ? "text-[3.6cqw]" : "text-[1.34cqw]"}`}>
                             {tier.valuePrimary}
                           </div>
                         </div>
                       </div>
                       {!compact && (
-                        <div className="flex items-center justify-between gap-3 mt-1 text-[clamp(9.5px,0.78vw,11.5px)] opacity-85">
-                          <span className="truncate">{tier.description}</span>
+                        <div className="flex items-start justify-between gap-[1.2cqw] mt-[0.35cqw] text-[0.88cqw] leading-[1.3] opacity-85">
+                          <span className="line-clamp-2">{tier.description}</span>
                           <span className="font-mono shrink-0">{tier.valueSecondary}</span>
                         </div>
                       )}
                     </div>
                   ))}
                   {!compact && market.methodologyNote && (
-                    <p style={{ color: theme.muted }} className="text-[clamp(9px,0.75vw,11px)]">
+                    <p style={{ color: theme.muted }} className="text-[0.8cqw] leading-snug line-clamp-1">
                       {market.methodologyNote}
                     </p>
                   )}
@@ -459,100 +467,98 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
 
             {/* 3-Year Forecast Layout */}
             {slide.layout === "forecast" && (
-              <div className={`flex-1 flex flex-col justify-between min-h-0 ${compact ? "gap-1" : "gap-4"}`}>
-                <div className={`grid grid-cols-12 min-h-0 flex-1 ${compact ? "gap-1.5" : "gap-6 items-end"}`}>
-                  <div className="col-span-5 h-full flex flex-col justify-end min-h-0">
-                    {!compact && slide.chartTitle && (
-                      <div style={{ color: theme.muted }} className="text-[clamp(9.5px,0.8vw,11.5px)] font-medium mb-2">
-                        {slide.chartTitle}
-                      </div>
-                    )}
-                    <div
-                      style={{ borderColor: theme.border }}
-                      className={`flex items-end border-b ${compact ? "gap-1.5 h-10 pb-0.5" : "gap-5 h-[78%] pb-2"}`}
-                    >
-                      {slide.chartBars.slice(0, 4).map((bar, i) => {
-                        const hPct = Math.max(12, Math.round((Number(bar.value || 0) / maxBar) * 100));
-                        return (
-                          <div key={i} className="flex-1 h-full flex flex-col items-center justify-end min-w-0">
-                            {!compact && (
-                              <div className="font-mono font-bold tabular-nums text-[clamp(9px,0.78vw,11.5px)] mb-1 truncate max-w-full">
-                                {bar.displayValue}
-                              </div>
-                            )}
-                            <div
-                              style={{
-                                height: `${hPct}%`,
-                                backgroundColor: accent,
-                                opacity: 0.48 + (i / Math.max(slide.chartBars.length - 1, 1)) * 0.52,
-                              }}
-                              className="w-full rounded-t-md"
-                            />
-                          </div>
-                        );
-                      })}
+              <div className={`flex-1 grid grid-cols-12 min-h-0 ${compact ? "gap-[2.5cqw]" : "gap-[2.4cqw] items-end"}`}>
+                <div className="col-span-5 h-full flex flex-col justify-end min-h-0">
+                  {!compact && slide.chartTitle && (
+                    <div style={{ color: theme.muted }} className="text-[0.92cqw] font-medium mb-[0.9cqw] truncate">
+                      {slide.chartTitle}
                     </div>
-                    <div className={`flex ${compact ? "gap-1.5 mt-0.5" : "gap-5 mt-1.5"}`}>
-                      {slide.chartBars.slice(0, 4).map((bar, i) => (
+                  )}
+                  <div
+                    style={{ borderColor: theme.border }}
+                    className={`flex items-end border-b ${compact ? "gap-[2.5cqw] h-[24cqw] pb-[0.8cqw]" : "gap-[2cqw] h-[76%] pb-[0.8cqw]"}`}
+                  >
+                    {slide.chartBars.slice(0, 4).map((bar, i) => {
+                      const hPct = Math.max(14, Math.round((Number(bar.value || 0) / maxBar) * 100));
+                      return (
+                        <div key={i} className="flex-1 h-full flex flex-col items-center justify-end min-w-0">
+                          {!compact && (
+                            <div className="font-mono font-bold tabular-nums text-[0.88cqw] mb-[0.4cqw] truncate max-w-full">
+                              {bar.displayValue}
+                            </div>
+                          )}
+                          <div
+                            style={{
+                              height: `${hPct}%`,
+                              backgroundColor: accent,
+                              opacity: 0.48 + (i / Math.max(slide.chartBars.length - 1, 1)) * 0.52,
+                            }}
+                            className="w-full rounded-t-[0.4cqw]"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className={`flex ${compact ? "gap-[2.5cqw] mt-[0.8cqw]" : "gap-[2cqw] mt-[0.55cqw]"}`}>
+                    {slide.chartBars.slice(0, 4).map((bar, i) => (
+                      <div
+                        key={i}
+                        style={{ color: theme.muted }}
+                        className={`flex-1 text-center truncate ${compact ? "text-[2.6cqw]" : "text-[0.88cqw]"}`}
+                      >
+                        {bar.label}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="col-span-7 flex flex-col justify-center h-full min-h-0 gap-[1.15cqw]">
+                  {!compact && slide.metrics.length > 0 && (
+                    <div className="grid grid-cols-2 gap-[1cqw]">
+                      {slide.metrics.slice(0, 4).map((m, i) => (
                         <div
                           key={i}
-                          style={{ color: theme.muted }}
-                          className={`flex-1 text-center truncate ${compact ? "text-[4px]" : "text-[clamp(9px,0.78vw,11px)]"}`}
+                          style={{ backgroundColor: theme.surface, borderColor: theme.border }}
+                          className="border rounded-[0.6cqw] px-[1.3cqw] py-[0.9cqw] backdrop-blur-xs min-w-0"
                         >
-                          {bar.label}
+                          <div style={{ color: theme.muted }} className="text-[0.82cqw] truncate">
+                            {m.label}
+                          </div>
+                          <div className="font-mono font-bold tabular-nums text-[1.32cqw] mt-[0.2cqw] truncate">
+                            {m.value}
+                          </div>
                         </div>
                       ))}
                     </div>
-                  </div>
-                  <div className="col-span-7 flex flex-col justify-between h-full gap-3">
-                    {!compact && slide.metrics.length > 0 && (
-                      <div className="grid grid-cols-2 gap-3">
-                        {slide.metrics.slice(0, 4).map((m, i) => (
-                          <div
-                            key={i}
-                            style={{ backgroundColor: theme.surface, borderColor: theme.border }}
-                            className="border rounded-lg px-3.5 py-2.5 backdrop-blur-xs"
-                          >
-                            <div style={{ color: theme.muted }} className="text-[clamp(9px,0.75vw,11px)] truncate">
-                              {m.label}
-                            </div>
-                            <div className="font-mono font-bold tabular-nums text-[clamp(13px,1.2vw,17px)] mt-0.5">
-                              {m.value}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {slide.table.headers.length > 0 && (
-                      <div
-                        style={{ borderColor: theme.border, backgroundColor: theme.surface }}
-                        className="border rounded-lg overflow-hidden backdrop-blur-xs"
-                      >
-                        <table className={`w-full border-collapse ${compact ? "text-[4px]" : "text-[clamp(9px,0.78vw,11.5px)]"}`}>
-                          <thead>
-                            <tr style={{ backgroundColor: theme.tableHeadBg }}>
-                              {slide.table.headers.map((h, i) => (
-                                <th key={i} className={`text-left font-semibold border-b ${compact ? "px-1 py-0.5" : "px-2.5 py-1.5"}`} style={{ borderColor: theme.border }}>
-                                  {h}
-                                </th>
+                  )}
+                  {slide.table.headers.length > 0 && (
+                    <div
+                      style={{ borderColor: theme.border, backgroundColor: theme.surface }}
+                      className="border rounded-[0.6cqw] overflow-hidden backdrop-blur-xs"
+                    >
+                      <table className={`w-full border-collapse ${compact ? "text-[2.6cqw]" : "text-[0.86cqw]"}`}>
+                        <thead>
+                          <tr style={{ backgroundColor: theme.tableHeadBg }}>
+                            {slide.table.headers.map((h, i) => (
+                              <th key={i} className={`text-left font-semibold border-b truncate ${compact ? "px-[1cqw] py-[0.6cqw]" : "px-[0.95cqw] py-[0.65cqw]"}`} style={{ borderColor: theme.border }}>
+                                {h}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {slide.table.rows.slice(0, 4).map((row, ri) => (
+                            <tr key={ri} className="border-b last:border-b-0" style={{ borderColor: theme.border }}>
+                              {row.map((cell, ci) => (
+                                <td key={ci} className={`${compact ? "px-[1cqw] py-[0.55cqw]" : "px-[0.95cqw] py-[0.62cqw]"} ${ci > 0 ? "font-mono tabular-nums" : "font-medium"}`}>
+                                  {cell}
+                                </td>
                               ))}
                             </tr>
-                          </thead>
-                          <tbody>
-                            {slide.table.rows.slice(0, 4).map((row, ri) => (
-                              <tr key={ri} className="border-b last:border-b-0" style={{ borderColor: theme.border }}>
-                                {row.map((cell, ci) => (
-                                  <td key={ci} className={`${compact ? "px-1 py-0.5" : "px-2.5 py-1.5"} ${ci > 0 ? "font-mono tabular-nums" : "font-medium"}`}>
-                                    {cell}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -562,9 +568,9 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
               <div className="flex-1 flex flex-col justify-center min-h-0">
                 <div
                   style={{ borderColor: theme.border, backgroundColor: theme.surface }}
-                  className={`border overflow-hidden ${compact ? "rounded-sm" : "rounded-lg"}`}
+                  className={`border overflow-hidden backdrop-blur-xs ${compact ? "rounded-sm" : "rounded-[0.65cqw]"}`}
                 >
-                  <table className={`w-full border-collapse ${compact ? "text-[4.5px]" : "text-[clamp(10px,0.88vw,13px)]"}`}>
+                  <table className={`w-full border-collapse ${compact ? "text-[2.9cqw]" : "text-[0.98cqw]"}`}>
                     <thead>
                       <tr style={{ backgroundColor: theme.tableHeadBg }}>
                         {slide.table.headers.map((h, i) => (
@@ -575,7 +581,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                               backgroundColor: i === 1 ? accent : undefined,
                               color: i === 1 ? "#FFFFFF" : undefined,
                             }}
-                            className={`text-left font-semibold border-b ${compact ? "px-1 py-0.5" : "px-4 py-2.5"}`}
+                            className={`text-left font-semibold border-b ${compact ? "px-[1.2cqw] py-[0.7cqw]" : "px-[1.35cqw] py-[0.88cqw]"}`}
                           >
                             {h}
                           </th>
@@ -583,7 +589,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {slide.table.rows.slice(0, compact ? 4 : 8).map((row, ri) => (
+                      {slide.table.rows.slice(0, compact ? 4 : 7).map((row, ri) => (
                         <tr key={ri} className="border-b last:border-b-0" style={{ borderColor: theme.border }}>
                           {row.map((cell, ci) => (
                             <td
@@ -596,8 +602,8 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                                       : "rgba(91,46,16,0.06)"
                                     : undefined,
                               }}
-                              className={`${compact ? "px-1 py-0.5" : "px-4 py-2"} ${
-                                ci === 0 ? "font-medium" : ci === 1 ? "font-bold" : "opacity-80"
+                              className={`${compact ? "px-[1.2cqw] py-[0.65cqw]" : "px-[1.35cqw] py-[0.78cqw]"} leading-[1.22] ${
+                                ci === 0 ? "font-medium" : ci === 1 ? "font-bold" : "opacity-85"
                               }`}
                             >
                               {cell}
@@ -613,7 +619,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
 
             {/* KPIs Layout */}
             {slide.layout === "kpis" && (
-              <div className={`flex-1 flex flex-col justify-between min-h-0 ${compact ? "gap-1" : "gap-5"}`}>
+              <div className={`flex-1 flex flex-col justify-center min-h-0 ${compact ? "gap-[2cqw]" : "gap-[1.8cqw]"}`}>
                 <div
                   className={`grid ${
                     slide.metrics.length <= 2
@@ -621,22 +627,22 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                       : slide.metrics.length === 3
                       ? "grid-cols-3"
                       : "grid-cols-4"
-                  } ${compact ? "gap-1.5" : "gap-4"}`}
+                  } ${compact ? "gap-[1.8cqw]" : "gap-[1.4cqw]"}`}
                 >
                   {slide.metrics.slice(0, 4).map((m, i) => (
                     <div
                       key={i}
                       style={{ backgroundColor: theme.surface, borderColor: theme.border }}
-                      className={`border backdrop-blur-xs min-w-0 ${compact ? "p-1 rounded-sm" : "p-4 rounded-lg"}`}
+                      className={`border backdrop-blur-xs min-w-0 ${compact ? "p-[1.6cqw] rounded-sm" : "p-[1.45cqw] rounded-[0.65cqw]"}`}
                     >
-                      <div style={{ color: theme.muted }} className={compact ? "text-[4px] truncate" : "text-[clamp(9px,0.78vw,11.5px)] truncate"}>
+                      <div style={{ color: theme.muted }} className={compact ? "text-[2.6cqw] truncate" : "text-[0.88cqw] truncate"}>
                         {m.label}
                       </div>
-                      <div className={`font-mono font-bold tabular-nums truncate ${compact ? "text-[6.5px] mt-0.5" : "text-[clamp(15px,1.6vw,23px)] mt-1.5"}`}>
+                      <div className={`font-mono font-bold tabular-nums truncate ${compact ? "text-[4cqw] mt-[0.5cqw]" : "text-[1.62cqw] mt-[0.45cqw]"}`}>
                         {m.value}
                       </div>
                       {m.note && !compact && (
-                        <div style={{ color: theme.muted }} className="text-[clamp(9px,0.74vw,11px)] mt-1 truncate">
+                        <div style={{ color: theme.muted }} className="text-[0.82cqw] mt-[0.3cqw] truncate">
                           {m.note}
                         </div>
                       )}
@@ -644,10 +650,10 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                   ))}
                 </div>
                 {slide.bullets.length > 0 && !compact && (
-                  <ul style={{ borderColor: theme.border }} className="grid grid-cols-1 gap-2 border-t pt-4">
+                  <ul style={{ borderColor: theme.border }} className="grid grid-cols-1 gap-[0.95cqw] border-t pt-[1.35cqw]">
                     {slide.bullets.slice(0, 5).map((b, i) => (
-                      <li key={i} className="flex items-start gap-2.5 text-[clamp(11px,0.95vw,14px)] leading-snug">
-                        <span style={{ backgroundColor: accent }} className="w-1.5 h-1.5 rounded-full shrink-0 mt-[0.5em]" />
+                      <li key={i} className="flex items-start gap-[0.85cqw] text-[1.12cqw] leading-[1.34]">
+                        <span style={{ backgroundColor: accent }} className="w-[0.48cqw] h-[0.48cqw] rounded-full shrink-0 mt-[0.48em]" />
                         <span>{b}</span>
                       </li>
                     ))}
@@ -658,20 +664,20 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
 
             {/* Chart Layout */}
             {slide.layout === "chart" && (
-              <div className={`flex-1 grid grid-cols-12 min-h-0 ${compact ? "gap-1.5" : "gap-6 items-end"}`}>
+              <div className={`flex-1 grid grid-cols-12 min-h-0 ${compact ? "gap-[2.5cqw]" : "gap-[2.4cqw] items-end"}`}>
                 <div className="col-span-8 h-full flex flex-col justify-end min-h-0">
                   {slide.chartTitle && !compact && (
-                    <div style={{ color: theme.muted }} className="text-[clamp(10px,0.85vw,12px)] font-medium mb-3">
+                    <div style={{ color: theme.muted }} className="text-[0.92cqw] font-medium mb-[0.9cqw] truncate">
                       {slide.chartTitle}
                     </div>
                   )}
-                  <div style={{ borderColor: theme.border }} className={`flex items-end border-b ${compact ? "gap-1 h-12 pb-0.5" : "gap-3 h-[78%] pb-2"}`}>
+                  <div style={{ borderColor: theme.border }} className={`flex items-end border-b ${compact ? "gap-[1.6cqw] h-[25cqw] pb-[0.8cqw]" : "gap-[1.2cqw] h-[76%] pb-[0.75cqw]"}`}>
                     {slide.chartBars.slice(0, 8).map((bar, i) => {
-                      const heightPct = Math.max(8, Math.round((Number(bar.value || 0) / maxBar) * 100));
+                      const heightPct = Math.max(10, Math.round((Number(bar.value || 0) / maxBar) * 100));
                       return (
                         <div key={i} className="flex-1 h-full flex flex-col items-center justify-end min-w-0">
                           {!compact && (
-                            <div className="text-[clamp(9px,0.75vw,11px)] font-mono tabular-nums font-semibold mb-1 truncate max-w-full">
+                            <div className="text-[0.8cqw] font-mono tabular-nums font-semibold mb-[0.35cqw] truncate max-w-full">
                               {bar.displayValue}
                             </div>
                           )}
@@ -681,15 +687,15 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                               backgroundColor: i === slide.chartBars.length - 1 ? accent : theme.muted,
                               opacity: i === slide.chartBars.length - 1 ? 1 : 0.45,
                             }}
-                            className={`w-full ${compact ? "rounded-t-[1px]" : "rounded-t-md"}`}
+                            className={`w-full ${compact ? "rounded-t-[1px]" : "rounded-t-[0.35cqw]"}`}
                           />
                         </div>
                       );
                     })}
                   </div>
-                  <div className={`flex ${compact ? "gap-1 mt-0.5" : "gap-3 mt-2"}`}>
+                  <div className={`flex ${compact ? "gap-[1.6cqw] mt-[0.8cqw]" : "gap-[1.2cqw] mt-[0.55cqw]"}`}>
                     {slide.chartBars.slice(0, 8).map((bar, i) => (
-                      <div key={i} style={{ color: theme.muted }} className={`flex-1 text-center truncate ${compact ? "text-[4px]" : "text-[clamp(9px,0.78vw,11px)]"}`}>
+                      <div key={i} style={{ color: theme.muted }} className={`flex-1 text-center truncate ${compact ? "text-[2.4cqw]" : "text-[0.82cqw]"}`}>
                         {bar.label}
                       </div>
                     ))}
@@ -697,13 +703,13 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                 </div>
                 <div className="col-span-4 flex flex-col justify-between h-full min-h-0">
                   {!compact && slide.metrics.length > 0 && (
-                    <div className="space-y-3">
+                    <div className="space-y-[0.95cqw]">
                       {slide.metrics.slice(0, 3).map((m, i) => (
-                        <div key={i} style={{ borderColor: theme.border }} className="border-b pb-2.5">
-                          <div style={{ color: theme.muted }} className="text-[clamp(9px,0.8vw,11px)]">
+                        <div key={i} style={{ borderColor: theme.border }} className="border-b pb-[0.7cqw]">
+                          <div style={{ color: theme.muted }} className="text-[0.84cqw] truncate">
                             {m.label}
                           </div>
-                          <div className="font-mono font-bold tabular-nums text-[clamp(14px,1.4vw,21px)] mt-0.5">
+                          <div className="font-mono font-bold tabular-nums text-[1.45cqw] mt-[0.15cqw] truncate">
                             {m.value}
                           </div>
                         </div>
@@ -711,11 +717,11 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                     </div>
                   )}
                   {!compact && slide.table.rows.length > 0 && (
-                    <div className="text-[clamp(9px,0.75vw,11px)] space-y-1 pt-2">
+                    <div className="text-[0.8cqw] space-y-[0.38cqw] pt-[0.6cqw]">
                       {slide.table.rows.slice(-4).map((r, ri) => (
-                        <div key={ri} className="flex items-center justify-between gap-2 tabular-nums">
-                          <span style={{ color: theme.muted }}>{r[0]}</span>
-                          <span className="font-mono font-medium">{r[2] || r[1]}</span>
+                        <div key={ri} className="flex items-center justify-between gap-[0.8cqw] tabular-nums">
+                          <span style={{ color: theme.muted }} className="truncate">{r[0]}</span>
+                          <span className="font-mono font-medium shrink-0">{r[2] || r[1]}</span>
                         </div>
                       ))}
                     </div>
@@ -726,33 +732,33 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
 
             {/* Table Layout */}
             {slide.layout === "table" && (
-              <div className={`flex-1 flex flex-col justify-between min-h-0 ${compact ? "gap-1" : "gap-4"}`}>
+              <div className={`flex-1 flex flex-col justify-center min-h-0 ${compact ? "gap-[1.4cqw]" : "gap-[1.15cqw]"}`}>
                 {!compact && slide.metrics.length > 0 && (
-                  <div className="flex flex-wrap gap-8 pb-2 border-b" style={{ borderColor: theme.border }}>
+                  <div className="flex flex-wrap items-baseline gap-x-[3cqw] gap-y-[0.6cqw] pb-[0.8cqw] border-b shrink-0" style={{ borderColor: theme.border }}>
                     {slide.metrics.slice(0, 4).map((m, i) => (
-                      <div key={i}>
-                        <div style={{ color: theme.muted }} className="text-[clamp(9px,0.8vw,11px)]">{m.label}</div>
-                        <div className="font-mono font-bold tabular-nums text-[clamp(14px,1.35vw,20px)]">{m.value}</div>
+                      <div key={i} className="min-w-0">
+                        <div style={{ color: theme.muted }} className="text-[0.82cqw] truncate">{m.label}</div>
+                        <div className="font-mono font-bold tabular-nums text-[1.32cqw] truncate">{m.value}</div>
                       </div>
                     ))}
                   </div>
                 )}
-                <div style={{ borderColor: theme.border, backgroundColor: theme.surface }} className={`flex-1 overflow-hidden border backdrop-blur-xs ${compact ? "rounded-sm" : "rounded-lg"}`}>
-                  <table className={`w-full border-collapse ${compact ? "text-[4.5px]" : "text-[clamp(10px,0.85vw,13px)]"}`}>
+                <div style={{ borderColor: theme.border, backgroundColor: theme.surface }} className={`overflow-hidden border backdrop-blur-xs min-h-0 ${compact ? "rounded-sm" : "rounded-[0.65cqw]"}`}>
+                  <table className={`w-full border-collapse ${compact ? "text-[2.7cqw]" : "text-[0.88cqw]"}`}>
                     <thead>
                       <tr style={{ backgroundColor: theme.tableHeadBg }}>
                         {slide.table.headers.map((h, i) => (
-                          <th key={i} style={{ borderColor: theme.border }} className={`text-left font-semibold border-b truncate ${compact ? "px-1 py-0.5" : "px-3.5 py-2.5"}`}>
+                          <th key={i} style={{ borderColor: theme.border }} className={`text-left font-semibold border-b truncate ${compact ? "px-[1cqw] py-[0.6cqw]" : "px-[1.15cqw] py-[0.68cqw]"}`}>
                             {h}
                           </th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {slide.table.rows.slice(0, compact ? 4 : 8).map((row, ri) => (
+                      {slide.table.rows.slice(0, compact ? 4 : 7).map((row, ri) => (
                         <tr key={ri} style={{ borderColor: theme.border }} className="border-b last:border-b-0">
                           {row.map((cell, ci) => (
-                            <td key={ci} className={`align-top ${compact ? "px-1 py-0.5 truncate max-w-[80px]" : "px-3.5 py-2 leading-snug"} ${ci === 0 ? "font-semibold" : ""} ${/^\d/.test(cell) ? "font-mono tabular-nums" : ""}`}>
+                            <td key={ci} className={`align-top ${compact ? "px-[1cqw] py-[0.55cqw] truncate max-w-[30cqw]" : "px-[1.15cqw] py-[0.62cqw] leading-[1.24]"} ${ci === 0 ? "font-semibold" : ""} ${/^\d/.test(cell) ? "font-mono tabular-nums" : ""}`}>
                               {cell}
                             </td>
                           ))}
@@ -766,37 +772,56 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
 
             {/* Split Layout */}
             {slide.layout === "split" && (
-              <div className={`flex-1 grid grid-cols-12 min-h-0 ${compact ? "gap-2" : "gap-7 items-start"}`}>
-                <div className="col-span-6 space-y-2.5">
-                  {slide.chartBars.slice(0, compact ? 4 : 6).map((bar, i) => {
-                    const pct = Math.max(4, Math.round((Number(bar.value || 0) / maxBar) * 100));
-                    return (
-                      <div key={i} className={compact ? "space-y-0.5" : "space-y-1"}>
-                        <div className={`flex justify-between gap-2 ${compact ? "text-[4.5px]" : "text-[clamp(10px,0.85vw,12px)]"}`}>
-                          <span className="truncate font-medium">{bar.label}</span>
-                          <span className="font-mono tabular-nums shrink-0">{bar.displayValue}</span>
-                        </div>
-                        <div style={{ backgroundColor: theme.surface }} className={`w-full overflow-hidden rounded-full ${compact ? "h-1" : "h-2"}`}>
-                          <div style={{ width: `${pct}%`, backgroundColor: accent }} className="h-full rounded-full" />
+              <div className={`flex-1 flex flex-col justify-center min-h-0 ${compact ? "gap-[1.4cqw]" : "gap-[1.3cqw]"}`}>
+                {!compact && slide.metrics.length > 0 && (
+                  <div className="flex flex-wrap items-baseline gap-x-[3cqw] gap-y-[0.5cqw] pb-[0.8cqw] border-b shrink-0" style={{ borderColor: theme.border }}>
+                    {slide.metrics.slice(0, 4).map((m, i) => (
+                      <div key={i} className="min-w-0">
+                        <div style={{ color: theme.muted }} className="text-[0.82cqw] truncate">{m.label}</div>
+                        <div className="flex items-baseline gap-[0.5cqw]">
+                          <span className="font-mono font-bold tabular-nums text-[1.42cqw] truncate">{m.value}</span>
+                          {m.note && (
+                            <span style={{ color: accent }} className="font-mono text-[0.86cqw] font-semibold shrink-0">
+                              {m.note}
+                            </span>
+                          )}
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-                <div style={{ borderColor: theme.border }} className={`col-span-6 border-l ${compact ? "pl-2 space-y-1" : "pl-6 space-y-2.5"}`}>
-                  {!compact && (
-                    <div style={{ color: theme.muted }} className="text-[clamp(10px,0.85vw,12px)] font-semibold">
-                      Asosiy pozitsiyalar
-                    </div>
-                  )}
-                  <ul className={compact ? "space-y-0.5" : "space-y-2.5"}>
-                    {slide.bullets.slice(0, compact ? 3 : 6).map((b, i) => (
-                      <li key={i} className={`flex items-start gap-2 leading-snug ${compact ? "text-[4.5px] truncate" : "text-[clamp(10.5px,0.9vw,13px)]"}`}>
-                        <span style={{ color: accent }} className="font-mono font-semibold shrink-0">{String(i + 1).padStart(2, "0")}</span>
-                        <span className={compact ? "truncate" : ""}>{b}</span>
-                      </li>
                     ))}
-                  </ul>
+                  </div>
+                )}
+                <div className={`grid grid-cols-12 min-h-0 items-center ${compact ? "gap-[2.5cqw]" : "gap-[2.8cqw]"}`}>
+                  <div className={`col-span-6 ${compact ? "space-y-[1.4cqw]" : "space-y-[1.18cqw]"}`}>
+                    {slide.chartBars.slice(0, compact ? 4 : 6).map((bar, i) => {
+                      const pct = Math.max(4, Math.round((Number(bar.value || 0) / maxBar) * 100));
+                      return (
+                        <div key={i} className={compact ? "space-y-[0.5cqw]" : "space-y-[0.38cqw]"}>
+                          <div className={`flex justify-between gap-[1cqw] leading-none ${compact ? "text-[2.8cqw]" : "text-[0.98cqw]"}`}>
+                            <span className="truncate font-medium">{bar.label}</span>
+                            <span className="font-mono font-semibold tabular-nums shrink-0">{bar.displayValue}</span>
+                          </div>
+                          <div style={{ backgroundColor: theme.surface }} className={`w-full overflow-hidden rounded-full ${compact ? "h-[1.2cqw]" : "h-[0.65cqw]"}`}>
+                            <div style={{ width: `${pct}%`, backgroundColor: accent }} className="h-full rounded-full" />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div style={{ borderColor: theme.border }} className={`col-span-6 border-l min-w-0 ${compact ? "pl-[2.5cqw] space-y-[1.2cqw]" : "pl-[2.4cqw] space-y-[0.95cqw]"}`}>
+                    {!compact && (
+                      <div style={{ color: theme.muted }} className="text-[0.88cqw] font-semibold uppercase tracking-wider">
+                        Asosiy pozitsiyalar
+                      </div>
+                    )}
+                    <ul className={compact ? "space-y-[1cqw]" : "space-y-[0.92cqw]"}>
+                      {slide.bullets.slice(0, compact ? 3 : 6).map((b, i) => (
+                        <li key={i} className={`flex items-start gap-[0.8cqw] leading-[1.28] ${compact ? "text-[2.8cqw] truncate" : "text-[0.96cqw]"}`}>
+                          <span style={{ color: accent }} className="font-mono font-semibold shrink-0">{String(i + 1).padStart(2, "0")}</span>
+                          <span className={compact ? "truncate" : "line-clamp-2"}>{b}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
               </div>
             )}
@@ -804,10 +829,10 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
             {/* Bullets Layout */}
             {slide.layout === "bullets" && (
               <div className="flex-1 flex flex-col justify-center min-h-0">
-                <ul className={compact ? "space-y-1" : "space-y-4 max-w-[74%]"}>
-                  {slide.bullets.slice(0, compact ? 4 : 8).map((b, i) => (
-                    <li key={i} className={`flex items-start gap-3 leading-snug ${compact ? "text-[5px]" : "text-[clamp(12px,1.2vw,17px)]"}`}>
-                      <span style={{ backgroundColor: accent }} className={`${compact ? "w-1 h-1 mt-1" : "w-2 h-2 mt-[0.45em]"} rounded-full shrink-0`} />
+                <ul className={compact ? "space-y-[1.6cqw]" : "space-y-[1.6cqw] max-w-[76%]"}>
+                  {slide.bullets.slice(0, compact ? 4 : 7).map((b, i) => (
+                    <li key={i} className={`flex items-start gap-[1.05cqw] leading-[1.35] ${compact ? "text-[3.3cqw] truncate" : "text-[1.3cqw]"}`}>
+                      <span style={{ backgroundColor: accent }} className={`${compact ? "w-[1.2cqw] h-[1.2cqw] mt-[0.45em]" : "w-[0.55cqw] h-[0.55cqw] mt-[0.48em]"} rounded-full shrink-0`} />
                       <span>{b}</span>
                     </li>
                   ))}
@@ -855,21 +880,21 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
             }}
             className={`absolute z-20 ${interactive ? "cursor-move" : ""} ${
               isSelected ? "ring-2 ring-blue-500/60" : ""
-            } ${el.type === "note" || el.type === "metric" ? (compact ? "p-1 border rounded-sm" : "p-3 border rounded-lg backdrop-blur-xs") : ""}`}
+            } ${el.type === "note" || el.type === "metric" ? (compact ? "p-[1.5cqw] border rounded-sm" : "p-[1.1cqw] border rounded-[0.6cqw] backdrop-blur-xs") : ""}`}
           >
             {el.type === "divider" ? (
-              <div style={{ backgroundColor: el.color || accent }} className={compact ? "h-[1.5px] w-full" : "h-[2px] w-full"} />
+              <div style={{ backgroundColor: el.color || accent }} className={compact ? "h-[0.7cqw] w-full" : "h-[0.18cqw] w-full"} />
             ) : el.type === "metric" ? (
               <div style={{ textAlign: el.align || "left" }}>
-                <div style={{ color: theme.muted }} className={compact ? "text-[4px] truncate" : "text-[clamp(9px,0.8vw,11px)] truncate"}>
+                <div style={{ color: theme.muted }} className={compact ? "text-[2.6cqw] truncate" : "text-[0.82cqw] truncate"}>
                   {el.label || "Ko'rsatkich"}
                 </div>
-                <div style={{ fontSize: compact ? "7px" : `${Math.max(12, el.fontSize || 24)}px` }} className={`font-mono tabular-nums leading-tight mt-0.5 ${el.bold !== false ? "font-bold" : "font-medium"}`}>
+                <div style={{ fontSize: compact ? "4cqw" : `${Math.max(1.0, (el.fontSize || 24) / 14)}cqw` }} className={`font-mono tabular-nums leading-tight mt-[0.2cqw] ${el.bold !== false ? "font-bold" : "font-medium"}`}>
                   {el.text}
                 </div>
               </div>
             ) : (
-              <div style={{ fontSize: compact ? "5px" : `${Math.max(10, el.fontSize || 15)}px`, textAlign: el.align || "left" }} className={`leading-snug whitespace-pre-wrap break-words ${el.bold ? "font-bold" : "font-normal"}`}>
+              <div style={{ fontSize: compact ? "3cqw" : `${Math.max(0.85, (el.fontSize || 15) / 14)}cqw`, textAlign: el.align || "left" }} className={`leading-snug whitespace-pre-wrap break-words ${el.bold ? "font-bold" : "font-normal"}`}>
                 {el.text}
               </div>
             )}
@@ -902,7 +927,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
             backgroundColor: theme.surface,
             borderColor: accent,
           }}
-          className="relative z-10 border rounded-lg px-4 py-2.5 mb-2 grid grid-cols-5 gap-3 backdrop-blur-xs"
+          className="relative z-10 border rounded-[0.6cqw] px-[1.6cqw] py-[0.85cqw] mb-[0.85cqw] grid grid-cols-5 gap-[1.2cqw] backdrop-blur-xs shrink-0"
         >
           {[
             { label: "Asoschi", value: effectiveContact.founderName },
@@ -917,11 +942,11 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
             <div key={item.label} className="min-w-0">
               <div
                 style={{ color: accent }}
-                className="text-[clamp(7.5px,0.62vw,9.5px)] font-bold uppercase tracking-wider truncate"
+                className="text-[0.68cqw] font-bold uppercase tracking-wider truncate"
               >
                 {item.label}
               </div>
-              <div className="font-mono font-semibold text-[clamp(9px,0.78vw,11.5px)] truncate mt-0.5">
+              <div className="font-mono font-semibold text-[0.84cqw] truncate mt-[0.15cqw]">
                 {item.value}
               </div>
             </div>
@@ -932,11 +957,11 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
       {/* Bottom hairline with Website URL & Contact Details */}
       <div
         style={{ borderColor: theme.border, color: theme.muted }}
-        className={`flex items-center justify-between gap-3 relative z-10 border-t ${
-          compact ? "pt-1 text-[4px]" : "pt-2.5 text-[clamp(8.5px,0.72vw,10.5px)]"
+        className={`flex items-center justify-between gap-[1.5cqw] relative z-10 border-t shrink-0 leading-none ${
+          compact ? "pt-[1.2cqw] text-[2.4cqw]" : "pt-[0.9cqw] text-[0.78cqw]"
         }`}
       >
-        <span className="font-mono truncate max-w-[78%]">
+        <span className="font-mono truncate max-w-[76%]">
           {formatContactLine(effectiveContact)}
         </span>
         <span className="shrink-0 truncate">
@@ -1497,9 +1522,9 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
 
       {/* VIEW 1: Interactive 16:9 Canvas Studio */}
       {viewMode === "canvas" && activeSlide && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <div className="grid grid-cols-1 xl:grid-cols-[156px_minmax(0,1fr)_280px] gap-4 items-start">
           {/* Thumbnails */}
-          <div className="xl:col-span-2 bg-white border border-slate-200 rounded-xl p-3 space-y-2 max-h-[780px] overflow-y-auto">
+          <div className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-2 max-h-[780px] overflow-y-auto">
             <div className="flex items-center justify-between px-1">
               <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
                 Slaydlar
@@ -1563,7 +1588,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           </div>
 
           {/* Center 16:9 Stage */}
-          <div className="xl:col-span-7 space-y-3">
+          <div className="min-w-0 space-y-3">
             <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-[11px] font-semibold text-slate-500 mr-1">Qo'shish:</span>
@@ -1653,7 +1678,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           </div>
 
           {/* Right Inspector */}
-          <div className="xl:col-span-3 bg-white border border-slate-200 rounded-xl overflow-hidden max-h-[780px] flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden max-h-[780px] flex flex-col">
             <div className="p-2 border-b border-slate-200 flex items-center gap-1 bg-slate-50">
               <button
                 type="button"
