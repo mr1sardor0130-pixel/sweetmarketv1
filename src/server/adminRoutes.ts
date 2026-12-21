@@ -3,6 +3,7 @@ import { Router } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { normalizeTargetGender, normalizeTargetRecipients } from "../lib/cakeRules.ts";
 import { buildTotpUri, generateTotpSecret, verifyTotpToken } from "../lib/totp.ts";
+import { registerPitchDeckAdminRoutes } from "./pitchDeckRoutes.ts";
 import QRCode from "qrcode";
 import {
   ensureAdminCredentialSchema,
@@ -6776,6 +6777,8 @@ export function createAdminRouter() {
       res.status(500).json({ error: "Arizalarni yuklab bo'lmadi." });
     }
   });
+
+  registerPitchDeckAdminRoutes(router);
 
   return router;
 }

@@ -43,6 +43,7 @@ import {
   Play,
   Plus,
   Power,
+  Presentation,
   QrCode,
   RefreshCw,
   Search,
@@ -66,6 +67,7 @@ import {
   X,
 } from "lucide-react";
 import { AdminBatchImporterPanel, AdminQuickAddBar } from "./AdminProductSpeedTools";
+import AdminPresentationStudio from "./AdminPresentationStudio";
 import {
   MARKUP_TYPE_OPTIONS,
   ProductMarkupType,
@@ -103,6 +105,7 @@ type AdminSection =
   | "restaurants"
   | "payouts"
   | "monitoring"
+  | "presentation"
   | "ai_cakes"
   | "chats"
   | "marketing"
@@ -138,6 +141,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   restaurants: "Hamkor Restoranlar & Arizalar",
   payouts: "Hamkor Hisob-Kitoblari (Payouts)",
   monitoring: "Oborot Monitoringi, Sof Foyda & Soliqlar",
+  presentation: "Loyiha Taqdimoti",
   ai_cakes: "AI Tort Arizalari & Narxlash",
   chats: "Mijozlar Chati (Telegram Live Support)",
   marketing: "Promokodlar, Bonuslar va Bannerlar",
@@ -2155,6 +2159,7 @@ export default function AdminPanel({
               },
               { id: "payouts", label: "Hisob-kitoblar", icon: Banknote, badge: 0 },
               { id: "monitoring", label: "Monitoring & Foyda", icon: BarChart3, badge: 0 },
+              { id: "presentation", label: "Loyiha Taqdimoti", icon: Presentation, badge: 0 },
               { id: "ai_cakes", label: "AI Tort Arizalari", icon: Sparkles, badge: 0 },
               {
                 id: "chats",
@@ -7539,6 +7544,10 @@ export default function AdminPanel({
                   ))}
               </div>
             </div>
+          )}
+
+          {section === "presentation" && (
+            <AdminPresentationStudio apiFetch={apiFetch} />
           )}
 
           {/* 8. SETTINGS, SECURITY (2FA) & TELEGRAM BOT SECTION */}
