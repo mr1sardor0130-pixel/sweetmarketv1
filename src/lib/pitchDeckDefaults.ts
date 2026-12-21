@@ -16,7 +16,7 @@ export const DEFAULT_DECK_CONTACT: PitchDeckContact = {
 };
 
 /**
- * 11 unique, non-repeating 16:9 editorial backdrops — one bespoke image per slide.
+ * 12 unique, non-repeating 16:9 editorial backdrops — one bespoke image per slide.
  */
 export const DECK_BACKDROP_PRESETS: Array<{
   id: string;
@@ -29,9 +29,9 @@ export const DECK_BACKDROP_PRESETS: Array<{
     url: "/src/assets/images/deck_hero_patisserie_1797844510702.jpg",
   },
   {
-    id: "artisan_display",
-    label: "02 · Muammo — Premium vitrina",
-    url: "/src/assets/images/deck_artisan_display_1797844511660.jpg",
+    id: "problem_seamless",
+    label: "02 · Muammo — Buyurtma qutisi",
+    url: "/src/assets/images/deck_problem_seamless_1797849948340.jpg",
   },
   {
     id: "ai_cake_studio",
@@ -64,18 +64,23 @@ export const DECK_BACKDROP_PRESETS: Array<{
     url: "/src/assets/images/deck_catalog_macarons_1797845335897.jpg",
   },
   {
+    id: "competitors_landscape",
+    label: "09 · Raqobatchilar — Bozor panoramasi",
+    url: "/src/assets/images/deck_competitors_landscape_1797849931332.jpg",
+  },
+  {
     id: "quality_craft",
-    label: "09 · Ustunlik — Ganash va sifat",
+    label: "10 · Ustunlik — Ganash va sifat",
     url: "/src/assets/images/deck_quality_craft_1797845334383.jpg",
   },
   {
     id: "growth_abstract",
-    label: "10 · Prognoz — Arxitektura va o'sish",
+    label: "11 · Prognoz — Arxitektura va o'sish",
     url: "/src/assets/images/deck_growth_abstract_1797844512512.jpg",
   },
   {
     id: "roadmap_tashkent",
-    label: "11 · Yo'l xaritasi va aloqa — Toshkent",
+    label: "12 · Yo'l xaritasi va aloqa — Toshkent",
     url: "/src/assets/images/deck_roadmap_tashkent_1797845335661.jpg",
   },
 ];
@@ -138,17 +143,15 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
 
   const isPreLaunch = f.totalOrders < 10 || f.totalRevenue < 500_000;
   const commissionRate = 0.1;
-  const usdRate = 12_700;
 
-  // Anchor basket value: live AOV if established, else realistic Tashkent pastry basket
+  // Basket value anchored to live orders when present, else standard Tashkent celebration cake check
   const effectiveAov = f.avgOrderValue >= 50_000 ? f.avgOrderValue : 240_000;
 
-  // Current onboarding base
   const activePartners = m.activeRestaurants;
   const verifiedPartners = m.verifiedRestaurants;
   const totalPipeline = m.activeRestaurants + m.pendingApplications + m.approvedApplications;
 
-  // 12-month launch ramp (6 two-month stages) for pre-launch readiness
+  // 12-month launch ramp (6 two-month stages)
   const launchStages = [
     { label: "1–2 oy", partners: 25, orders: 180 },
     { label: "3–4 oy", partners: 45, orders: 520 },
@@ -164,7 +167,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
   const launchYear1Orders = launchStages.reduce((s, x) => s + x.orders, 0);
   const launchYear1Gmv = launchYear1Orders * effectiveAov;
 
-  // 3-year projection anchored cleanly to launch ramp or live run-rate
+  // 3-year projection in UZS (no arbitrary FX disclaimer)
   const forecastYear1Orders = isPreLaunch
     ? launchYear1Orders
     : Math.max(Math.round((f.totalOrders / 3) * 12), launchYear1Orders);
@@ -174,10 +177,6 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
   const forecastYear1Gmv = forecastYear1Orders * effectiveAov;
   const forecastYear2Gmv = forecastYear2Orders * effectiveAov;
   const forecastYear3Gmv = forecastYear3Orders * effectiveAov;
-
-  const year1Usd = (forecastYear1Gmv / usdRate / 1_000).toFixed(0);
-  const year2Usd = (forecastYear2Gmv / usdRate / 1_000).toFixed(0);
-  const year3Usd = (forecastYear3Gmv / usdRate / 1_000_000).toFixed(2);
 
   return [
     {
@@ -200,7 +199,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       bullets: [],
       chartBars: [],
       table: { headers: [], rows: [] },
-      notes: `Kirish slaydi. Bosqich: rasmiy savdo ochilishi oldidan hamkor sexlar va restoranlarni ulash. Sayt: ${contact.websiteUrl}.`,
+      notes: `Kirish slaydi. Hozirgi bosqich: hamkor sexlar va restoranlarni ulash. Rasmiy sayt: ${contact.websiteUrl}.`,
       status: "tayyor",
       elements: [],
     },
@@ -209,12 +208,12 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       sectionLabel: "02",
       title: "Bozordagi muammo",
       subtitle:
-        "O'zbekistonda tort va shirinlik buyurtmalarining asosiy qismi hanuz tarqoq va qo'lda boshqariladi.",
+        "O'zbekistonda tort va shirinlik buyurtmalarining katta qismi hanuz tarqoq va qo'lda boshqariladi.",
       layout: "bullets",
       theme: "cocoa",
       accentColor: "#F59E0B",
       backgroundImage: DECK_BACKDROP_PRESETS[1].url,
-      overlayOpacity: 0.72,
+      overlayOpacity: 0.56,
       metrics: [
         { label: "Buyurtma kanali", value: "DM / qo'ng'iroq", note: "Standartlashmagan" },
         { label: "To'lov ishonchi", value: "Naqd / karta", note: "Kafolatsiz o'tkazma" },
@@ -222,12 +221,12 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       bullets: [
         "Mijozlar ishonchli qandolatxona topish, narx va yetkazish vaqtini solishtirish uchun o'nlab sahifalarni ko'rishga majbur",
         "Individual tort dizaynini yozishmada tushuntirish qiyin — natijada xatoliklar, kechikish va rad etishlar ko'p",
-        "Qandolat sexlari va pishiriqchilarda buyurtma hisobi, rasmiy chek va qayta sotuv vositalari yetishmaydi",
+        "Mustaqil qandolat sexlari (bozorning ~55% ulushi) uchun buyurtma hisobi, rasmiy chek va CRM vositalari yetishmaydi",
         "Umumiy ovqat yetkazish ilovalari nozik tort logistikasi va oldindan buyurtma jarayoniga moslashmagan",
       ],
       chartBars: [],
       table: { headers: [], rows: [] },
-      notes: "Bozordagi asosiy og'riq: vaqt yo'qotish, ishonchsiz to'lov va individual buyurtmadagi tushunmovchiliklar.",
+      notes: "Euromonitor ma'lumotiga ko'ra pishiriq va qandolat bozorining 55%+ qismi hanuz tarqoq, mustaqil ishlab chiqaruvchilar qo'lida.",
       status: "tayyor",
       elements: [],
     },
@@ -264,59 +263,59 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       sectionLabel: "04",
       title: "Bozor hajmi: TAM · SAM · SOM",
       subtitle:
-        "O'zbekiston qandolat bozori ko'lami va 36 oy ichida bosqichma-bosqich egallanadigan maqsadli ulush.",
+        "Tadqiqot ma'lumotlari asosida O'zbekiston qandolat bozori ko'lami va 36 oylik maqsadli ulush.",
       layout: "market",
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[3].url,
       overlayOpacity: 0.74,
       metrics: [
-        { label: "TAM", value: "$480 mln", note: "~6,1 trln so'm / yil" },
-        { label: "SAM", value: "$92 mln", note: "~1,17 trln so'm / yil" },
-        { label: "SOM (36 oy)", value: "$4,1 mln", note: "~52 mlrd so'm GMV" },
+        { label: "TAM", value: "$820 mln", note: "Yillik umumiy bozor" },
+        { label: "SAM", value: "$95 mln", note: "11,6% · yirik shaharlar" },
+        { label: "SOM (36 oy)", value: "$4,2 mln", note: "4,4% SAM ulushi" },
       ],
       bullets: [],
       chartBars: [],
       table: {
-        headers: ["Daraja", "Segment", "Yillik hajm ($)", "Yillik hajm (so'm)"],
+        headers: ["Daraja", "Segment", "Yillik hajm", "Ulush / sur'at"],
         rows: [
-          ["TAM", "O'zbekiston qandolat, tort va shirinlik bozori", "$480 mln", "6,1 trln so'm"],
-          ["SAM", "Toshkent va yirik shaharlar onlayn segmenti", "$92 mln", "1,17 trln so'm"],
-          ["SOM", "3 yilda maqsadli ulush (SAM ning 4,5%)", "$4,1 mln", "52 mlrd so'm"],
+          ["TAM", "O'zbekiston qandolat, tort va shirinlik bozori (37,8 mln aholi)", "$820 mln", "100% · +6% CAGR"],
+          ["SAM", "Toshkent (3,2 mln) va yirik shaharlar onlayn desert segmenti", "$95 mln", "11,6% TAM"],
+          ["SOM", "36 oylik maqsad (400+ hamkor, oyiga ~18 000 buyurtma)", "$4,2 mln", "4,4% SAM"],
         ],
       },
       marketSizing: {
         tam: {
           code: "TAM",
           title: "Umumiy bozor (O'zbekiston)",
-          valuePrimary: "$480 mln",
-          valueSecondary: "6,1 trln so'm / yil",
+          valuePrimary: "$820 mln",
+          valueSecondary: "100% · +6% CAGR",
           shareLabel: "100%",
           description:
-            "Respublika bo'ylab tort, pishiriq, shokolad va sovg'a shirinliklari yillik chakana savdosi bahosi.",
+            "37,8 mln aholi uchun qandolat, tort va shirinlik chakana bozori (shakarli qandolat $288 mln, keng qandolat $800 mln+, 55% mustaqil sexlar).",
         },
         sam: {
           code: "SAM",
-          title: "Raqamli xizmat ko'rsatiladigan bozor",
-          valuePrimary: "$92 mln",
-          valueSecondary: "1,17 trln so'm / yil",
-          shareLabel: "19% TAM",
+          title: "Onlayn tort va desert segmenti",
+          valuePrimary: "$95 mln",
+          valueSecondary: "11,6% TAM",
+          shareLabel: "11,6% TAM",
           description:
-            "Toshkent va viloyat markazlarida internet/Telegram orqali buyurtma beruvchi uy-xo'jaliklari va B2B tadbirlar.",
+            "Toshkent (3,2 mln / aglomeratsiya 4,0 mln) va viloyat markazlarida internet (88%) orqali buyurtma beruvchi oilalar va B2B tadbirlar.",
         },
         som: {
           code: "SOM",
           title: "36 oylik maqsadli ulush",
-          valuePrimary: "$4,1 mln",
-          valueSecondary: "52 mlrd so'm GMV",
-          shareLabel: "4,5% SAM",
+          valuePrimary: "$4,2 mln",
+          valueSecondary: "4,4% SAM",
+          shareLabel: "4,4% SAM",
           description:
-            "400+ faol hamkor va oyiga ~18 000 buyurtma orqali erishiladigan strategik maqsad.",
+            "400+ faol hamkor sex/restoran va oyiga ~18 000 buyurtma orqali 3 yilda egallanadigan real ulush.",
         },
         methodologyNote:
-          "Hisob-kitob kursi: 1 USD ≈ 12 700 so'm. Qiymatlarni o'ng paneldan istalgan tadqiqot manbasiga moslab tahrirlash mumkin.",
+          "Manbalar: StrategyH (2026), Euromonitor International, ECDB ($140 mln oziq-ovqat e-commerce), UzDaily.",
       },
-      notes: "TAM — butun bozor; SAM — onlayn segment; SOM — 36 oy ichida egallanadigan real ulush.",
+      notes: "O'zbekiston aholisining 60% i 30 yoshdan kichik, internet qamrovi 88%, e-commerce ulushi 4,6% dan 9–11% gacha o'smoqda.",
       status: "tayyor",
       elements: [],
     },
@@ -383,7 +382,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
         ? [
             "Texnik platforma, TolovGo to'lov integratsiyasi, QR chek va AI Tort Studiyasi to'liq ishga tushirishga tayyor",
             "Hozirgi asosiy ustuvorlik — Toshkentdagi ishonchli qandolat sexlari, pishiriqchilar va restoranlarni ulash",
-            `Ro'yxatdan o'tgan dastlabki auditoriya: ${formatNumber(c.totalUsers)} nafar · AI tort dizaynlari: ${formatNumber(c.aiCakesCount)} ta`,
+            `Dastlabki ro'yxatdan o'tgan auditoriya: ${formatNumber(c.totalUsers)} nafar · AI tort dizaynlari: ${formatNumber(c.aiCakesCount)} ta`,
           ]
         : [
             `Yetkazilgan buyurtmalar tushumi: ${formatMoneyFull(f.completedRevenue)}`,
@@ -393,7 +392,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       chartBars: [],
       table: { headers: [], rows: [] },
       notes: isPreLaunch
-        ? "Savdo hali ommaviy ochilmagani aniq tushuntiriladi: avval sifatli hamkorlar va restoranlar bazasi to'planmoqda."
+        ? "Savdo ochilishidan oldin sifatli hamkorlar va restoranlar bazasi shakllantirilmoqda."
         : "Amaldagi operatsion natijalar.",
       status: "tayyor",
       elements: [],
@@ -405,7 +404,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
         ? "12 oylik ishga tushirish rejasi"
         : "Oylik savdo dinamikasi",
       subtitle: isPreLaunch
-        ? `Ommaviy savdo ochilgandan keyingi dastlabki 12 oyda bosqichma-bosqich GMV o'sish prognozi (o'rtacha chek: ${formatMoneyFull(effectiveAov)}).`
+        ? `Ommaviy savdo ochilgandan keyingi dastlabki 12 oyda bosqichma-bosqich GMV o'sish rejasi (o'rtacha chek: ${formatMoneyFull(effectiveAov)}).`
         : "So'nggi 6 oy davomida buyurtmalar soni va umumiy aylanma o'sishi.",
       layout: "chart",
       theme: "obsidian",
@@ -473,7 +472,7 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       sectionLabel: "07",
       title: "Hamkorlar tarmog'i",
       subtitle:
-        "Hozirda qandolat sexlari, butik pishiriqxonalar va restoranlarni seller.sweetmarket.uz orqali ulash jarayoni faol olib borilmoqda.",
+        "Qandolat sexlari, butik pishiriqxonalar va restoranlarni seller.sweetmarket.uz orqali ulash jarayoni faol olib borilmoqda.",
       layout: "table",
       theme: "obsidian",
       accentColor: "#D97706",
@@ -552,15 +551,79 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       elements: [],
     },
     {
-      id: "slide-comparison",
+      id: "slide-competitors",
       sectionLabel: "09",
-      title: "Raqobat ustunligi",
+      title: "Raqobatchilar tahlili",
       subtitle:
-        "Ixtisoslashgan qandolat platformasi sifatida SweetMarket mavjud muqobillardan nimasi bilan ajralib turadi.",
-      layout: "comparison",
+        "O'zbekiston bozoridagi asosiy o'yinchilar (2026): kuchli tomonlari va SweetMarket egallaydigan bo'shliq.",
+      layout: "table",
       theme: "obsidian",
       accentColor: "#D97706",
       backgroundImage: DECK_BACKDROP_PRESETS[8].url,
+      overlayOpacity: 0.8,
+      metrics: [
+        { label: "Yirik tarmoqlar", value: "Safia · CakeLab" },
+        { label: "Marketpleys", value: "Flowwow (5%+)" },
+        { label: "Agregatlar", value: "Yandex · Uzum" },
+        { label: "Bozor o'zgarishi", value: "Wolt chiqdi" },
+      ],
+      bullets: [],
+      chartBars: [],
+      table: {
+        headers: ["O'yinchi", "Model", "Kuchli tomoni", "Asosiy cheklovi"],
+        rows: [
+          [
+            "Safia Cafe & Bakery",
+            "O'z tarmog'i (150–180+ filial)",
+            "Kuchli brend, zavod va yetkazish",
+            "Faqat o'z mahsuloti — tashqi sexlar kira olmaydi",
+          ],
+          [
+            "CakeLab",
+            "Premium tarmoq (Toshkent)",
+            "Yuqori sifat va tezkor kuryer",
+            "Yopiq assortiment, marketpleys modeli yo'q",
+          ],
+          [
+            "Flowwow",
+            "Xalqaro sovg'a marketpleysi",
+            "Toshkentda ishlaydi, 5%+ komissiya",
+            "Asosiy fokus gul; AI tort eskizi va CRM yo'q",
+          ],
+          [
+            "Yandex Eats (+Express24)",
+            "Umumiy ovqat agregatori",
+            "Katta auditoriya va kuryer floti",
+            "Nozik va oldindan buyurtma tortga moslashmagan",
+          ],
+          [
+            "Uzum Tezkor",
+            "Ekotizim yetkazishi",
+            "Eng keng hududiy qamrov",
+            "Tayyor taom/oziq-ovqat fokusi, AI dizayn yo'q",
+          ],
+          [
+            "Instagram / Telegram",
+            "Norasmiy kanal",
+            "Erkin va keng tarqalgan",
+            "Qo'lda yozishma, QR chek va kafolat yo'q",
+          ],
+        ],
+      },
+      notes: "Wolt 2026-yil 5-martda O'zbekistondan chiqdi; Express24 esa Yandex Eats tarkibiga qo'shildi. Maxsus qandolat marketpleysi bo'shlig'i ochiq.",
+      status: "tayyor",
+      elements: [],
+    },
+    {
+      id: "slide-comparison",
+      sectionLabel: "10",
+      title: "Raqobat ustunligi",
+      subtitle:
+        "SweetMarket ixtisoslashgan qandolat platformasi sifatida bevosita va bilvosita raqobatchilardan nimasi bilan ustun.",
+      layout: "comparison",
+      theme: "obsidian",
+      accentColor: "#D97706",
+      backgroundImage: DECK_BACKDROP_PRESETS[9].url,
       overlayOpacity: 0.78,
       metrics: [
         { label: "Komissiya modeli", value: "10%", note: "Yakunlangan buyurtmadan" },
@@ -569,45 +632,45 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
       bullets: [],
       chartBars: [],
       table: {
-        headers: ["Mezon", "SweetMarket", "Instagram / Telegram", "Umumiy yetkazish"],
+        headers: ["Mezon", "SweetMarket", "Safia / CakeLab", "Flowwow", "Yandex / Uzum"],
         rows: [
-          ["AI individual tort eskizi", "Bor", "Yo'q", "Yo'q"],
-          ["Narx va do'konlarni solishtirish", "Bor", "Qo'lda", "Cheklangan"],
-          ["Rasmiy QR chek va to'lov kafolati", "Bor", "Yo'q", "Qisman"],
-          ["Hamkor shaxsiy domenga ulanishi", "Bor", "Yo'q", "Yo'q"],
-          ["Maxsus tort logistikasi (oldindan)", "Bor", "Kelishuv asosida", "Moslashmagan"],
-          ["2FA va yopiq hamkor CRM kabineti", "Bor", "Yo'q", "Bazaviy"],
+          ["Ko'p hamkorli marketpleys", "Bor", "Yo'q", "Bor", "Qisman"],
+          ["AI individual tort konstruktori", "Bor", "Yo'q", "Yo'q", "Yo'q"],
+          ["Hamkor shaxsiy domenga ulanishi", "Bor", "Yo'q", "Yo'q", "Yo'q"],
+          ["Oldindan buyurtma va tort logistikasi", "Bor", "Bor", "Qisman", "Cheklangan"],
+          ["Rasmiy QR chek va 2FA CRM kabinet", "Bor", "Ichki", "Qisman", "Bazaviy"],
+          ["Narx takliflarini solishtirish (Tender)", "Bor", "Yo'q", "Yo'q", "Yo'q"],
         ],
       },
-      notes: "Ixtisoslashuv va texnologik chuqurlik — SweetMarket ning asosiy raqobat devori.",
+      notes: "Ixtisoslashgan AI konstruktor + shaxsiy domen + tender taklif modeli SweetMarket ni raqobatchilardan ajratib turadi.",
       status: "tayyor",
       elements: [],
     },
     {
       id: "slide-forecast",
-      sectionLabel: "10",
+      sectionLabel: "11",
       title: "3 yillik moliyaviy prognoz",
       subtitle: `O'rtacha chek ${formatMoneyFull(effectiveAov)} va 10% komissiya modeli asosida Konservativ, Asosiy va Tez o'sish ssenariylari.`,
       layout: "forecast",
       theme: "obsidian",
       accentColor: "#D97706",
-      backgroundImage: DECK_BACKDROP_PRESETS[9].url,
+      backgroundImage: DECK_BACKDROP_PRESETS[10].url,
       overlayOpacity: 0.76,
       metrics: [
         {
           label: "1-yil GMV (Asosiy)",
           value: formatMoneyCompact(forecastYear1Gmv),
-          note: `~$${year1Usd} ming · ${formatNumber(forecastYear1Orders)} buyurtma`,
+          note: `${formatNumber(forecastYear1Orders)} buyurtma · 200 hamkor`,
         },
         {
           label: "2-yil GMV (Asosiy)",
           value: formatMoneyCompact(forecastYear2Gmv),
-          note: `~$${year2Usd} ming · ${formatNumber(forecastYear2Orders)} buyurtma`,
+          note: `${formatNumber(forecastYear2Orders)} buyurtma`,
         },
         {
           label: "3-yil GMV (Asosiy)",
           value: formatMoneyCompact(forecastYear3Gmv),
-          note: `~$${year3Usd} mln · ${formatNumber(forecastYear3Orders)} buyurtma`,
+          note: `${formatNumber(forecastYear3Orders)} buyurtma`,
         },
         {
           label: "3-yil sof komissiya (10%)",
@@ -666,20 +729,20 @@ export function buildDefaultExecutiveSlides(snapshot: PitchDeckSnapshot): PitchS
           ],
         ],
       },
-      notes: "O'sish modeli 3-yil yakunida $4,1 mln SOM (52 mlrd so'm) yillik aylanmaga chiqish yo'lini tayyorlaydi.",
+      notes: "10% komissiya daromadi bazaviy baho; qo'shimcha ravishda premium hamkor obunalari va shaxsiy domen tariflari qo'shiladi.",
       status: "reja",
       elements: [],
     },
     {
       id: "slide-roadmap",
-      sectionLabel: "11",
+      sectionLabel: "12",
       title: "Yo'l xaritasi va aloqa",
       subtitle:
         "Keyingi 12 oy bosqichlari, hududiy kengayish rejasi va to'g'ridan-to'g'ri hamkorlik uchun aloqa ma'lumotlari.",
       layout: "table",
       theme: "obsidian",
       accentColor: "#D97706",
-      backgroundImage: DECK_BACKDROP_PRESETS[10].url,
+      backgroundImage: DECK_BACKDROP_PRESETS[11].url,
       overlayOpacity: 0.78,
       metrics: [
         { label: "Jamoa", value: `${formatNumber(org.teamMembersCount || 1)} mutaxassis` },

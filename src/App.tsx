@@ -64,6 +64,7 @@ import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
 import DeliveryAddressMapModal from "./components/DeliveryAddressMapModal";
 import DesktopStorefront from "./components/DesktopStorefront";
+import EcosystemMvpBanner from "./components/EcosystemMvpBanner";
 import GiftAssistantChat, { GiftChatMessage } from "./components/GiftAssistantChat";
 import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView";
 import OnboardingModal from "./components/OnboardingModal";
@@ -5778,6 +5779,8 @@ export default function App() {
                   </div>
                 )}
               </section>
+
+              <EcosystemMvpBanner variant="mobile" />
             </div>
           )}
 

@@ -141,28 +141,28 @@ const DEFAULT_MARKET_SIZING: PitchMarketSizing = {
   tam: {
     code: "TAM",
     title: "Umumiy bozor (O'zbekiston)",
-    valuePrimary: "$480 mln",
-    valueSecondary: "6,1 trln so'm / yil",
+    valuePrimary: "$820 mln",
+    valueSecondary: "100% · +6% CAGR",
     shareLabel: "100%",
-    description: "Respublika bo'ylab tort, pishiriq va shirinlik bozorining yillik hajmi.",
+    description: "37,8 mln aholi uchun qandolat, tort va shirinlik chakana bozori (55% mustaqil sexlar).",
   },
   sam: {
     code: "SAM",
-    title: "Raqamli segment",
-    valuePrimary: "$92 mln",
-    valueSecondary: "1,17 trln so'm / yil",
-    shareLabel: "19% TAM",
-    description: "Yirik shaharlarda onlayn buyurtmaga tayyor mijozlar va B2B tadbirlar.",
+    title: "Onlayn tort va desert segmenti",
+    valuePrimary: "$95 mln",
+    valueSecondary: "11,6% TAM",
+    shareLabel: "11,6% TAM",
+    description: "Toshkent va yirik shaharlarda internet orqali buyurtma beruvchi oilalar va B2B tadbirlar.",
   },
   som: {
     code: "SOM",
     title: "36 oylik maqsadli ulush",
-    valuePrimary: "$4,1 mln",
-    valueSecondary: "52 mlrd so'm GMV",
-    shareLabel: "4,5% SAM",
-    description: "Platforma yaqin 3 yilda egallashi kutilayotgan maqsadli bozor ulushi.",
+    valuePrimary: "$4,2 mln",
+    valueSecondary: "4,4% SAM",
+    shareLabel: "4,4% SAM",
+    description: "400+ faol hamkor sex/restoran va oyiga ~18 000 buyurtma orqali maqsadli GMV.",
   },
-  methodologyNote: "Hisob-kitob modeli: 1 USD ≈ 12 700 so'm.",
+  methodologyNote: "Manbalar: StrategyH (2026), Euromonitor International, ECDB, UzDaily.",
 };
 
 interface SlideSurfaceProps {
@@ -752,7 +752,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                       {slide.table.rows.slice(0, compact ? 4 : 8).map((row, ri) => (
                         <tr key={ri} style={{ borderColor: theme.border }} className="border-b last:border-b-0">
                           {row.map((cell, ci) => (
-                            <td key={ci} className={`truncate max-w-[240px] ${compact ? "px-1 py-0.5" : "px-3.5 py-2"} ${ci === 0 ? "font-medium" : ""} ${/^\d/.test(cell) ? "font-mono tabular-nums" : ""}`}>
+                            <td key={ci} className={`align-top ${compact ? "px-1 py-0.5 truncate max-w-[80px]" : "px-3.5 py-2 leading-snug"} ${ci === 0 ? "font-semibold" : ""} ${/^\d/.test(cell) ? "font-mono tabular-nums" : ""}`}>
                               {cell}
                             </td>
                           ))}
@@ -1194,7 +1194,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       setUpdatedAt(null);
       setIsCustomSaved(false);
       setIsDirty(false);
-      showNotice("11 slaydli rasmli taqdimot qayta tuzildi.");
+      showNotice("12 slaydli rasmli taqdimot qayta tuzildi.");
     } catch (err: any) {
       setError(err?.message || "Yangilashda xatolik yuz berdi.");
     } finally {
@@ -1321,7 +1321,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   ? "Saqlanmagan o'zgarishlar"
                   : updatedAt
                   ? `Saqlangan: ${new Date(updatedAt).toLocaleDateString("uz-UZ")}`
-                  : "Standart 11 slayd"}
+                  : "Standart 12 slayd"}
               </span>
             </div>
           </div>
@@ -1363,11 +1363,11 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
             type="button"
             onClick={handleResetToFreshDeck}
             disabled={saving}
-            title="11 slaydli yangi taqdimotni qayta tuzish (takrorlanmagan fonlar, pre-launch prognoz va aloqa)"
+            title="12 slaydli yangi taqdimotni qayta tuzish (TAM/SAM/SOM, raqobatchilar, takrorlanmagan fonlar va aloqa)"
             className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">{isCustomSaved ? "Yangilash (11 slayd)" : "Qayta tuzish"}</span>
+            <span className="hidden xl:inline">{isCustomSaved ? "Yangilash (12 slayd)" : "Qayta tuzish"}</span>
           </button>
           <button
             type="button"

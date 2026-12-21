@@ -67,6 +67,7 @@ import {
 import AiCakeStudioWizard from "./AiCakeStudioWizard";
 import BirthdayRemindersCard from "./BirthdayRemindersCard";
 import CakeDesignerPreview from "./CakeDesignerPreview";
+import EcosystemMvpBanner from "./EcosystemMvpBanner";
 import ProductCard from "./ProductCard";
 import ProductDetailView, {
   BrandNavigationTarget,
@@ -4353,8 +4354,11 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
         )}
       </main>
 
+      {/* MVP Notice & Ecosystem Logo Carousel */}
+      <EcosystemMvpBanner variant="desktop" />
+
       {/* Desktop Footer */}
-      <footer className="relative z-10 bg-[#2B1508] text-[#EDE2D4] border-t border-[#4B2510] mt-14">
+      <footer className="relative z-10 bg-[#2B1508] text-[#EDE2D4] border-t border-[#4B2510] mt-10">
         <div className="max-w-[1380px] mx-auto px-8 py-12 grid grid-cols-12 gap-8">
           <div className="col-span-4 space-y-3">
             <div className="flex items-center gap-3">
