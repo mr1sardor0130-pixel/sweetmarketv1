@@ -1194,7 +1194,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       setUpdatedAt(null);
       setIsCustomSaved(false);
       setIsDirty(false);
-      showNotice("12 slaydli rasmli taqdimot qayta tuzildi.");
+      showNotice("13 slaydli rasmli taqdimot qayta tuzildi.");
     } catch (err: any) {
       setError(err?.message || "Yangilashda xatolik yuz berdi.");
     } finally {
@@ -1321,7 +1321,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   ? "Saqlanmagan o'zgarishlar"
                   : updatedAt
                   ? `Saqlangan: ${new Date(updatedAt).toLocaleDateString("uz-UZ")}`
-                  : "Standart 12 slayd"}
+                  : "Standart 13 slayd"}
               </span>
             </div>
           </div>
@@ -1363,11 +1363,11 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
             type="button"
             onClick={handleResetToFreshDeck}
             disabled={saving}
-            title="12 slaydli yangi taqdimotni qayta tuzish (TAM/SAM/SOM, raqobatchilar, takrorlanmagan fonlar va aloqa)"
+            title="13 slaydli yangi taqdimotni qayta tuzish (TAM/SAM/SOM, raqobatchilar, $50 000 budjet, takrorlanmagan fonlar va aloqa)"
             className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">{isCustomSaved ? "Yangilash (12 slayd)" : "Qayta tuzish"}</span>
+            <span className="hidden xl:inline">{isCustomSaved ? "Yangilash (13 slayd)" : "Qayta tuzish"}</span>
           </button>
           <button
             type="button"

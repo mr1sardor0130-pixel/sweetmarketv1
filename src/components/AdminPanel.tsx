@@ -4249,9 +4249,15 @@ export default function AdminPanel({
                       }
 
                       if (savedRest && (restForm.loginUsername.trim() || savedRest.loginUsername)) {
+                        const activeCabinetBase =
+                          settings.cabinetDomainEnabled !== false &&
+                          settings.cabinetDomainStatus === "active" &&
+                          settings.cabinetDomain
+                            ? `https://${String(settings.cabinetDomain).trim().toLowerCase()}`
+                            : window.location.origin;
                         setLastCreatedCredentials({
                           name: savedRest.name,
-                          url: `${window.location.origin}/partner/${savedRest.slug}`,
+                          url: `${activeCabinetBase}/partner/${savedRest.slug}`,
                           login: savedRest.loginUsername || restForm.loginUsername.trim(),
                           password: restForm.loginPassword.trim() || undefined,
                         });

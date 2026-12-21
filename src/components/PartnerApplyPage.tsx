@@ -530,8 +530,9 @@ export const PartnerApplyPage: React.FC<{
             5 daqiqada SweetMarket hamkoriga aylaning
           </h1>
           <p className="mx-auto mt-2.5 max-w-lg text-sm leading-relaxed text-[#5A4232]">
-            Har bir qadam alohida chiqadi. Arizangiz tasdiqlanganlik holati va kabinet havolasi
-            to&apos;g&apos;ridan-to&apos;g&apos;ri Telegram botingizga keladi.
+            Har bir qadam alohida chiqadi. Arizangiz odatda 24 soat ichida (zarur hollarda
+            qo&apos;shimcha tekshiruv bilan 7 ish kunigacha) ko&apos;rib chiqilib, natija va kabinet
+            havolasi Telegram botingizga keladi.
           </p>
         </div>
 
@@ -600,8 +601,9 @@ export const PartnerApplyPage: React.FC<{
                 Arizangiz muvaffaqiyatli yuborildi!
               </h2>
               <p className="mx-auto mt-2.5 max-w-md text-sm leading-relaxed text-[#5A4232]">
-                <b>{submittedBrand}</b> arizangiz ko&apos;rib chiqishga yuborildi. Tasdiqlangani
-                haqidagi xabar va kabinet ma&apos;lumotlari{" "}
+                <b>{submittedBrand}</b> arizangiz ko&apos;rib chiqishga yuborildi. Tekshiruv odatda{" "}
+                <b>24 soat ichida</b> (zarur hollarda qo&apos;shimcha tekshiruv bilan{" "}
+                <b>7 ish kunigacha</b>) yakunlanadi va kabinet ma&apos;lumotlari{" "}
                 <b>
                   {authUser?.telegramUsername
                     ? `@${authUser.telegramUsername}`

@@ -1429,8 +1429,8 @@ export async function exportPitchDeckPptx({
         const maxVal = Math.max(...s.chartBars.map((b) => b.value || 0), 1);
         s.chartBars.slice(0, 6).forEach((b, bi) => {
           const y = bodyTop + 0.2 + bi * 0.64;
-          slide.addText(b.label, { x: padX, y, w: hw - 1.0, h: 0.25, fontFace, fontSize: 11.5, bold: true, color: tc.textHex });
-          slide.addText(b.displayValue, { x: padX + hw - 1.0, y, w: 1.0, h: 0.25, fontFace, fontSize: 11.5, bold: true, align: "right", color: tc.textHex });
+          slide.addText(b.label, { x: padX, y, w: hw - 1.7, h: 0.25, fontFace, fontSize: 11.5, bold: true, color: tc.textHex });
+          slide.addText(b.displayValue, { x: padX + hw - 1.65, y, w: 1.65, h: 0.25, fontFace, fontSize: 11.5, bold: true, align: "right", color: tc.textHex });
           slide.addShape("roundRect", { x: padX, y: y + 0.3, w: hw, h: 0.12, rectRadius: 0.06, fill: { color: tc.surfaceHex, transparency: 25 }, line: { type: "none" } });
           slide.addShape("roundRect", { x: padX, y: y + 0.3, w: Math.max(0.18, (b.value / maxVal) * hw), h: 0.12, rectRadius: 0.06, fill: { color: tc.accentHex }, line: { type: "none" } });
         });

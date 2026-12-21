@@ -4161,7 +4161,8 @@ MUHIM QOIDALAR:
           `🆔 Ariza kodi: <code>${escapeTelegramHtml(applicationCode)}</code>\n` +
           `🏪 Brend: <b>${escapeTelegramHtml(businessName)}</b> (${escapeTelegramHtml(partnerCategory)})\n` +
           `📍 Manzil: ${escapeTelegramHtml(cityAddress)}\n` +
-          `📊 Holat: <b>Ko'rib chiqilmoqda ⏳</b>\n\n` +
+          `📊 Holat: <b>Ko'rib chiqilmoqda ⏳</b>\n` +
+          `⏱ Tekshiruv muddati: odatda <b>24 soat ichida</b> (zarur hollarda qo'shimcha tekshiruv bilan <b>7 ish kunigacha</b>).\n\n` +
           `Administrator arizangizni tekshirgach, <b>tasdiqlanganlik holati va kabinet ma'lumotlari</b> aynan shu Telegram botga yuboriladi!`;
         await sendTelegramMessage(verifiedTelegramId, applicantMsg, {
           reply_markup: {

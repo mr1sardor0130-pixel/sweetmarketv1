@@ -1,9 +1,33 @@
 import crypto from "crypto";
 import { lt } from "drizzle-orm";
-import { getDb } from "../db/index.ts";
+import { getCanonicalStoreSettings, getDb } from "../db/index.ts";
 import { partnerTelegramSessions, restaurants, users } from "../db/schema.ts";
 import { isEnvAdminTelegramId } from "./auth.ts";
+import { normalizeCustomDomain } from "./customDomain.ts";
 import { escapeTelegramHtml, isTelegramConfigured, sendTelegramMessage } from "./telegramHelpers.ts";
+
+/**
+ * Returns `https://<cabinetDomain>` when the unified partner cabinet subdomain
+ * (e.g. `my.sweetmarket.uz`) is enabled and DNS-verified (`active`).
+ * Otherwise safely falls back to the caller's public HTTPS origin so links never break.
+ */
+export async function resolveActiveCabinetOrigin(
+  fallbackOrigin: string | null
+): Promise<string | null> {
+  const cleanFallback = fallbackOrigin ? fallbackOrigin.replace(/\/+$/, "") : null;
+  try {
+    const settingsRow = await getCanonicalStoreSettings();
+    const enabled = settingsRow ? settingsRow.cabinetDomainEnabled !== false : false;
+    const status = String(settingsRow?.cabinetDomainStatus || "").toLowerCase();
+    const domain = normalizeCustomDomain(settingsRow?.cabinetDomain || "");
+    if (enabled && status === "active" && domain) {
+      return `https://${domain}`;
+    }
+  } catch {
+    // Fall back silently to caller origin if settings table lookup fails
+  }
+  return cleanFallback;
+}
 
 export function hashPartnerMagicToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken.trim()).digest("hex");
@@ -66,7 +90,8 @@ export async function createPartnerMagicHashLink(params: {
     expiresAt,
   });
 
-  const cleanOrigin = publicOrigin ? publicOrigin.replace(/\/+$/, "") : null;
+  const resolvedOrigin = await resolveActiveCabinetOrigin(publicOrigin);
+  const cleanOrigin = resolvedOrigin ? resolvedOrigin.replace(/\/+$/, "") : null;
   const webAppUrl = cleanOrigin ? `${cleanOrigin}/partner/${restaurant.slug}` : null;
   const chromeUrl = cleanOrigin
     ? `${cleanOrigin}/partner/${restaurant.slug}?auth_hash=${rawKey}`
@@ -103,11 +128,12 @@ export async function sendPartnerAccessCardToTelegram(params: {
     ? "✅ <b>Restoran kabineti Telegram hisobingizga ulandi!</b>"
     : "🔑 <b>Hamkor Kabinetiga Parolsiz Kirish</b>";
 
+  const displayCabinetPath = webAppUrl || `/partner/${restaurant.slug}`;
   const lines = [
     title,
     "",
     `🏪 <b>Restoran:</b> ${escapeTelegramHtml(restaurant.name)}`,
-    `🔗 <b>Kabinet manzili:</b> <code>/partner/${escapeTelegramHtml(restaurant.slug)}</code>`,
+    `🔗 <b>Kabinet manzili:</b> <code>${escapeTelegramHtml(displayCabinetPath)}</code>`,
     "",
     "• <b>WebApp:</b> Telegram ichidan loginsiz darhol kirish.",
     "• <b>Chrome / Brauzer:</b> 1 martalik xavfsiz Auth Key Hash havolasi (10 daqiqa amal qiladi, login va parolsiz).",

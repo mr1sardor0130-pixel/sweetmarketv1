@@ -121,7 +121,10 @@ import {
   resolveServerDnsTargets,
   verifyCustomDomainDns,
 } from "../lib/customDomainDns.ts";
-import { sendPartnerAccessCardToTelegram } from "../lib/partnerBotAuth.ts";
+import {
+  resolveActiveCabinetOrigin,
+  sendPartnerAccessCardToTelegram,
+} from "../lib/partnerBotAuth.ts";
 import {
   callTelegramBotApi,
   escapeTelegramHtml,
@@ -5966,8 +5969,9 @@ export function createAdminRouter() {
       const host = req.get("x-forwarded-host") || req.get("host");
       const proto = req.get("x-forwarded-proto") || req.protocol;
       const publicOrigin = resolvePublicHttpsOrigin(host, proto) || "";
+      const cabinetOrigin = (await resolveActiveCabinetOrigin(publicOrigin)) || publicOrigin;
       const portalPath = `/partner/${protectedSlug}`;
-      const fullPortalUrl = publicOrigin ? `${publicOrigin}${portalPath}` : portalPath;
+      const fullPortalUrl = cabinetOrigin ? `${cabinetOrigin}${portalPath}` : portalPath;
 
       const updatedAppRows = await db
         .update(partnerApplications)
