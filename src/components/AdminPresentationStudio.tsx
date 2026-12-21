@@ -1014,89 +1014,45 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       setSnapshot(data.snapshot);
       setDeckTitle(data.deck.title || `${data.snapshot.storeName} — Investor Taqdimoti`);
       const freshDefaults = buildDefaultExecutiveSlides(data.snapshot);
-      let nextSlides =
-        data.deck.slides && data.deck.slides.length > 0
-          ? [...data.deck.slides]
+      const savedSlides =
+        data.deck.slides && data.deck.slides.length > 0 ? data.deck.slides : [];
+      const isStartupPitchDeck =
+        savedSlides.some((s) => s.id === "slide-why-now") &&
+        savedSlides.some((s) => s.id === "slide-business-model") &&
+        savedSlides.some((s) => s.id === "slide-team") &&
+        savedSlides.some((s) => s.id === "slide-ask");
+      const shouldUpgradeToStartupDeck = data.deck.isCustomSaved && !isStartupPitchDeck;
+      const nextSlides =
+        savedSlides.length > 0 && !shouldUpgradeToStartupDeck
+          ? savedSlides
           : freshDefaults;
-      let autoAddedBudget = false;
-      const hasBudgetSlide = nextSlides.some(
-        (s) => s.id === "slide-budget" || /50[\s,.]?000/.test(s.title)
-      );
-      if (data.deck.isCustomSaved && !hasBudgetSlide) {
-        const budgetSlide = freshDefaults.find((s) => s.id === "slide-budget");
-        if (budgetSlide) {
-          const roadmapIdx = nextSlides.findIndex((s) => s.id === "slide-roadmap");
-          if (roadmapIdx >= 0) {
-            nextSlides.splice(roadmapIdx, 0, budgetSlide);
-          } else {
-            nextSlides.push(budgetSlide);
-          }
-          nextSlides = nextSlides.map((s, idx) => ({
-            ...s,
-            sectionLabel: String(idx + 1).padStart(2, "0"),
-          }));
-          autoAddedBudget = true;
-        }
-      }
-      let autoUpgradedVisuals = false;
-      const defaultById = new Map(freshDefaults.map((d) => [d.id, d]));
-      const legacyImageReplacements: Record<string, string> = {
-        "/src/assets/images/deck_competitors_landscape_1797849931332.jpg":
-          "/src/assets/images/deck_competitors_city_1797883848349.jpg",
-        "/src/assets/images/deck_artisan_display_1797844511660.jpg":
-          "/src/assets/images/deck_budget_executive_1797883832297.jpg",
-      };
-      if (data.deck.isCustomSaved) {
-        nextSlides = nextSlides.map((s) => {
-          let nextBg = s.backgroundImage;
-          let nextOpacity = s.overlayOpacity;
-          const def = defaultById.get(s.id);
-          if (nextBg && legacyImageReplacements[nextBg]) {
-            nextBg = legacyImageReplacements[nextBg];
-            autoUpgradedVisuals = true;
-          } else if (!nextBg && def?.backgroundImage) {
-            nextBg = def.backgroundImage;
-            autoUpgradedVisuals = true;
-          }
-          if (typeof nextOpacity === "number" && nextOpacity >= 0.72) {
-            nextOpacity = def?.overlayOpacity ?? 0.5;
-            autoUpgradedVisuals = true;
-          }
-          if (nextBg !== s.backgroundImage || nextOpacity !== s.overlayOpacity) {
-            return { ...s, backgroundImage: nextBg, overlayOpacity: nextOpacity };
-          }
-          return s;
-        });
-      }
       setSlides(nextSlides);
-      setActiveSlideId((prev) => {
-        if (autoAddedBudget) return "slide-budget";
-        return nextSlides.some((s) => s.id === prev) ? prev : nextSlides[0]?.id || "";
-      });
+      setActiveSlideId((prev) =>
+        !shouldUpgradeToStartupDeck && nextSlides.some((s) => s.id === prev)
+          ? prev
+          : nextSlides[0]?.id || ""
+      );
       setUpdatedAt(data.deck.updatedAt);
       setIsCustomSaved(Boolean(data.deck.isCustomSaved));
       setIsDirty(false);
-      if (autoAddedBudget || autoUpgradedVisuals) {
+      if (shouldUpgradeToStartupDeck) {
         apiFetch("/api/admin/pitch-deck", {
           method: "PUT",
           body: JSON.stringify({
-            title: data.deck.title || `${data.snapshot.storeName} — Investor Taqdimoti`,
-            slides: nextSlides,
+            title: `${data.snapshot.storeName} — Startup Pitch Deck`,
+            slides: freshDefaults,
           }),
         })
           .then((res: any) => {
             if (res?.updatedAt) setUpdatedAt(res.updatedAt);
+            setDeckTitle(`${data.snapshot.storeName} — Startup Pitch Deck`);
             setIsCustomSaved(true);
             setIsDirty(false);
           })
           .catch(() => {
             setIsDirty(true);
           });
-        if (autoAddedBudget) {
-          showNotice("$50 000 — 12 oylik budjet slaydi qo'shildi va fon rasmlari yangilandi.");
-        } else {
-          showNotice("Barcha slaydlarning fon rasmlari va yorug'ligi professional darajada yangilandi.");
-        }
+        showNotice("12 slaydli Startup Pitch Deck (Sequoia/YC qoidalarida) yangilandi.");
       }
     } catch (err: any) {
       setError(err?.message || "Taqdimotni yuklab bo'lmadi.");
@@ -1288,14 +1244,14 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       const data = (await apiFetch("/api/admin/pitch-deck")) as PitchDeckResponse;
       setSnapshot(data.snapshot);
       const freshSlides = buildDefaultExecutiveSlides(data.snapshot);
-      setDeckTitle(`${data.snapshot.storeName} — Investor Taqdimoti`);
+      setDeckTitle(`${data.snapshot.storeName} — Startup Pitch Deck`);
       setSlides(freshSlides);
       setActiveSlideId(freshSlides[0]?.id || "");
       setSelectedElementId(null);
       setUpdatedAt(null);
       setIsCustomSaved(false);
       setIsDirty(false);
-      showNotice("13 slaydli rasmli taqdimot qayta tuzildi.");
+      showNotice("12 slaydli Startup Pitch Deck qayta tuzildi.");
     } catch (err: any) {
       setError(err?.message || "Yangilashda xatolik yuz berdi.");
     } finally {
@@ -1422,7 +1378,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   ? "Saqlanmagan o'zgarishlar"
                   : updatedAt
                   ? `Saqlangan: ${new Date(updatedAt).toLocaleDateString("uz-UZ")}`
-                  : "Standart 13 slayd"}
+                  : "Startup Deck · 12 slayd"}
               </span>
             </div>
           </div>
@@ -1464,11 +1420,11 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
             type="button"
             onClick={handleResetToFreshDeck}
             disabled={saving}
-            title="13 slaydli yangi taqdimotni qayta tuzish (TAM/SAM/SOM, raqobatchilar, $50 000 budjet, takrorlanmagan fonlar va aloqa)"
+            title="12 slaydli Startup Pitch Deck (Sequoia/YC tartibida: Problem, Solution, Why Now, TAM/SAM/SOM, Traction, Business Model, GTM, Competition, Financials, Team, The Ask $50 000)"
             className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{isCustomSaved ? "Yangilash (13 slayd)" : "Qayta tuzish"}</span>
+            <span className="hidden sm:inline">{isCustomSaved ? "Yangilash (12 slayd)" : "Qayta tuzish"}</span>
           </button>
           <button
             type="button"
