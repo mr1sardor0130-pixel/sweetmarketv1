@@ -7,6 +7,9 @@ export type PitchSlideLayout =
   | "table"
   | "bullets"
   | "split"
+  | "market"
+  | "forecast"
+  | "comparison"
   | "blank";
 
 export type PitchCanvasElementType = "text" | "metric" | "note" | "divider";
@@ -44,6 +47,22 @@ export interface PitchTableData {
   rows: string[][];
 }
 
+export interface PitchMarketTier {
+  code: "TAM" | "SAM" | "SOM";
+  title: string;
+  valuePrimary: string;
+  valueSecondary: string;
+  shareLabel?: string;
+  description: string;
+}
+
+export interface PitchMarketSizing {
+  tam: PitchMarketTier;
+  sam: PitchMarketTier;
+  som: PitchMarketTier;
+  methodologyNote: string;
+}
+
 export interface PitchSlide {
   id: string;
   sectionLabel: string;
@@ -52,11 +71,14 @@ export interface PitchSlide {
   layout: PitchSlideLayout;
   theme: PitchSlideTheme;
   accentColor: string;
+  backgroundImage?: string;
+  overlayOpacity?: number; // 0.15 .. 0.92
   metrics: PitchMetricItem[];
   bullets: string[];
   chartTitle?: string;
   chartBars: PitchChartBar[];
   table: PitchTableData;
+  marketSizing?: PitchMarketSizing;
   notes: string;
   status: "tayyor" | "jarayonda" | "reja";
   elements: PitchCanvasElement[];

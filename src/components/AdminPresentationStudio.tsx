@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   AlignCenter,
   AlignLeft,
   AlignRight,
   ArrowDown,
   ArrowUp,
+  BarChart3,
+  Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
   FileSpreadsheet,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
   Maximize2,
   Minus,
   Plus,
@@ -17,27 +23,24 @@ import {
   RotateCcw,
   Save,
   Square,
+  StickyNote,
   Table2,
   Trash2,
   Type,
   X,
-  BarChart3,
-  Layers,
-  StickyNote,
-  Loader2,
-  Check,
-  AlertCircle,
 } from "lucide-react";
 import type {
   PitchCanvasElement,
   PitchCanvasElementType,
   PitchDeckResponse,
   PitchDeckSnapshot,
+  PitchMarketSizing,
   PitchSlide,
   PitchSlideLayout,
   PitchSlideTheme,
 } from "../types/pitchDeck";
 import {
+  DECK_BACKDROP_PRESETS,
   buildDefaultExecutiveSlides,
   createBlankSlide,
   formatMoneyCompact,
@@ -61,6 +64,7 @@ const THEME_STYLES: Record<
     border: string;
     tableHeadBg: string;
     defaultAccent: string;
+    isDark: boolean;
   }
 > = {
   editorial: {
@@ -72,26 +76,29 @@ const THEME_STYLES: Record<
     border: "#E2E8F0",
     tableHeadBg: "#F1F5F9",
     defaultAccent: "#5B2E10",
+    isDark: false,
   },
   obsidian: {
     label: "Obsidian qorong'i",
     bg: "#0F172A",
-    surface: "#1E293B",
+    surface: "rgba(15, 23, 42, 0.72)",
     text: "#F8FAFC",
-    muted: "#94A3B8",
-    border: "#334155",
-    tableHeadBg: "#1E293B",
+    muted: "#CBD5E1",
+    border: "rgba(148, 163, 184, 0.28)",
+    tableHeadBg: "rgba(30, 41, 59, 0.85)",
     defaultAccent: "#D97706",
+    isDark: true,
   },
   cocoa: {
     label: "To'q kakao",
     bg: "#261409",
-    surface: "#381F10",
+    surface: "rgba(38, 20, 9, 0.74)",
     text: "#FAF6F0",
-    muted: "#D6C2AE",
-    border: "#53311B",
-    tableHeadBg: "#381F10",
+    muted: "#E2CEBA",
+    border: "rgba(214, 194, 174, 0.28)",
+    tableHeadBg: "rgba(56, 31, 16, 0.86)",
     defaultAccent: "#F59E0B",
+    isDark: true,
   },
   slate: {
     label: "Slate kengash",
@@ -102,6 +109,7 @@ const THEME_STYLES: Record<
     border: "#CBD5E1",
     tableHeadBg: "#E2E8F0",
     defaultAccent: "#0F172A",
+    isDark: false,
   },
 };
 
@@ -112,6 +120,9 @@ const LAYOUT_LABELS: Record<PitchSlideLayout, string> = {
   table: "Jadval",
   bullets: "Tezislar",
   split: "Ikki ustun",
+  market: "TAM · SAM · SOM",
+  forecast: "Moliyaviy prognoz",
+  comparison: "Raqobat matritsasi",
   blank: "Erkin canvas",
 };
 
@@ -119,6 +130,34 @@ const STATUS_LABELS: Record<PitchSlide["status"], string> = {
   tayyor: "Tayyor",
   jarayonda: "Jarayonda",
   reja: "Reja",
+};
+
+const DEFAULT_MARKET_SIZING: PitchMarketSizing = {
+  tam: {
+    code: "TAM",
+    title: "Umumiy bozor (O'zbekiston)",
+    valuePrimary: "$480 mln",
+    valueSecondary: "6,1 trln so'm / yil",
+    shareLabel: "100%",
+    description: "Respublika bo'ylab tort, pishiriq va shirinlik bozorining yillik hajmi.",
+  },
+  sam: {
+    code: "SAM",
+    title: "Raqamli segment",
+    valuePrimary: "$92 mln",
+    valueSecondary: "1,17 trln so'm / yil",
+    shareLabel: "19% TAM",
+    description: "Yirik shaharlarda onlayn buyurtmaga tayyor mijozlar va B2B tadbirlar.",
+  },
+  som: {
+    code: "SOM",
+    title: "36 oylik maqsadli ulush",
+    valuePrimary: "$4,1 mln",
+    valueSecondary: "52 mlrd so'm GMV",
+    shareLabel: "4,5% SAM",
+    description: "Platforma yaqin 3 yilda egallashi kutilayotgan maqsadli bozor ulushi.",
+  },
+  methodologyNote: "Hisob-kitob modeli: 1 USD ≈ 12 700 so'm.",
 };
 
 interface SlideSurfaceProps {
@@ -144,10 +183,20 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
   onSelectElement,
   onUpdateElement,
 }) => {
-  const theme = THEME_STYLES[slide.theme] || THEME_STYLES.editorial;
+  const baseTheme = THEME_STYLES[slide.theme] || THEME_STYLES.editorial;
+  const hasBgImage = Boolean(slide.backgroundImage);
+  // Ensure crisp readable contrast whenever a 16:9 background image is active
+  const theme =
+    hasBgImage && !baseTheme.isDark ? THEME_STYLES.obsidian : baseTheme;
+  const scrimOpacity =
+    typeof slide.overlayOpacity === "number"
+      ? Math.max(0.15, Math.min(0.92, slide.overlayOpacity))
+      : slide.layout === "cover"
+      ? 0.44
+      : 0.72;
   const accent = slide.accentColor || theme.defaultAccent;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const dragStateRef = useRef<{
+  const dragRef = useRef<{
     id: string;
     mode: "move" | "resize";
     startX: number;
@@ -159,62 +208,80 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
 
   useEffect(() => {
     if (!interactive) return;
-    const handlePointerMove = (ev: PointerEvent) => {
-      const ds = dragStateRef.current;
+    const onMove = (ev: PointerEvent) => {
+      const ds = dragRef.current;
       const box = containerRef.current;
       if (!ds || !box || !onUpdateElement) return;
       const rect = box.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      if (!rect.width || !rect.height) return;
       const dxPct = ((ev.clientX - ds.startX) / rect.width) * 100;
       const dyPct = ((ev.clientY - ds.startY) / rect.height) * 100;
-
       if (ds.mode === "move") {
-        const nextX = Math.max(0, Math.min(92, Math.round((ds.origX + dxPct) * 10) / 10));
-        const nextY = Math.max(0, Math.min(90, Math.round((ds.origY + dyPct) * 10) / 10));
-        onUpdateElement(ds.id, { x: nextX, y: nextY });
+        onUpdateElement(ds.id, {
+          x: Math.max(0, Math.min(92, Math.round((ds.origX + dxPct) * 10) / 10)),
+          y: Math.max(0, Math.min(90, Math.round((ds.origY + dyPct) * 10) / 10)),
+        });
       } else {
-        const nextW = Math.max(8, Math.min(96 - ds.origX, Math.round((ds.origW + dxPct) * 10) / 10));
-        onUpdateElement(ds.id, { w: nextW });
+        onUpdateElement(ds.id, {
+          w: Math.max(8, Math.min(96 - ds.origX, Math.round((ds.origW + dxPct) * 10) / 10)),
+        });
       }
     };
-
-    const handlePointerUp = () => {
-      dragStateRef.current = null;
+    const onUp = () => {
+      dragRef.current = null;
     };
-
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
     return () => {
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
     };
   }, [interactive, onUpdateElement]);
 
-  const maxChartValue = Math.max(...slide.chartBars.map((b) => Number(b.value || 0)), 1);
+  const maxBar = Math.max(...slide.chartBars.map((b) => Number(b.value || 0)), 1);
+  const market = slide.marketSizing || DEFAULT_MARKET_SIZING;
 
   return (
     <div
       ref={containerRef}
-      onPointerDown={() => {
-        if (interactive && onSelectElement) onSelectElement(null);
-      }}
-      style={{
-        backgroundColor: theme.bg,
-        color: theme.text,
-        borderColor: theme.border,
-      }}
-      className={`relative w-full aspect-[16/9] overflow-hidden select-none flex flex-col justify-between ${
-        compact ? "p-3 text-[7px] rounded-md border" : "p-[5.5%] text-[14px] border"
+      onPointerDown={() => interactive && onSelectElement?.(null)}
+      style={{ backgroundColor: theme.bg, color: theme.text, borderColor: theme.border }}
+      className={`relative w-full aspect-[16/9] overflow-hidden select-none flex flex-col justify-between border ${
+        compact ? "p-3 text-[6px] rounded-md" : "p-[5.2%] text-[14px]"
       }`}
     >
-      {/* Top quiet header */}
-      <div className="flex items-center justify-between gap-4 z-10">
+      {/* Full-bleed 16:9 Background Image + Directional Scrim */}
+      {hasBgImage && (
+        <>
+          <img
+            src={slide.backgroundImage}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
+          />
+          <div
+            style={{
+              background: `linear-gradient(105deg, rgba(10, 12, 18, ${Math.min(
+                0.94,
+                scrimOpacity + 0.14
+              )}) 0%, rgba(10, 12, 18, ${scrimOpacity}) 56%, rgba(10, 12, 18, ${Math.max(
+                0.14,
+                scrimOpacity - 0.24
+              )}) 100%)`,
+            }}
+            className="absolute inset-0 pointer-events-none"
+          />
+        </>
+      )}
+
+      {/* Top quiet bar */}
+      <div className="flex items-center justify-between gap-4 relative z-10">
         <div
           style={{ color: theme.muted }}
           className={
             compact
-              ? "text-[5.5px] font-medium tracking-wider uppercase truncate"
-              : "text-[clamp(10px,0.9vw,12px)] font-medium tracking-wider uppercase"
+              ? "text-[5px] font-medium tracking-wider uppercase truncate"
+              : "text-[clamp(10px,0.85vw,12px)] font-medium tracking-wider uppercase"
           }
         >
           <span>{slide.sectionLabel || String(slideIndex + 1).padStart(2, "0")}</span>
@@ -225,26 +292,30 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
           style={{ color: theme.muted }}
           className={
             compact
-              ? "text-[5.5px] font-mono tabular-nums"
-              : "text-[clamp(10px,0.85vw,12px)] font-mono tabular-nums"
+              ? "text-[5px] font-mono tabular-nums"
+              : "text-[clamp(10px,0.8vw,12px)] font-mono tabular-nums"
           }
         >
           {String(slideIndex + 1).padStart(2, "0")} / {String(totalSlides).padStart(2, "0")}
         </div>
       </div>
 
-      {/* Main content layout */}
-      <div className={`flex-1 flex flex-col justify-center min-h-0 z-10 ${compact ? "py-1.5 gap-1.5" : "py-[3%] gap-[4%]"}`}>
+      {/* Main Slide Content */}
+      <div
+        className={`flex-1 flex flex-col justify-center min-h-0 relative z-10 ${
+          compact ? "py-1.5 gap-1.5" : "py-[2.6%] gap-[3.5%]"
+        }`}
+      >
         {slide.layout === "cover" ? (
           <div className="flex flex-col justify-between h-full">
-            <div className={`flex-1 flex flex-col justify-center ${compact ? "gap-1" : "gap-4 max-w-[78%]"}`}>
+            <div className={`flex-1 flex flex-col justify-center ${compact ? "gap-1" : "gap-4 max-w-[68%]"}`}>
               <div
                 style={{ backgroundColor: accent }}
-                className={compact ? "w-5 h-[2px]" : "w-12 h-[3px]"}
+                className={compact ? "w-5 h-[2px]" : "w-14 h-[3px]"}
               />
               <h2
-                className={`font-display font-bold tracking-tight leading-[1.08] [text-wrap:balance] ${
-                  compact ? "text-[11px]" : "text-[clamp(26px,3.6vw,52px)]"
+                className={`font-display font-bold tracking-tight leading-[1.05] [text-wrap:balance] ${
+                  compact ? "text-[11px]" : "text-[clamp(28px,4vw,56px)]"
                 }`}
               >
                 {slide.title}
@@ -254,15 +325,14 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                   style={{ color: theme.muted }}
                   className={
                     compact
-                      ? "text-[5.5px] leading-snug line-clamp-2"
-                      : "text-[clamp(12px,1.25vw,18px)] leading-relaxed max-w-[60ch]"
+                      ? "text-[5px] leading-snug line-clamp-2"
+                      : "text-[clamp(12px,1.25vw,18px)] leading-relaxed max-w-[54ch]"
                   }
                 >
                   {slide.subtitle}
                 </p>
               )}
             </div>
-
             {slide.metrics.length > 0 && (
               <div
                 style={{ borderColor: theme.border }}
@@ -272,13 +342,13 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                   <div key={i} className="min-w-0">
                     <div
                       style={{ color: theme.muted }}
-                      className={compact ? "text-[4.5px] truncate" : "text-[clamp(9px,0.8vw,11px)] truncate"}
+                      className={compact ? "text-[4.5px] truncate" : "text-[clamp(9px,0.78vw,11px)] truncate"}
                     >
                       {m.label}
                     </div>
                     <div
                       className={`font-mono font-semibold tabular-nums truncate ${
-                        compact ? "text-[6.5px] mt-0.5" : "text-[clamp(12px,1.2vw,17px)] mt-1"
+                        compact ? "text-[6.5px] mt-0.5" : "text-[clamp(12px,1.18vw,17px)] mt-1"
                       }`}
                     >
                       {m.value}
@@ -290,11 +360,10 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
           </div>
         ) : (
           <>
-            {/* Slide Title Block */}
             <div className={compact ? "space-y-0.5" : "space-y-1.5"}>
               <h2
-                className={`font-display font-bold tracking-tight leading-[1.15] [text-wrap:balance] ${
-                  compact ? "text-[8.5px] truncate" : "text-[clamp(18px,2.3vw,32px)]"
+                className={`font-display font-bold tracking-tight leading-[1.12] [text-wrap:balance] ${
+                  compact ? "text-[8px] truncate" : "text-[clamp(18px,2.3vw,32px)]"
                 }`}
               >
                 {slide.title}
@@ -304,8 +373,8 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                   style={{ color: theme.muted }}
                   className={
                     compact
-                      ? "text-[5px] truncate"
-                      : "text-[clamp(11px,1.05vw,15px)] leading-snug max-w-[68ch]"
+                      ? "text-[4.5px] truncate"
+                      : "text-[clamp(11px,1.0vw,14.5px)] leading-snug max-w-[68ch]"
                   }
                 >
                   {slide.subtitle}
@@ -313,96 +382,267 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
               )}
             </div>
 
+            {/* TAM / SAM / SOM Concentric Market Sizing */}
+            {slide.layout === "market" && (
+              <div className={`flex-1 grid grid-cols-12 items-center min-h-0 ${compact ? "gap-1.5" : "gap-6"}`}>
+                <div className="col-span-5 h-full flex items-center justify-center min-h-0">
+                  <svg viewBox="0 0 320 320" className={compact ? "w-14 h-14" : "w-full max-w-[270px] aspect-square"}>
+                    <circle cx="160" cy="160" r="146" fill="rgba(148,163,184,0.12)" stroke={theme.border} strokeWidth="1.5" />
+                    <circle cx="160" cy="190" r="106" fill="rgba(217,119,6,0.18)" stroke={accent} strokeWidth="1.5" strokeOpacity="0.65" />
+                    <circle cx="160" cy="224" r="64" fill={accent} fillOpacity="0.88" />
+                    <text x="160" y="64" textAnchor="middle" fill={theme.text} fontSize="13" fontWeight="700" fontFamily="monospace">
+                      TAM · {market.tam.valuePrimary}
+                    </text>
+                    <text x="160" y="132" textAnchor="middle" fill={theme.text} fontSize="13" fontWeight="700" fontFamily="monospace">
+                      SAM · {market.sam.valuePrimary}
+                    </text>
+                    <text x="160" y="218" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="700" fontFamily="monospace">
+                      SOM
+                    </text>
+                    <text x="160" y="238" textAnchor="middle" fill="#FFFFFF" fontSize="14" fontWeight="700" fontFamily="monospace">
+                      {market.som.valuePrimary}
+                    </text>
+                  </svg>
+                </div>
+                <div className={`col-span-7 flex flex-col justify-center ${compact ? "gap-1" : "gap-3"}`}>
+                  {[market.tam, market.sam, market.som].map((tier, idx) => (
+                    <div
+                      key={tier.code}
+                      style={{
+                        backgroundColor: idx === 2 ? accent : theme.surface,
+                        borderColor: idx === 2 ? accent : theme.border,
+                        color: idx === 2 ? "#FFFFFF" : theme.text,
+                      }}
+                      className={`border backdrop-blur-xs ${compact ? "p-1 rounded-sm" : "px-4 py-3 rounded-lg"}`}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className={`font-mono font-bold ${compact ? "text-[5px]" : "text-[clamp(10px,0.85vw,12px)]"}`}>
+                            {tier.code}
+                          </span>
+                          <span className={`mx-1.5 opacity-60 ${compact ? "hidden" : ""}`}>·</span>
+                          <span className={`font-semibold truncate ${compact ? "hidden" : "text-[clamp(11px,0.95vw,13.5px)]"}`}>
+                            {tier.title}
+                          </span>
+                        </div>
+                        <div className="text-right shrink-0 font-mono tabular-nums">
+                          <div className={`font-bold ${compact ? "text-[5.5px]" : "text-[clamp(12px,1.2vw,16px)]"}`}>
+                            {tier.valuePrimary}
+                          </div>
+                        </div>
+                      </div>
+                      {!compact && (
+                        <div className="flex items-center justify-between gap-3 mt-1 text-[clamp(9.5px,0.78vw,11.5px)] opacity-85">
+                          <span className="truncate">{tier.description}</span>
+                          <span className="font-mono shrink-0">{tier.valueSecondary}</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {!compact && market.methodologyNote && (
+                    <p style={{ color: theme.muted }} className="text-[clamp(9px,0.75vw,11px)]">
+                      {market.methodologyNote}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 3-Year Forecast Layout */}
+            {slide.layout === "forecast" && (
+              <div className={`flex-1 flex flex-col justify-between min-h-0 ${compact ? "gap-1" : "gap-4"}`}>
+                <div className={`grid grid-cols-12 min-h-0 flex-1 ${compact ? "gap-1.5" : "gap-6 items-end"}`}>
+                  <div className="col-span-5 h-full flex flex-col justify-end min-h-0">
+                    {!compact && slide.chartTitle && (
+                      <div style={{ color: theme.muted }} className="text-[clamp(9.5px,0.8vw,11.5px)] font-medium mb-2">
+                        {slide.chartTitle}
+                      </div>
+                    )}
+                    <div
+                      style={{ borderColor: theme.border }}
+                      className={`flex items-end border-b ${compact ? "gap-1.5 h-10 pb-0.5" : "gap-5 h-[78%] pb-2"}`}
+                    >
+                      {slide.chartBars.slice(0, 4).map((bar, i) => {
+                        const hPct = Math.max(12, Math.round((Number(bar.value || 0) / maxBar) * 100));
+                        return (
+                          <div key={i} className="flex-1 h-full flex flex-col items-center justify-end min-w-0">
+                            {!compact && (
+                              <div className="font-mono font-bold tabular-nums text-[clamp(9px,0.78vw,11.5px)] mb-1 truncate max-w-full">
+                                {bar.displayValue}
+                              </div>
+                            )}
+                            <div
+                              style={{
+                                height: `${hPct}%`,
+                                backgroundColor: accent,
+                                opacity: 0.48 + (i / Math.max(slide.chartBars.length - 1, 1)) * 0.52,
+                              }}
+                              className="w-full rounded-t-md"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className={`flex ${compact ? "gap-1.5 mt-0.5" : "gap-5 mt-1.5"}`}>
+                      {slide.chartBars.slice(0, 4).map((bar, i) => (
+                        <div
+                          key={i}
+                          style={{ color: theme.muted }}
+                          className={`flex-1 text-center truncate ${compact ? "text-[4px]" : "text-[clamp(9px,0.78vw,11px)]"}`}
+                        >
+                          {bar.label}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="col-span-7 flex flex-col justify-between h-full gap-3">
+                    {!compact && slide.metrics.length > 0 && (
+                      <div className="grid grid-cols-2 gap-3">
+                        {slide.metrics.slice(0, 4).map((m, i) => (
+                          <div
+                            key={i}
+                            style={{ backgroundColor: theme.surface, borderColor: theme.border }}
+                            className="border rounded-lg px-3.5 py-2.5 backdrop-blur-xs"
+                          >
+                            <div style={{ color: theme.muted }} className="text-[clamp(9px,0.75vw,11px)] truncate">
+                              {m.label}
+                            </div>
+                            <div className="font-mono font-bold tabular-nums text-[clamp(13px,1.2vw,17px)] mt-0.5">
+                              {m.value}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {slide.table.headers.length > 0 && (
+                      <div
+                        style={{ borderColor: theme.border, backgroundColor: theme.surface }}
+                        className="border rounded-lg overflow-hidden backdrop-blur-xs"
+                      >
+                        <table className={`w-full border-collapse ${compact ? "text-[4px]" : "text-[clamp(9px,0.78vw,11.5px)]"}`}>
+                          <thead>
+                            <tr style={{ backgroundColor: theme.tableHeadBg }}>
+                              {slide.table.headers.map((h, i) => (
+                                <th key={i} className={`text-left font-semibold border-b ${compact ? "px-1 py-0.5" : "px-2.5 py-1.5"}`} style={{ borderColor: theme.border }}>
+                                  {h}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {slide.table.rows.slice(0, 4).map((row, ri) => (
+                              <tr key={ri} className="border-b last:border-b-0" style={{ borderColor: theme.border }}>
+                                {row.map((cell, ci) => (
+                                  <td key={ci} className={`${compact ? "px-1 py-0.5" : "px-2.5 py-1.5"} ${ci > 0 ? "font-mono tabular-nums" : "font-medium"}`}>
+                                    {cell}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Comparison Matrix Layout */}
+            {slide.layout === "comparison" && (
+              <div className="flex-1 flex flex-col justify-center min-h-0">
+                <div
+                  style={{ borderColor: theme.border, backgroundColor: theme.surface }}
+                  className={`border overflow-hidden ${compact ? "rounded-sm" : "rounded-lg"}`}
+                >
+                  <table className={`w-full border-collapse ${compact ? "text-[4.5px]" : "text-[clamp(10px,0.88vw,13px)]"}`}>
+                    <thead>
+                      <tr style={{ backgroundColor: theme.tableHeadBg }}>
+                        {slide.table.headers.map((h, i) => (
+                          <th
+                            key={i}
+                            style={{
+                              borderColor: theme.border,
+                              backgroundColor: i === 1 ? accent : undefined,
+                              color: i === 1 ? "#FFFFFF" : undefined,
+                            }}
+                            className={`text-left font-semibold border-b ${compact ? "px-1 py-0.5" : "px-4 py-2.5"}`}
+                          >
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {slide.table.rows.slice(0, compact ? 4 : 8).map((row, ri) => (
+                        <tr key={ri} className="border-b last:border-b-0" style={{ borderColor: theme.border }}>
+                          {row.map((cell, ci) => (
+                            <td
+                              key={ci}
+                              style={{
+                                backgroundColor:
+                                  ci === 1
+                                    ? theme.isDark
+                                      ? "rgba(217,119,6,0.16)"
+                                      : "rgba(91,46,16,0.06)"
+                                    : undefined,
+                              }}
+                              className={`${compact ? "px-1 py-0.5" : "px-4 py-2"} ${
+                                ci === 0 ? "font-medium" : ci === 1 ? "font-bold" : "opacity-80"
+                              }`}
+                            >
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
             {/* KPIs Layout */}
             {slide.layout === "kpis" && (
               <div className={`flex-1 flex flex-col justify-between min-h-0 ${compact ? "gap-1" : "gap-5"}`}>
-                {slide.metrics.length > 0 && (
-                  <div
-                    className={`grid ${
-                      slide.metrics.length <= 2
-                        ? "grid-cols-2"
-                        : slide.metrics.length === 3
-                        ? "grid-cols-3"
-                        : "grid-cols-4"
-                    } ${compact ? "gap-1.5" : "gap-4"}`}
-                  >
-                    {slide.metrics.slice(0, 4).map((m, i) => (
-                      <div
-                        key={i}
-                        style={{ backgroundColor: theme.surface, borderColor: theme.border }}
-                        className={`border min-w-0 ${compact ? "p-1 rounded-sm" : "p-4 rounded-lg"}`}
-                      >
-                        <div
-                          style={{ color: theme.muted }}
-                          className={compact ? "text-[4.5px] truncate" : "text-[clamp(9px,0.8vw,12px)] truncate"}
-                        >
-                          {m.label}
-                        </div>
-                        <div
-                          className={`font-mono font-bold tabular-nums truncate ${
-                            compact ? "text-[7px] mt-0.5" : "text-[clamp(15px,1.65vw,24px)] mt-1.5"
-                          }`}
-                        >
-                          {m.value}
-                        </div>
-                        {m.note && !compact && (
-                          <div
-                            style={{ color: theme.muted }}
-                            className="text-[clamp(9px,0.75vw,11px)] mt-1 truncate"
-                          >
-                            {m.note}
-                          </div>
-                        )}
+                <div
+                  className={`grid ${
+                    slide.metrics.length <= 2
+                      ? "grid-cols-2"
+                      : slide.metrics.length === 3
+                      ? "grid-cols-3"
+                      : "grid-cols-4"
+                  } ${compact ? "gap-1.5" : "gap-4"}`}
+                >
+                  {slide.metrics.slice(0, 4).map((m, i) => (
+                    <div
+                      key={i}
+                      style={{ backgroundColor: theme.surface, borderColor: theme.border }}
+                      className={`border backdrop-blur-xs min-w-0 ${compact ? "p-1 rounded-sm" : "p-4 rounded-lg"}`}
+                    >
+                      <div style={{ color: theme.muted }} className={compact ? "text-[4px] truncate" : "text-[clamp(9px,0.78vw,11.5px)] truncate"}>
+                        {m.label}
                       </div>
-                    ))}
-                  </div>
-                )}
-
+                      <div className={`font-mono font-bold tabular-nums truncate ${compact ? "text-[6.5px] mt-0.5" : "text-[clamp(15px,1.6vw,23px)] mt-1.5"}`}>
+                        {m.value}
+                      </div>
+                      {m.note && !compact && (
+                        <div style={{ color: theme.muted }} className="text-[clamp(9px,0.74vw,11px)] mt-1 truncate">
+                          {m.note}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
                 {slide.bullets.length > 0 && !compact && (
-                  <ul
-                    style={{ borderColor: theme.border }}
-                    className="grid grid-cols-1 gap-2 border-t pt-4"
-                  >
+                  <ul style={{ borderColor: theme.border }} className="grid grid-cols-1 gap-2 border-t pt-4">
                     {slide.bullets.slice(0, 5).map((b, i) => (
                       <li key={i} className="flex items-start gap-2.5 text-[clamp(11px,0.95vw,14px)] leading-snug">
-                        <span
-                          style={{ backgroundColor: accent }}
-                          className="w-1.5 h-1.5 rounded-full shrink-0 mt-[0.5em]"
-                        />
+                        <span style={{ backgroundColor: accent }} className="w-1.5 h-1.5 rounded-full shrink-0 mt-[0.5em]" />
                         <span>{b}</span>
                       </li>
                     ))}
                   </ul>
-                )}
-
-                {slide.table.headers.length > 0 && slide.table.rows.length > 0 && !compact && slide.bullets.length === 0 && (
-                  <div className="overflow-hidden border rounded-lg" style={{ borderColor: theme.border }}>
-                    <table className="w-full border-collapse text-[clamp(10px,0.85vw,12px)]">
-                      <thead>
-                        <tr style={{ backgroundColor: theme.tableHeadBg }}>
-                          {slide.table.headers.map((h, i) => (
-                            <th key={i} className="text-left font-semibold px-3 py-2 border-b" style={{ borderColor: theme.border }}>
-                              {h}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {slide.table.rows.slice(0, 5).map((row, ri) => (
-                          <tr key={ri} className="border-b last:border-b-0" style={{ borderColor: theme.border }}>
-                            {row.map((cell, ci) => (
-                              <td
-                                key={ci}
-                                className={`px-3 py-1.5 ${ci === 1 ? "font-mono tabular-nums font-semibold" : ""}`}
-                              >
-                                {cell}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
                 )}
               </div>
             )}
@@ -412,29 +652,17 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
               <div className={`flex-1 grid grid-cols-12 min-h-0 ${compact ? "gap-1.5" : "gap-6 items-end"}`}>
                 <div className="col-span-8 h-full flex flex-col justify-end min-h-0">
                   {slide.chartTitle && !compact && (
-                    <div
-                      style={{ color: theme.muted }}
-                      className="text-[clamp(10px,0.85vw,12px)] font-medium mb-3"
-                    >
+                    <div style={{ color: theme.muted }} className="text-[clamp(10px,0.85vw,12px)] font-medium mb-3">
                       {slide.chartTitle}
                     </div>
                   )}
-                  <div
-                    style={{ borderColor: theme.border }}
-                    className={`flex items-end border-b ${compact ? "gap-1 h-12 pb-0.5" : "gap-3 h-[78%] pb-2"}`}
-                  >
+                  <div style={{ borderColor: theme.border }} className={`flex items-end border-b ${compact ? "gap-1 h-12 pb-0.5" : "gap-3 h-[78%] pb-2"}`}>
                     {slide.chartBars.slice(0, 8).map((bar, i) => {
-                      const heightPct =
-                        maxChartValue > 0
-                          ? Math.max(6, Math.round((Number(bar.value || 0) / maxChartValue) * 100))
-                          : 6;
+                      const heightPct = Math.max(8, Math.round((Number(bar.value || 0) / maxBar) * 100));
                       return (
                         <div key={i} className="flex-1 h-full flex flex-col items-center justify-end min-w-0">
                           {!compact && (
-                            <div
-                              style={{ color: theme.text }}
-                              className="text-[clamp(9px,0.75vw,11px)] font-mono tabular-nums font-semibold mb-1 truncate max-w-full"
-                            >
+                            <div className="text-[clamp(9px,0.75vw,11px)] font-mono tabular-nums font-semibold mb-1 truncate max-w-full">
                               {bar.displayValue}
                             </div>
                           )}
@@ -444,7 +672,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                               backgroundColor: i === slide.chartBars.length - 1 ? accent : theme.muted,
                               opacity: i === slide.chartBars.length - 1 ? 1 : 0.45,
                             }}
-                            className={`w-full ${compact ? "rounded-t-[1px]" : "rounded-t-md"} transition-all`}
+                            className={`w-full ${compact ? "rounded-t-[1px]" : "rounded-t-md"}`}
                           />
                         </div>
                       );
@@ -452,28 +680,17 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                   </div>
                   <div className={`flex ${compact ? "gap-1 mt-0.5" : "gap-3 mt-2"}`}>
                     {slide.chartBars.slice(0, 8).map((bar, i) => (
-                      <div
-                        key={i}
-                        style={{ color: theme.muted }}
-                        className={`flex-1 text-center truncate ${
-                          compact ? "text-[4px]" : "text-[clamp(9px,0.8vw,11px)]"
-                        }`}
-                      >
+                      <div key={i} style={{ color: theme.muted }} className={`flex-1 text-center truncate ${compact ? "text-[4px]" : "text-[clamp(9px,0.78vw,11px)]"}`}>
                         {bar.label}
                       </div>
                     ))}
                   </div>
                 </div>
-
                 <div className="col-span-4 flex flex-col justify-between h-full min-h-0">
-                  {slide.metrics.length > 0 && !compact && (
+                  {!compact && slide.metrics.length > 0 && (
                     <div className="space-y-3">
                       {slide.metrics.slice(0, 3).map((m, i) => (
-                        <div
-                          key={i}
-                          style={{ borderColor: theme.border }}
-                          className="border-b pb-2.5"
-                        >
+                        <div key={i} style={{ borderColor: theme.border }} className="border-b pb-2.5">
                           <div style={{ color: theme.muted }} className="text-[clamp(9px,0.8vw,11px)]">
                             {m.label}
                           </div>
@@ -484,7 +701,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                       ))}
                     </div>
                   )}
-                  {slide.table.rows.length > 0 && !compact && (
+                  {!compact && slide.table.rows.length > 0 && (
                     <div className="text-[clamp(9px,0.75vw,11px)] space-y-1 pt-2">
                       {slide.table.rows.slice(-4).map((r, ri) => (
                         <div key={ri} className="flex items-center justify-between gap-2 tabular-nums">
@@ -501,34 +718,22 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
             {/* Table Layout */}
             {slide.layout === "table" && (
               <div className={`flex-1 flex flex-col justify-between min-h-0 ${compact ? "gap-1" : "gap-4"}`}>
-                {slide.metrics.length > 0 && !compact && (
+                {!compact && slide.metrics.length > 0 && (
                   <div className="flex flex-wrap gap-8 pb-2 border-b" style={{ borderColor: theme.border }}>
                     {slide.metrics.slice(0, 4).map((m, i) => (
                       <div key={i}>
-                        <div style={{ color: theme.muted }} className="text-[clamp(9px,0.8vw,11px)]">
-                          {m.label}
-                        </div>
-                        <div className="font-mono font-bold tabular-nums text-[clamp(14px,1.35vw,20px)]">
-                          {m.value}
-                        </div>
+                        <div style={{ color: theme.muted }} className="text-[clamp(9px,0.8vw,11px)]">{m.label}</div>
+                        <div className="font-mono font-bold tabular-nums text-[clamp(14px,1.35vw,20px)]">{m.value}</div>
                       </div>
                     ))}
                   </div>
                 )}
-
-                <div
-                  style={{ borderColor: theme.border }}
-                  className={`flex-1 overflow-hidden border ${compact ? "rounded-sm" : "rounded-lg"}`}
-                >
+                <div style={{ borderColor: theme.border, backgroundColor: theme.surface }} className={`flex-1 overflow-hidden border backdrop-blur-xs ${compact ? "rounded-sm" : "rounded-lg"}`}>
                   <table className={`w-full border-collapse ${compact ? "text-[4.5px]" : "text-[clamp(10px,0.85vw,13px)]"}`}>
                     <thead>
                       <tr style={{ backgroundColor: theme.tableHeadBg }}>
                         {slide.table.headers.map((h, i) => (
-                          <th
-                            key={i}
-                            style={{ borderColor: theme.border }}
-                            className={`text-left font-semibold border-b truncate ${compact ? "px-1 py-0.5" : "px-3.5 py-2.5"}`}
-                          >
+                          <th key={i} style={{ borderColor: theme.border }} className={`text-left font-semibold border-b truncate ${compact ? "px-1 py-0.5" : "px-3.5 py-2.5"}`}>
                             {h}
                           </th>
                         ))}
@@ -536,18 +741,9 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                     </thead>
                     <tbody>
                       {slide.table.rows.slice(0, compact ? 4 : 8).map((row, ri) => (
-                        <tr
-                          key={ri}
-                          style={{ borderColor: theme.border }}
-                          className="border-b last:border-b-0"
-                        >
+                        <tr key={ri} style={{ borderColor: theme.border }} className="border-b last:border-b-0">
                           {row.map((cell, ci) => (
-                            <td
-                              key={ci}
-                              className={`truncate max-w-[240px] ${compact ? "px-1 py-0.5" : "px-3.5 py-2"} ${
-                                ci === 0 ? "font-medium" : ""
-                              } ${/^\d/.test(cell) ? "font-mono tabular-nums" : ""}`}
-                            >
+                            <td key={ci} className={`truncate max-w-[240px] ${compact ? "px-1 py-0.5" : "px-3.5 py-2"} ${ci === 0 ? "font-medium" : ""} ${/^\d/.test(cell) ? "font-mono tabular-nums" : ""}`}>
                               {cell}
                             </td>
                           ))}
@@ -564,33 +760,21 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
               <div className={`flex-1 grid grid-cols-12 min-h-0 ${compact ? "gap-2" : "gap-7 items-start"}`}>
                 <div className="col-span-6 space-y-2.5">
                   {slide.chartBars.slice(0, compact ? 4 : 6).map((bar, i) => {
-                    const pct =
-                      maxChartValue > 0
-                        ? Math.max(4, Math.round((Number(bar.value || 0) / maxChartValue) * 100))
-                        : 4;
+                    const pct = Math.max(4, Math.round((Number(bar.value || 0) / maxBar) * 100));
                     return (
                       <div key={i} className={compact ? "space-y-0.5" : "space-y-1"}>
                         <div className={`flex justify-between gap-2 ${compact ? "text-[4.5px]" : "text-[clamp(10px,0.85vw,12px)]"}`}>
                           <span className="truncate font-medium">{bar.label}</span>
                           <span className="font-mono tabular-nums shrink-0">{bar.displayValue}</span>
                         </div>
-                        <div
-                          style={{ backgroundColor: theme.surface }}
-                          className={`w-full overflow-hidden rounded-full ${compact ? "h-1" : "h-2"}`}
-                        >
-                          <div
-                            style={{ width: `${pct}%`, backgroundColor: accent }}
-                            className="h-full rounded-full"
-                          />
+                        <div style={{ backgroundColor: theme.surface }} className={`w-full overflow-hidden rounded-full ${compact ? "h-1" : "h-2"}`}>
+                          <div style={{ width: `${pct}%`, backgroundColor: accent }} className="h-full rounded-full" />
                         </div>
                       </div>
                     );
                   })}
                 </div>
-                <div
-                  style={{ borderColor: theme.border }}
-                  className={`col-span-6 border-l ${compact ? "pl-2 space-y-1" : "pl-6 space-y-2.5"}`}
-                >
+                <div style={{ borderColor: theme.border }} className={`col-span-6 border-l ${compact ? "pl-2 space-y-1" : "pl-6 space-y-2.5"}`}>
                   {!compact && (
                     <div style={{ color: theme.muted }} className="text-[clamp(10px,0.85vw,12px)] font-semibold">
                       Asosiy pozitsiyalar
@@ -598,18 +782,8 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
                   )}
                   <ul className={compact ? "space-y-0.5" : "space-y-2.5"}>
                     {slide.bullets.slice(0, compact ? 3 : 6).map((b, i) => (
-                      <li
-                        key={i}
-                        className={`flex items-start gap-2 leading-snug ${
-                          compact ? "text-[4.5px] truncate" : "text-[clamp(10.5px,0.9vw,13px)]"
-                        }`}
-                      >
-                        <span
-                          style={{ color: accent }}
-                          className="font-mono font-semibold shrink-0"
-                        >
-                          {String(i + 1).padStart(2, "0")}
-                        </span>
+                      <li key={i} className={`flex items-start gap-2 leading-snug ${compact ? "text-[4.5px] truncate" : "text-[clamp(10.5px,0.9vw,13px)]"}`}>
+                        <span style={{ color: accent }} className="font-mono font-semibold shrink-0">{String(i + 1).padStart(2, "0")}</span>
                         <span className={compact ? "truncate" : ""}>{b}</span>
                       </li>
                     ))}
@@ -621,18 +795,10 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
             {/* Bullets Layout */}
             {slide.layout === "bullets" && (
               <div className="flex-1 flex flex-col justify-center min-h-0">
-                <ul className={compact ? "space-y-1" : "space-y-3.5 max-w-[78%]"}>
+                <ul className={compact ? "space-y-1" : "space-y-4 max-w-[74%]"}>
                   {slide.bullets.slice(0, compact ? 4 : 8).map((b, i) => (
-                    <li
-                      key={i}
-                      className={`flex items-start gap-3 leading-snug ${
-                        compact ? "text-[5.5px]" : "text-[clamp(12px,1.25vw,18px)]"
-                      }`}
-                    >
-                      <span
-                        style={{ backgroundColor: accent }}
-                        className={`${compact ? "w-1 h-1 mt-1" : "w-2 h-2 mt-[0.5em]"} rounded-full shrink-0`}
-                      />
+                    <li key={i} className={`flex items-start gap-3 leading-snug ${compact ? "text-[5px]" : "text-[clamp(12px,1.2vw,17px)]"}`}>
+                      <span style={{ backgroundColor: accent }} className={`${compact ? "w-1 h-1 mt-1" : "w-2 h-2 mt-[0.45em]"} rounded-full shrink-0`} />
                       <span>{b}</span>
                     </li>
                   ))}
@@ -640,15 +806,12 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
               </div>
             )}
 
-            {/* Blank Canvas Layout */}
-            {slide.layout === "blank" && (
-              <div className="flex-1" />
-            )}
+            {slide.layout === "blank" && <div className="flex-1" />}
           </>
         )}
       </div>
 
-      {/* Free-positioned Canvas Layers */}
+      {/* Free-positioned Canvas Elements */}
       {slide.elements.map((el) => {
         const isSelected = interactive && selectedElementId === el.id;
         return (
@@ -660,9 +823,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
               width: `${el.w}%`,
               color: el.color || theme.text,
               backgroundColor:
-                el.type === "note" || el.type === "metric"
-                  ? el.bgColor || theme.surface
-                  : "transparent",
+                el.type === "note" || el.type === "metric" ? el.bgColor || theme.surface : "transparent",
               borderColor: isSelected
                 ? "#2563EB"
                 : el.type === "note" || el.type === "metric"
@@ -673,7 +834,7 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
               if (!interactive) return;
               e.stopPropagation();
               onSelectElement?.(el.id);
-              dragStateRef.current = {
+              dragRef.current = {
                 id: el.id,
                 mode: "move",
                 startX: e.clientX,
@@ -684,58 +845,30 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
               };
             }}
             className={`absolute z-20 ${interactive ? "cursor-move" : ""} ${
-              isSelected ? "ring-2 ring-blue-600/40" : ""
-            } ${
-              el.type === "note" || el.type === "metric"
-                ? compact
-                  ? "p-1 border rounded-sm"
-                  : "p-3 border rounded-lg"
-                : ""
-            }`}
+              isSelected ? "ring-2 ring-blue-500/60" : ""
+            } ${el.type === "note" || el.type === "metric" ? (compact ? "p-1 border rounded-sm" : "p-3 border rounded-lg backdrop-blur-xs") : ""}`}
           >
             {el.type === "divider" ? (
-              <div
-                style={{ backgroundColor: el.color || accent }}
-                className={compact ? "h-[1.5px] w-full" : "h-[2px] w-full"}
-              />
+              <div style={{ backgroundColor: el.color || accent }} className={compact ? "h-[1.5px] w-full" : "h-[2px] w-full"} />
             ) : el.type === "metric" ? (
               <div style={{ textAlign: el.align || "left" }}>
-                <div
-                  style={{ color: theme.muted }}
-                  className={compact ? "text-[4px] truncate" : "text-[clamp(9px,0.8vw,11px)] truncate"}
-                >
+                <div style={{ color: theme.muted }} className={compact ? "text-[4px] truncate" : "text-[clamp(9px,0.8vw,11px)] truncate"}>
                   {el.label || "Ko'rsatkich"}
                 </div>
-                <div
-                  style={{
-                    fontSize: compact ? "7px" : `${Math.max(12, el.fontSize || 24)}px`,
-                  }}
-                  className={`font-mono tabular-nums leading-tight mt-0.5 ${
-                    el.bold !== false ? "font-bold" : "font-medium"
-                  }`}
-                >
+                <div style={{ fontSize: compact ? "7px" : `${Math.max(12, el.fontSize || 24)}px` }} className={`font-mono tabular-nums leading-tight mt-0.5 ${el.bold !== false ? "font-bold" : "font-medium"}`}>
                   {el.text}
                 </div>
               </div>
             ) : (
-              <div
-                style={{
-                  fontSize: compact ? "5px" : `${Math.max(10, el.fontSize || 15)}px`,
-                  textAlign: el.align || "left",
-                }}
-                className={`leading-snug whitespace-pre-wrap break-words ${
-                  el.bold ? "font-bold" : "font-normal"
-                }`}
-              >
+              <div style={{ fontSize: compact ? "5px" : `${Math.max(10, el.fontSize || 15)}px`, textAlign: el.align || "left" }} className={`leading-snug whitespace-pre-wrap break-words ${el.bold ? "font-bold" : "font-normal"}`}>
                 {el.text}
               </div>
             )}
-
             {isSelected && !compact && (
               <div
                 onPointerDown={(e) => {
                   e.stopPropagation();
-                  dragStateRef.current = {
+                  dragRef.current = {
                     id: el.id,
                     mode: "resize",
                     startX: e.clientX,
@@ -753,12 +886,10 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
         );
       })}
 
-      {/* Bottom hairline rule */}
+      {/* Bottom hairline */}
       <div
         style={{ borderColor: theme.border, color: theme.muted }}
-        className={`flex items-center justify-between z-10 border-t ${
-          compact ? "pt-1 text-[4.5px]" : "pt-2.5 text-[clamp(9px,0.75vw,11px)]"
-        }`}
+        className={`flex items-center justify-between relative z-10 border-t ${compact ? "pt-1 text-[4.5px]" : "pt-2.5 text-[clamp(9px,0.75vw,11px)]"}`}
       >
         <span>{storeName} · Taqdimot</span>
         <span className="truncate max-w-[60%]">{LAYOUT_LABELS[slide.layout]}</span>
@@ -767,22 +898,21 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
   );
 };
 
-export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = ({
-  apiFetch,
-}) => {
+export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = ({ apiFetch }) => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<PitchDeckSnapshot | null>(null);
-  const [deckTitle, setDeckTitle] = useState("SweetMarket — Loyiha Taqdimoti");
+  const [deckTitle, setDeckTitle] = useState("SweetMarket — Investor Taqdimoti");
   const [slides, setSlides] = useState<PitchSlide[]>([]);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [isCustomSaved, setIsCustomSaved] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
 
-  const [viewMode, setViewMode] = useState<"table" | "canvas">("table");
-  const [activeSlideId, setActiveSlideId] = useState<string>("");
+  const [viewMode, setViewMode] = useState<"canvas" | "table">("canvas");
+  const [activeSlideId, setActiveSlideId] = useState("");
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<"slide" | "elements">("slide");
   const [searchQuery, setSearchQuery] = useState("");
@@ -794,7 +924,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
 
   const showNotice = useCallback((msg: string) => {
     setFeedback(msg);
-    window.setTimeout(() => setFeedback(null), 3000);
+    window.setTimeout(() => setFeedback(null), 3200);
   }, []);
 
   const loadDeck = useCallback(async () => {
@@ -803,7 +933,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
     try {
       const data = (await apiFetch("/api/admin/pitch-deck")) as PitchDeckResponse;
       setSnapshot(data.snapshot);
-      setDeckTitle(data.deck.title || `${data.snapshot.storeName} — Loyiha Taqdimoti`);
+      setDeckTitle(data.deck.title || `${data.snapshot.storeName} — Investor Taqdimoti`);
       const nextSlides =
         data.deck.slides && data.deck.slides.length > 0
           ? data.deck.slides
@@ -813,6 +943,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
         nextSlides.some((s) => s.id === prev) ? prev : nextSlides[0]?.id || ""
       );
       setUpdatedAt(data.deck.updatedAt);
+      setIsCustomSaved(Boolean(data.deck.isCustomSaved));
       setIsDirty(false);
     } catch (err: any) {
       setError(err?.message || "Taqdimotni yuklab bo'lmadi.");
@@ -825,13 +956,11 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
     void loadDeck();
   }, [loadDeck]);
 
-  // Keyboard navigation in Fullscreen presentation mode
   useEffect(() => {
     if (!presentOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setPresentOpen(false);
-      } else if (e.key === "ArrowRight" || e.key === " ") {
+      if (e.key === "Escape") setPresentOpen(false);
+      else if (e.key === "ArrowRight" || e.key === " ") {
         e.preventDefault();
         setPresentIndex((i) => Math.min(slides.length - 1, i + 1));
       } else if (e.key === "ArrowLeft") {
@@ -866,7 +995,6 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
         return (
           slide.title.toLowerCase().includes(q) ||
           slide.subtitle.toLowerCase().includes(q) ||
-          slide.sectionLabel.toLowerCase().includes(q) ||
           LAYOUT_LABELS[slide.layout].toLowerCase().includes(q)
         );
       });
@@ -912,7 +1040,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           : type === "metric"
           ? "125 mln"
           : type === "note"
-          ? "Muhim izoh yoki strategik eslatma"
+          ? "Strategik izoh"
           : "Erkin matn bloki",
       fontSize: type === "metric" ? 24 : type === "note" ? 13 : 16,
       bold: type === "metric",
@@ -943,11 +1071,10 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
   const handleDuplicateSlide = (id: string) => {
     const idx = slides.findIndex((s) => s.id === id);
     if (idx < 0) return;
-    const source = slides[idx];
     const copy: PitchSlide = {
-      ...JSON.parse(JSON.stringify(source)),
+      ...JSON.parse(JSON.stringify(slides[idx])),
       id: `slide-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      title: `${source.title} (nusxa)`,
+      title: `${slides[idx].title} (nusxa)`,
     };
     const next = [...slides];
     next.splice(idx + 1, 0, copy);
@@ -990,6 +1117,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
         body: JSON.stringify({ title: deckTitle, slides }),
       });
       setUpdatedAt(res.updatedAt || new Date().toISOString());
+      setIsCustomSaved(true);
       setIsDirty(false);
       showNotice("Taqdimot saqlandi.");
     } catch (err: any) {
@@ -999,8 +1127,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
     }
   };
 
-  const handleResetToFreshMetrics = async () => {
-    if (!snapshot) return;
+  const handleResetToFreshDeck = async () => {
     setSaving(true);
     setError(null);
     try {
@@ -1008,13 +1135,14 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       const data = (await apiFetch("/api/admin/pitch-deck")) as PitchDeckResponse;
       setSnapshot(data.snapshot);
       const freshSlides = buildDefaultExecutiveSlides(data.snapshot);
-      setDeckTitle(`${data.snapshot.storeName} — Loyiha Taqdimoti`);
+      setDeckTitle(`${data.snapshot.storeName} — Investor Taqdimoti`);
       setSlides(freshSlides);
       setActiveSlideId(freshSlides[0]?.id || "");
       setSelectedElementId(null);
       setUpdatedAt(null);
+      setIsCustomSaved(false);
       setIsDirty(false);
-      showNotice("Slaydlar joriy ko'rsatkichlar bo'yicha yangilandi.");
+      showNotice("11 slaydli rasmli taqdimot qayta tuzildi.");
     } catch (err: any) {
       setError(err?.message || "Yangilashda xatolik yuz berdi.");
     } finally {
@@ -1024,7 +1152,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
 
   const handleExportCsv = () => {
     downloadProfessionalCsv({
-      title: deckTitle || "SweetMarket — Loyiha Taqdimoti",
+      title: deckTitle || "SweetMarket — Investor Taqdimoti",
       filename: "sweetmarket_taqdimot_jadvali",
       columns: [
         { header: "Tartib", value: (r: any) => r.order },
@@ -1049,8 +1177,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
 
   const handlePrintPdf = () => {
     const styleId = "sm-pitch-print-style";
-    const existing = document.getElementById(styleId);
-    if (existing) existing.remove();
+    document.getElementById(styleId)?.remove();
     const style = document.createElement("style");
     style.id = styleId;
     style.textContent = `
@@ -1063,7 +1190,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           position: fixed !important;
           inset: 0 !important;
           width: 100% !important;
-          background: #fff !important;
+          background: #0F172A !important;
           z-index: 99999 !important;
         }
         .sm-pitch-print-page {
@@ -1088,21 +1215,20 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-10 space-y-4">
         <div className="h-5 w-52 bg-slate-100 rounded animate-pulse" />
-        <div className="h-10 w-full bg-slate-100 rounded animate-pulse" />
         <div className="grid grid-cols-4 gap-4">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="h-20 bg-slate-100 rounded animate-pulse" />
           ))}
         </div>
-        <div className="h-64 w-full bg-slate-100 rounded animate-pulse" />
+        <div className="h-72 w-full bg-slate-100 rounded animate-pulse" />
       </div>
     );
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-xl px-5 py-3 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4 min-w-0">
           <div className="min-w-0">
             <input
@@ -1122,37 +1248,32 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                 {isDirty
                   ? "Saqlanmagan o'zgarishlar"
                   : updatedAt
-                  ? `Oxirgi saqlash: ${new Date(updatedAt).toLocaleDateString("uz-UZ")}`
-                  : "Standart tuzilma"}
+                  ? `Saqlangan: ${new Date(updatedAt).toLocaleDateString("uz-UZ")}`
+                  : "Standart 11 slayd"}
               </span>
             </div>
           </div>
 
-          {/* Interactive View Switcher */}
           <div className="flex items-center p-1 bg-slate-100 rounded-lg shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode("table")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                viewMode === "table"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <Table2 className="w-3.5 h-3.5" />
-              <span>Jadval</span>
-            </button>
             <button
               type="button"
               onClick={() => setViewMode("canvas")}
               className={`px-3 py-1.5 text-xs font-semibold rounded-md flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                viewMode === "canvas"
-                  ? "bg-white text-slate-900 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
+                viewMode === "canvas" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
               <span>Slayd muhiti</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                viewMode === "table" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              <span>Jadval</span>
             </button>
           </div>
         </div>
@@ -1161,25 +1282,25 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           <button
             type="button"
             onClick={handleAddSlide}
-            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Yangi slayd</span>
           </button>
           <button
             type="button"
-            onClick={handleResetToFreshMetrics}
+            onClick={handleResetToFreshDeck}
             disabled={saving}
-            title="Slaydlarni joriy ko'rsatkichlardan qayta tuzish"
-            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            title="11 slaydli rasmli taqdimotni qayta tuzish"
+            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Qayta tuzish</span>
+            <span className="hidden xl:inline">{isCustomSaved ? "Yangilash (11 slayd)" : "Qayta tuzish"}</span>
           </button>
           <button
             type="button"
             onClick={handleExportCsv}
-            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span className="hidden xl:inline">CSV</span>
@@ -1187,7 +1308,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           <button
             type="button"
             onClick={handlePrintPdf}
-            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Printer className="w-3.5 h-3.5" />
             <span className="hidden xl:inline">PDF</span>
@@ -1198,7 +1319,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
               setPresentIndex(activeSlideIndex);
               setPresentOpen(true);
             }}
-            className="px-3.5 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            className="px-3.5 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Maximize2 className="w-3.5 h-3.5" />
             <span>Taqdimot</span>
@@ -1207,7 +1328,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
             type="button"
             onClick={handleSaveDeck}
             disabled={saving}
-            className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap disabled:opacity-60"
+            className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
           >
             {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
             <span>Saqlash</span>
@@ -1215,14 +1336,13 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
         </div>
       </div>
 
-      {/* Notices */}
       {error && (
         <div className="px-4 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center justify-between gap-3">
           <span className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             {error}
           </span>
-          <button type="button" onClick={() => setError(null)} className="text-rose-600 cursor-pointer">
+          <button type="button" onClick={() => setError(null)} className="cursor-pointer">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -1234,318 +1354,11 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
         </div>
       )}
 
-      {/* VIEW 1: Clean Executive Tabular Sheet */}
-      {viewMode === "table" && snapshot && (
-        <div className="space-y-5">
-          {/* Summary Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              {
-                label: "Jami aylanma (GMV)",
-                value: formatMoneyCompact(snapshot.financials.totalRevenue),
-                sub: `${formatNumber(snapshot.financials.totalOrders)} ta buyurtma`,
-              },
-              {
-                label: "O'rtacha chek",
-                value: formatMoneyFull(snapshot.financials.avgOrderValue),
-                sub: `${formatNumber(snapshot.financials.completedOrders)} ta yakunlangan`,
-              },
-              {
-                label: "Hamkor tarmoq",
-                value: formatNumber(snapshot.marketplace.activeRestaurants),
-                sub: `${formatNumber(snapshot.marketplace.verifiedRestaurants)} tasi tasdiqlangan`,
-              },
-              {
-                label: "Mijozlar va AI",
-                value: formatNumber(snapshot.customers.totalUsers),
-                sub: `${formatNumber(snapshot.customers.aiCakesCount)} ta AI tort`,
-              },
-            ].map((item, i) => (
-              <div
-                key={i}
-                className="bg-white border border-slate-200 rounded-xl px-5 py-4"
-              >
-                <div className="text-xs text-slate-500 font-medium">{item.label}</div>
-                <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
-                  {item.value}
-                </div>
-                <div className="text-[11px] text-slate-500 mt-1 tabular-nums">{item.sub}</div>
-              </div>
-            ))}
-          </div>
-
-          {/* Slides Structure Table */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">Taqdimot slaydlari jadvali</h2>
-                <p className="text-xs text-slate-500">
-                  Tartibni boshqarish, ma'lumotlarni ko'zdan kechirish va canvas muhitiga o'tish
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Slayd qidirish..."
-                  className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 w-48"
-                />
-                <div className="flex items-center p-0.5 bg-slate-100 rounded-lg">
-                  {(
-                    [
-                      { id: "all", label: "Barchasi" },
-                      { id: "tayyor", label: "Tayyor" },
-                      { id: "jarayonda", label: "Jarayonda" },
-                      { id: "reja", label: "Reja" },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setStatusFilter(f.id)}
-                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition cursor-pointer whitespace-nowrap ${
-                        statusFilter === f.id
-                          ? "bg-white text-slate-900 shadow-xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                    <th className="px-4 py-2.5 w-14">№</th>
-                    <th className="px-4 py-2.5">Sarlavha</th>
-                    <th className="px-4 py-2.5 whitespace-nowrap">Shakl</th>
-                    <th className="px-4 py-2.5 whitespace-nowrap">Mavzu</th>
-                    <th className="px-4 py-2.5">Asosiy ko'rsatkichlar</th>
-                    <th className="px-4 py-2.5 whitespace-nowrap">Holat</th>
-                    <th className="px-4 py-2.5 text-right whitespace-nowrap">Amallar</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-[13px]">
-                  {filteredTableSlides.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="px-4 py-10 text-center text-xs text-slate-500">
-                        Mos slayd topilmadi.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredTableSlides.map(({ slide, idx }) => (
-                      <tr key={slide.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="px-4 py-2.5 font-mono tabular-nums text-xs text-slate-500">
-                          {String(idx + 1).padStart(2, "0")}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveSlideId(slide.id);
-                              setSelectedElementId(null);
-                              setViewMode("canvas");
-                            }}
-                            className="text-left group cursor-pointer"
-                          >
-                            <div className="font-semibold text-slate-900 group-hover:text-[#5B2E10] transition-colors">
-                              {slide.title}
-                            </div>
-                            <div className="text-[11px] text-slate-500 truncate max-w-[300px]">
-                              {slide.subtitle || "—"}
-                            </div>
-                          </button>
-                        </td>
-                        <td className="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap">
-                          {LAYOUT_LABELS[slide.layout]}
-                        </td>
-                        <td className="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap">
-                          {THEME_STYLES[slide.theme].label}
-                        </td>
-                        <td className="px-4 py-2.5 text-xs text-slate-600 max-w-[260px]">
-                          {slide.metrics.length > 0 ? (
-                            <span className="truncate block font-mono tabular-nums text-[11.5px]">
-                              {slide.metrics
-                                .slice(0, 2)
-                                .map((m) => `${m.label}: ${m.value}`)
-                                .join(" · ")}
-                            </span>
-                          ) : slide.table.rows.length > 0 ? (
-                            <span className="text-slate-500">
-                              {slide.table.rows.length} qatorli jadval
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">
-                              {slide.elements.length > 0
-                                ? `${slide.elements.length} ta erkin blok`
-                                : "—"}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-xs whitespace-nowrap">
-                          <span
-                            className={`font-medium ${
-                              slide.status === "tayyor"
-                                ? "text-emerald-700"
-                                : slide.status === "jarayonda"
-                                ? "text-amber-700"
-                                : "text-slate-600"
-                            }`}
-                          >
-                            {STATUS_LABELS[slide.status]}
-                          </span>
-                        </td>
-                        <td className="px-4 py-2.5 whitespace-nowrap">
-                          <div className="flex items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleMoveSlide(slide.id, -1)}
-                              disabled={idx === 0}
-                              title="Yuqoriga"
-                              className="p-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30 cursor-pointer"
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleMoveSlide(slide.id, 1)}
-                              disabled={idx === slides.length - 1}
-                              title="Pastga"
-                              className="p-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30 cursor-pointer"
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDuplicateSlide(slide.id)}
-                              title="Nusxalash"
-                              className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveSlideId(slide.id);
-                                setSelectedElementId(null);
-                                setViewMode("canvas");
-                              }}
-                              className="px-2.5 py-1 text-xs font-semibold text-[#5B2E10] hover:bg-amber-50 rounded-md cursor-pointer"
-                            >
-                              Ochish
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSlide(slide.id)}
-                              title="O'chirish"
-                              className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Structured Annex Tables */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Monthly Revenue Table */}
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
-                <h3 className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                  <BarChart3 className="w-3.5 h-3.5 text-slate-500" />
-                  Oylik savdo kesimi
-                </h3>
-                <span className="text-[11px] text-slate-500">Oxirgi 6 oy</span>
-              </div>
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="px-4 py-2">Oy</th>
-                    <th className="px-4 py-2 text-right">Buyurtmalar</th>
-                    <th className="px-4 py-2 text-right">Aylanma</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {snapshot.financials.monthlySeries.map((row) => (
-                    <tr key={row.month}>
-                      <td className="px-4 py-2 font-medium text-slate-800">{row.label}</td>
-                      <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-700">
-                        {formatNumber(row.orders)}
-                      </td>
-                      <td className="px-4 py-2 text-right font-mono tabular-nums font-semibold text-slate-900">
-                        {formatMoneyFull(row.revenue)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Category Breakdown Table */}
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
-                <h3 className="text-xs font-bold text-slate-900">Kategoriyalar bo'yicha ulush</h3>
-                <span className="text-[11px] text-slate-500 tabular-nums">
-                  {formatNumber(snapshot.marketplace.totalProducts)} SKU
-                </span>
-              </div>
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="px-4 py-2">Kategoriya</th>
-                    <th className="px-4 py-2 text-right">Soni</th>
-                    <th className="px-4 py-2 text-right">Ulush</th>
-                    <th className="px-4 py-2 text-right">Savdo qiymati</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {snapshot.marketplace.categoryBreakdown.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
-                        Ma'lumot mavjud emas.
-                      </td>
-                    </tr>
-                  ) : (
-                    snapshot.marketplace.categoryBreakdown.slice(0, 6).map((cat) => (
-                      <tr key={cat.category}>
-                        <td className="px-4 py-2 font-medium text-slate-800 truncate max-w-[160px]">
-                          {cat.category}
-                        </td>
-                        <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-700">
-                          {formatNumber(cat.count)}
-                        </td>
-                        <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-700">
-                          {cat.sharePercent}%
-                        </td>
-                        <td className="px-4 py-2 text-right font-mono tabular-nums font-semibold text-slate-900">
-                          {formatMoneyCompact(cat.salesValue)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* VIEW 2: Interactive 16:9 Canvas Studio */}
+      {/* VIEW 1: Interactive 16:9 Canvas Studio */}
       {viewMode === "canvas" && activeSlide && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-          {/* Left Slide Thumbnails Rail */}
-          <div className="xl:col-span-2 bg-white border border-slate-200 rounded-xl p-3 space-y-2.5 max-h-[760px] overflow-y-auto">
+          {/* Thumbnails */}
+          <div className="xl:col-span-2 bg-white border border-slate-200 rounded-xl p-3 space-y-2 max-h-[780px] overflow-y-auto">
             <div className="flex items-center justify-between px-1">
               <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
                 Slaydlar
@@ -1559,126 +1372,85 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                 <Plus className="w-3.5 h-3.5" />
               </button>
             </div>
-            {slides.map((s, idx) => {
-              const isActive = s.id === activeSlide.id;
-              return (
-                <div
-                  key={s.id}
-                  onClick={() => {
-                    setActiveSlideId(s.id);
-                    setSelectedElementId(null);
-                  }}
-                  className={`group rounded-lg p-1.5 border cursor-pointer transition ${
-                    isActive
-                      ? "border-[#5B2E10] bg-amber-50/40"
-                      : "border-transparent hover:border-slate-200 hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="pointer-events-none">
-                    <SlideSurface
-                      slide={s}
-                      slideIndex={idx}
-                      totalSlides={slides.length}
-                      storeName={storeName}
-                      compact
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-1 mt-1 px-0.5">
-                    <span className="text-[10.5px] font-medium text-slate-700 truncate">
-                      {idx + 1}. {s.title}
-                    </span>
-                    <div className="flex items-center opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleMoveSlide(s.id, -1);
-                        }}
-                        disabled={idx === 0}
-                        className="p-0.5 text-slate-500 hover:text-slate-900 disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowUp className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleMoveSlide(s.id, 1);
-                        }}
-                        disabled={idx === slides.length - 1}
-                        className="p-0.5 text-slate-500 hover:text-slate-900 disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowDown className="w-3 h-3" />
-                      </button>
-                    </div>
+            {slides.map((s, idx) => (
+              <div
+                key={s.id}
+                onClick={() => {
+                  setActiveSlideId(s.id);
+                  setSelectedElementId(null);
+                }}
+                className={`group rounded-lg p-1.5 border cursor-pointer transition ${
+                  s.id === activeSlide.id
+                    ? "border-[#5B2E10] bg-amber-50/40"
+                    : "border-transparent hover:border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <div className="pointer-events-none">
+                  <SlideSurface slide={s} slideIndex={idx} totalSlides={slides.length} storeName={storeName} compact />
+                </div>
+                <div className="flex items-center justify-between gap-1 mt-1 px-0.5">
+                  <span className="text-[10.5px] font-medium text-slate-700 truncate">
+                    {idx + 1}. {s.title}
+                  </span>
+                  <div className="flex items-center opacity-0 group-hover:opacity-100 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleMoveSlide(s.id, -1);
+                      }}
+                      disabled={idx === 0}
+                      className="p-0.5 text-slate-500 hover:text-slate-900 disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleMoveSlide(s.id, 1);
+                      }}
+                      disabled={idx === slides.length - 1}
+                      className="p-0.5 text-slate-500 hover:text-slate-900 disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
                   </div>
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
 
-          {/* Center 16:9 Canvas Stage */}
+          {/* Center 16:9 Stage */}
           <div className="xl:col-span-7 space-y-3">
-            {/* Quick Insert Toolbar */}
             <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1">
                 <span className="text-[11px] font-semibold text-slate-500 mr-1">Qo'shish:</span>
-                <button
-                  type="button"
-                  onClick={() => addCanvasElement("text")}
-                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Type className="w-3.5 h-3.5" />
-                  <span>Matn</span>
+                <button type="button" onClick={() => addCanvasElement("text")} className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md flex items-center gap-1.5 cursor-pointer">
+                  <Type className="w-3.5 h-3.5" /> Matn
                 </button>
-                <button
-                  type="button"
-                  onClick={() => addCanvasElement("metric")}
-                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Square className="w-3.5 h-3.5" />
-                  <span>Ko'rsatkich</span>
+                <button type="button" onClick={() => addCanvasElement("metric")} className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md flex items-center gap-1.5 cursor-pointer">
+                  <Square className="w-3.5 h-3.5" /> Ko'rsatkich
                 </button>
-                <button
-                  type="button"
-                  onClick={() => addCanvasElement("note")}
-                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md flex items-center gap-1.5 cursor-pointer"
-                >
-                  <StickyNote className="w-3.5 h-3.5" />
-                  <span>Izoh bloki</span>
+                <button type="button" onClick={() => addCanvasElement("note")} className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md flex items-center gap-1.5 cursor-pointer">
+                  <StickyNote className="w-3.5 h-3.5" /> Izoh
                 </button>
-                <button
-                  type="button"
-                  onClick={() => addCanvasElement("divider")}
-                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                  <span>Chiziq</span>
+                <button type="button" onClick={() => addCanvasElement("divider")} className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md flex items-center gap-1.5 cursor-pointer">
+                  <Minus className="w-3.5 h-3.5" /> Chiziq
                 </button>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleDuplicateSlide(activeSlide.id)}
-                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
-                  title="Slaydni nusxalash"
-                >
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => handleDuplicateSlide(activeSlide.id)} className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer" title="Nusxalash">
                   <Copy className="w-3.5 h-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteSlide(activeSlide.id)}
-                  className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
-                  title="Slaydni o'chirish"
-                >
+                <button type="button" onClick={() => handleDeleteSlide(activeSlide.id)} className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer" title="O'chirish">
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* Active 16:9 Canvas */}
-            <div className="bg-slate-100 border border-slate-200 rounded-xl p-4 sm:p-6">
-              <div className="shadow-lg rounded-sm overflow-hidden">
+            <div className="bg-slate-900/5 border border-slate-200 rounded-xl p-3 sm:p-5">
+              <div className="shadow-xl overflow-hidden">
                 <SlideSurface
                   slide={activeSlide}
                   slideIndex={activeSlideIndex}
@@ -1695,7 +1467,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
               </div>
               <div className="flex items-center justify-between mt-3 text-[11px] text-slate-500">
                 <span>
-                  Slayd {activeSlideIndex + 1} / {slides.length} · Erkin bloklarni sichqoncha bilan surish mumkin
+                  Slayd {activeSlideIndex + 1} / {slides.length} · {LAYOUT_LABELS[activeSlide.layout]}
                 </span>
                 <div className="flex items-center gap-1">
                   <button
@@ -1724,31 +1496,28 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
               </div>
             </div>
 
-            {/* Speaker Notes */}
             <div className="bg-white border border-slate-200 rounded-xl p-4">
               <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
-                Ma'ruzachi izohi (taqdimot paytida N tugmasi bilan ko'rinadi)
+                Ma'ruzachi izohi (taqdimot paytida N tugmasi)
               </label>
               <textarea
                 rows={2}
                 value={activeSlide.notes}
                 onChange={(e) => mutateSlide(activeSlide.id, { notes: e.target.value })}
-                placeholder="Ushbu slayd bo'yicha asosiy tezislar va raqamlar izohi..."
+                placeholder="Slayd bo'yicha asosiy tezislar va raqamlar izohi..."
                 className="w-full text-xs text-slate-800 border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:border-slate-400 resize-none"
               />
             </div>
           </div>
 
-          {/* Right Inspector Panel */}
-          <div className="xl:col-span-3 bg-white border border-slate-200 rounded-xl overflow-hidden max-h-[760px] flex flex-col">
+          {/* Right Inspector */}
+          <div className="xl:col-span-3 bg-white border border-slate-200 rounded-xl overflow-hidden max-h-[780px] flex flex-col">
             <div className="p-2 border-b border-slate-200 flex items-center gap-1 bg-slate-50">
               <button
                 type="button"
                 onClick={() => setInspectorTab("slide")}
                 className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
-                  inspectorTab === "slide"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                  inspectorTab === "slide" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
                 }`}
               >
                 Slayd
@@ -1757,9 +1526,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                 type="button"
                 onClick={() => setInspectorTab("elements")}
                 className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition cursor-pointer ${
-                  inspectorTab === "elements"
-                    ? "bg-white text-slate-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                  inspectorTab === "elements" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
                 }`}
               >
                 Qatlamlar ({activeSlide.elements.length})
@@ -1770,30 +1537,20 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
               {inspectorTab === "slide" ? (
                 <>
                   <div className="grid grid-cols-3 gap-2">
-                    <div className="col-span-1">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Bo'lim
-                      </label>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Bo'lim</label>
                       <input
                         type="text"
                         value={activeSlide.sectionLabel}
-                        onChange={(e) =>
-                          mutateSlide(activeSlide.id, { sectionLabel: e.target.value })
-                        }
+                        onChange={(e) => mutateSlide(activeSlide.id, { sectionLabel: e.target.value })}
                         className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
                       />
                     </div>
                     <div className="col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Holat
-                      </label>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Holat</label>
                       <select
                         value={activeSlide.status}
-                        onChange={(e) =>
-                          mutateSlide(activeSlide.id, {
-                            status: e.target.value as PitchSlide["status"],
-                          })
-                        }
+                        onChange={(e) => mutateSlide(activeSlide.id, { status: e.target.value as PitchSlide["status"] })}
                         className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
                       >
                         <option value="tayyor">Tayyor</option>
@@ -1804,9 +1561,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Sarlavha
-                    </label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Sarlavha</label>
                     <input
                       type="text"
                       value={activeSlide.title}
@@ -1816,9 +1571,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Qisqa tavsif
-                    </label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Qisqa tavsif</label>
                     <textarea
                       rows={2}
                       value={activeSlide.subtitle}
@@ -1828,30 +1581,98 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Joylashtirish (Layout)
-                    </label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Shakl (Layout)</label>
                     <select
                       value={activeSlide.layout}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextLayout = e.target.value as PitchSlideLayout;
                         mutateSlide(activeSlide.id, {
-                          layout: e.target.value as PitchSlideLayout,
-                        })
-                      }
+                          layout: nextLayout,
+                          ...(nextLayout === "market" && !activeSlide.marketSizing
+                            ? { marketSizing: DEFAULT_MARKET_SIZING }
+                            : {}),
+                        });
+                      }}
                       className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
                     >
                       {(Object.keys(LAYOUT_LABELS) as PitchSlideLayout[]).map((key) => (
-                        <option key={key} value={key}>
-                          {LAYOUT_LABELS[key]}
-                        </option>
+                        <option key={key} value={key}>{LAYOUT_LABELS[key]}</option>
                       ))}
                     </select>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1.5">
-                      Mavzu
-                    </label>
+                  {/* 16:9 Background Image Picker */}
+                  <div className="space-y-2 pt-2 border-t border-slate-100">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-slate-500" />
+                        Orqa fon rasmi (16:9)
+                      </label>
+                      {activeSlide.backgroundImage && (
+                        <button
+                          type="button"
+                          onClick={() => mutateSlide(activeSlide.id, { backgroundImage: undefined })}
+                          className="text-[11px] text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Olib tashlash
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {DECK_BACKDROP_PRESETS.map((preset) => {
+                        const active = activeSlide.backgroundImage === preset.url;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() =>
+                              mutateSlide(activeSlide.id, {
+                                backgroundImage: preset.url,
+                                overlayOpacity: activeSlide.overlayOpacity ?? (activeSlide.layout === "cover" ? 0.44 : 0.72),
+                                theme: THEME_STYLES[activeSlide.theme].isDark ? activeSlide.theme : "obsidian",
+                              })
+                            }
+                            title={preset.label}
+                            className={`relative aspect-[16/9] rounded-md overflow-hidden border-2 cursor-pointer transition ${
+                              active ? "border-[#5B2E10] ring-1 ring-[#5B2E10]" : "border-slate-200 hover:border-slate-400"
+                            }`}
+                          >
+                            <img src={preset.url} alt={preset.label} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="url"
+                      value={activeSlide.backgroundImage || ""}
+                      onChange={(e) => mutateSlide(activeSlide.id, { backgroundImage: e.target.value || undefined })}
+                      placeholder="Yoki HTTPS rasm havolasi..."
+                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-[11px]"
+                    />
+                    {activeSlide.backgroundImage && (
+                      <div>
+                        <div className="flex justify-between text-[10.5px] text-slate-600 mb-1">
+                          <span>Fon qorong'iligi</span>
+                          <span className="font-mono tabular-nums">
+                            {Math.round((activeSlide.overlayOpacity ?? 0.72) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.18}
+                          max={0.9}
+                          step={0.02}
+                          value={activeSlide.overlayOpacity ?? 0.72}
+                          onChange={(e) => mutateSlide(activeSlide.id, { overlayOpacity: Number(e.target.value) })}
+                          className="w-full accent-[#5B2E10]"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Theme & Accent */}
+                  <div className="space-y-2 pt-2 border-t border-slate-100">
+                    <label className="block text-[11px] font-semibold text-slate-600">Mavzu va aksent</label>
                     <div className="grid grid-cols-2 gap-1.5">
                       {(Object.keys(THEME_STYLES) as PitchSlideTheme[]).map((tKey) => {
                         const t = THEME_STYLES[tKey];
@@ -1859,73 +1680,91 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                           <button
                             key={tKey}
                             type="button"
-                            onClick={() =>
-                              mutateSlide(activeSlide.id, {
-                                theme: tKey,
-                                accentColor: t.defaultAccent,
-                              })
-                            }
-                            className={`px-2 py-2 rounded-lg border text-left flex items-center gap-2 cursor-pointer transition ${
-                              activeSlide.theme === tKey
-                                ? "border-[#5B2E10] bg-amber-50/40"
-                                : "border-slate-200 hover:bg-slate-50"
+                            onClick={() => mutateSlide(activeSlide.id, { theme: tKey, accentColor: t.defaultAccent })}
+                            className={`px-2 py-1.5 rounded-lg border text-left flex items-center gap-2 cursor-pointer ${
+                              activeSlide.theme === tKey ? "border-[#5B2E10] bg-amber-50/40" : "border-slate-200 hover:bg-slate-50"
                             }`}
                           >
-                            <span
-                              style={{ backgroundColor: t.bg, borderColor: t.border }}
-                              className="w-4 h-4 rounded border shrink-0"
-                            />
+                            <span style={{ backgroundColor: t.bg, borderColor: t.border }} className="w-3.5 h-3.5 rounded border shrink-0" />
                             <span className="truncate text-[11px] font-medium">{t.label}</span>
                           </button>
                         );
                       })}
                     </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Aksent rangi
-                    </label>
-                    <div className="flex items-center gap-2">
-                      {["#5B2E10", "#0F172A", "#D97706", "#0F766E", "#1D4ED8", "#9F1239"].map(
-                        (hex) => (
-                          <button
-                            key={hex}
-                            type="button"
-                            onClick={() => mutateSlide(activeSlide.id, { accentColor: hex })}
-                            style={{ backgroundColor: hex }}
-                            className={`w-6 h-6 rounded-md cursor-pointer border-2 ${
-                              activeSlide.accentColor === hex
-                                ? "border-slate-900 scale-110"
-                                : "border-transparent"
-                            }`}
-                          />
-                        )
-                      )}
+                    <div className="flex items-center gap-2 pt-1">
+                      {["#D97706", "#F59E0B", "#5B2E10", "#0F172A", "#0F766E", "#1D4ED8"].map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => mutateSlide(activeSlide.id, { accentColor: hex })}
+                          style={{ backgroundColor: hex }}
+                          className={`w-6 h-6 rounded-md cursor-pointer border-2 ${
+                            activeSlide.accentColor === hex ? "border-slate-900 scale-110" : "border-transparent"
+                          }`}
+                        />
+                      ))}
                     </div>
                   </div>
 
+                  {/* TAM / SAM / SOM Editor */}
+                  {activeSlide.layout === "market" && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                      <div className="text-[11px] font-bold text-slate-700">TAM · SAM · SOM qiymatlari</div>
+                      {(["tam", "sam", "som"] as const).map((tierKey) => {
+                        const current = activeSlide.marketSizing || DEFAULT_MARKET_SIZING;
+                        const tier = current[tierKey];
+                        return (
+                          <div key={tierKey} className="p-2.5 bg-slate-50 rounded-lg border border-slate-200 space-y-1.5">
+                            <div className="font-mono font-bold text-[10.5px] text-slate-700">{tier.code}</div>
+                            <input
+                              type="text"
+                              value={tier.title}
+                              onChange={(e) =>
+                                mutateSlide(activeSlide.id, {
+                                  marketSizing: { ...current, [tierKey]: { ...tier, title: e.target.value } },
+                                })
+                              }
+                              className="w-full px-2 py-1 border border-slate-200 bg-white rounded text-[11px]"
+                              placeholder="Nomi"
+                            />
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <input
+                                type="text"
+                                value={tier.valuePrimary}
+                                onChange={(e) =>
+                                  mutateSlide(activeSlide.id, {
+                                    marketSizing: { ...current, [tierKey]: { ...tier, valuePrimary: e.target.value } },
+                                  })
+                                }
+                                className="px-2 py-1 border border-slate-200 bg-white rounded font-mono text-[11px]"
+                                placeholder="$480 mln"
+                              />
+                              <input
+                                type="text"
+                                value={tier.valueSecondary}
+                                onChange={(e) =>
+                                  mutateSlide(activeSlide.id, {
+                                    marketSizing: { ...current, [tierKey]: { ...tier, valueSecondary: e.target.value } },
+                                  })
+                                }
+                                className="px-2 py-1 border border-slate-200 bg-white rounded font-mono text-[11px]"
+                                placeholder="6,1 trln so'm"
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Metrics editor */}
-                  {(activeSlide.layout === "cover" ||
-                    activeSlide.layout === "kpis" ||
-                    activeSlide.layout === "chart" ||
-                    activeSlide.layout === "table" ||
-                    activeSlide.layout === "split") && (
+                  {activeSlide.layout !== "market" && (
                     <div className="space-y-2 pt-2 border-t border-slate-100">
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-slate-700">
-                          Ko'rsatkichlar ({activeSlide.metrics.length})
-                        </span>
+                        <span className="text-[11px] font-bold text-slate-700">Ko'rsatkichlar ({activeSlide.metrics.length})</span>
                         <button
                           type="button"
-                          onClick={() =>
-                            mutateSlide(activeSlide.id, {
-                              metrics: [
-                                ...activeSlide.metrics,
-                                { label: "Ko'rsatkich", value: "0" },
-                              ],
-                            })
-                          }
+                          onClick={() => mutateSlide(activeSlide.id, { metrics: [...activeSlide.metrics, { label: "Ko'rsatkich", value: "0" }] })}
                           className="text-[11px] font-semibold text-[#5B2E10] hover:underline cursor-pointer"
                         >
                           + Qo'shish
@@ -1941,7 +1780,6 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                               next[i] = { ...next[i], label: e.target.value };
                               mutateSlide(activeSlide.id, { metrics: next });
                             }}
-                            placeholder="Nomi"
                             className="col-span-6 px-2 py-1 border border-slate-200 rounded text-[11px]"
                           />
                           <input
@@ -1952,16 +1790,11 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                               next[i] = { ...next[i], value: e.target.value };
                               mutateSlide(activeSlide.id, { metrics: next });
                             }}
-                            placeholder="Qiymat"
                             className="col-span-5 px-2 py-1 border border-slate-200 rounded font-mono text-[11px]"
                           />
                           <button
                             type="button"
-                            onClick={() =>
-                              mutateSlide(activeSlide.id, {
-                                metrics: activeSlide.metrics.filter((_, idx) => idx !== i),
-                              })
-                            }
+                            onClick={() => mutateSlide(activeSlide.id, { metrics: activeSlide.metrics.filter((_, idx) => idx !== i) })}
                             className="col-span-1 text-slate-400 hover:text-rose-600 cursor-pointer"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -1972,21 +1805,13 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   )}
 
                   {/* Bullets editor */}
-                  {(activeSlide.layout === "bullets" ||
-                    activeSlide.layout === "kpis" ||
-                    activeSlide.layout === "split") && (
+                  {(activeSlide.layout === "bullets" || activeSlide.layout === "kpis" || activeSlide.layout === "split") && (
                     <div className="space-y-2 pt-2 border-t border-slate-100">
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-slate-700">
-                          Tezislar ({activeSlide.bullets.length})
-                        </span>
+                        <span className="text-[11px] font-bold text-slate-700">Tezislar ({activeSlide.bullets.length})</span>
                         <button
                           type="button"
-                          onClick={() =>
-                            mutateSlide(activeSlide.id, {
-                              bullets: [...activeSlide.bullets, "Yangi band"],
-                            })
-                          }
+                          onClick={() => mutateSlide(activeSlide.id, { bullets: [...activeSlide.bullets, "Yangi band"] })}
                           className="text-[11px] font-semibold text-[#5B2E10] hover:underline cursor-pointer"
                         >
                           + Qo'shish
@@ -2006,11 +1831,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                           />
                           <button
                             type="button"
-                            onClick={() =>
-                              mutateSlide(activeSlide.id, {
-                                bullets: activeSlide.bullets.filter((_, idx) => idx !== i),
-                              })
-                            }
+                            onClick={() => mutateSlide(activeSlide.id, { bullets: activeSlide.bullets.filter((_, idx) => idx !== i) })}
                             className="text-slate-400 hover:text-rose-600 cursor-pointer"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -2021,27 +1842,18 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   )}
 
                   {/* Table rows editor */}
-                  {activeSlide.layout === "table" && (
+                  {(activeSlide.layout === "table" || activeSlide.layout === "forecast" || activeSlide.layout === "comparison") && (
                     <div className="space-y-2 pt-2 border-t border-slate-100">
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-slate-700">
-                          Jadval qatorlari ({activeSlide.table.rows.length})
-                        </span>
+                        <span className="text-[11px] font-bold text-slate-700">Jadval qatorlari ({activeSlide.table.rows.length})</span>
                         <button
                           type="button"
                           onClick={() => {
-                            const colCount = Math.max(activeSlide.table.headers.length, 3);
-                            const nextRows = [
-                              ...activeSlide.table.rows,
-                              Array(colCount).fill("—"),
-                            ];
+                            const cols = Math.max(activeSlide.table.headers.length, 3);
                             mutateSlide(activeSlide.id, {
                               table: {
-                                headers:
-                                  activeSlide.table.headers.length > 0
-                                    ? activeSlide.table.headers
-                                    : ["Ustun 1", "Ustun 2", "Ustun 3"],
-                                rows: nextRows,
+                                headers: activeSlide.table.headers.length > 0 ? activeSlide.table.headers : ["Ustun 1", "Ustun 2", "Ustun 3"],
+                                rows: [...activeSlide.table.rows, Array(cols).fill("—")],
                               },
                             });
                           }}
@@ -2050,55 +1862,37 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                           + Qator
                         </button>
                       </div>
-                      <div className="space-y-2">
-                        {activeSlide.table.rows.slice(0, 10).map((row, ri) => (
-                          <div
-                            key={ri}
-                            className="p-2 bg-slate-50 rounded-lg border border-slate-200 space-y-1"
-                          >
-                            <div className="flex items-center justify-between text-[10px] text-slate-500">
-                              <span>Qator #{ri + 1}</span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  mutateSlide(activeSlide.id, {
-                                    table: {
-                                      ...activeSlide.table,
-                                      rows: activeSlide.table.rows.filter((_, idx) => idx !== ri),
-                                    },
-                                  })
-                                }
-                                className="text-rose-600 cursor-pointer"
-                              >
-                                O'chirish
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-2 gap-1">
-                              {row.map((cell, ci) => (
-                                <input
-                                  key={ci}
-                                  type="text"
-                                  value={cell}
-                                  placeholder={activeSlide.table.headers[ci] || `Ustun ${ci + 1}`}
-                                  onChange={(e) => {
-                                    const nextRows = activeSlide.table.rows.map((r, rIdx) =>
-                                      rIdx === ri
-                                        ? r.map((cVal, cIdx) =>
-                                            cIdx === ci ? e.target.value : cVal
-                                          )
-                                        : r
-                                    );
-                                    mutateSlide(activeSlide.id, {
-                                      table: { ...activeSlide.table, rows: nextRows },
-                                    });
-                                  }}
-                                  className="px-2 py-1 border border-slate-200 bg-white rounded text-[11px]"
-                                />
-                              ))}
-                            </div>
+                      {activeSlide.table.rows.slice(0, 8).map((row, ri) => (
+                        <div key={ri} className="p-2 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-slate-500">
+                            <span>Qator #{ri + 1}</span>
+                            <button
+                              type="button"
+                              onClick={() => mutateSlide(activeSlide.id, { table: { ...activeSlide.table, rows: activeSlide.table.rows.filter((_, idx) => idx !== ri) } })}
+                              className="text-rose-600 cursor-pointer"
+                            >
+                              O'chirish
+                            </button>
                           </div>
-                        ))}
-                      </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            {row.map((cell, ci) => (
+                              <input
+                                key={ci}
+                                type="text"
+                                value={cell}
+                                placeholder={activeSlide.table.headers[ci] || `Ustun ${ci + 1}`}
+                                onChange={(e) => {
+                                  const nextRows = activeSlide.table.rows.map((r, rIdx) =>
+                                    rIdx === ri ? r.map((cVal, cIdx) => (cIdx === ci ? e.target.value : cVal)) : r
+                                  );
+                                  mutateSlide(activeSlide.id, { table: { ...activeSlide.table, rows: nextRows } });
+                                }}
+                                className="px-2 py-1 border border-slate-200 bg-white rounded text-[11px]"
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </>
@@ -2123,15 +1917,11 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                             key={el.id}
                             onClick={() => setSelectedElementId(el.id)}
                             className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
-                              selectedElementId === el.id
-                                ? "border-[#5B2E10] bg-amber-50/40"
-                                : "border-slate-200 hover:bg-slate-50"
+                              selectedElementId === el.id ? "border-[#5B2E10] bg-amber-50/40" : "border-slate-200 hover:bg-slate-50"
                             }`}
                           >
                             <span className="truncate font-medium">
-                              {el.type === "divider"
-                                ? "Ajratuvchi chiziq"
-                                : el.label || el.text || "Blok"}
+                              {el.type === "divider" ? "Ajratuvchi chiziq" : el.label || el.text || "Blok"}
                             </span>
                             <button
                               type="button"
@@ -2150,162 +1940,87 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                       {selectedElement && (
                         <div className="pt-3 border-t border-slate-200 space-y-3">
                           {selectedElement.type === "metric" && (
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                Ko'rsatkich nomi
-                              </label>
-                              <input
-                                type="text"
-                                value={selectedElement.label || ""}
-                                onChange={(e) =>
-                                  updateCanvasElement(selectedElement.id, {
-                                    label: e.target.value,
-                                  })
-                                }
-                                className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg"
-                              />
-                            </div>
+                            <input
+                              type="text"
+                              value={selectedElement.label || ""}
+                              onChange={(e) => updateCanvasElement(selectedElement.id, { label: e.target.value })}
+                              placeholder="Ko'rsatkich nomi"
+                              className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg"
+                            />
                           )}
-
                           {selectedElement.type !== "divider" && (
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                Matn / Qiymat
-                              </label>
-                              <textarea
-                                rows={2}
-                                value={selectedElement.text}
-                                onChange={(e) =>
-                                  updateCanvasElement(selectedElement.id, {
-                                    text: e.target.value,
-                                  })
-                                }
-                                className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg resize-none"
-                              />
-                            </div>
+                            <textarea
+                              rows={2}
+                              value={selectedElement.text}
+                              onChange={(e) => updateCanvasElement(selectedElement.id, { text: e.target.value })}
+                              className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg resize-none"
+                            />
                           )}
-
                           {selectedElement.type !== "divider" && (
                             <div className="grid grid-cols-2 gap-2">
-                              <div>
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                  Shrift (px)
-                                </label>
-                                <input
-                                  type="number"
-                                  min={10}
-                                  max={56}
-                                  value={selectedElement.fontSize || 16}
-                                  onChange={(e) =>
-                                    updateCanvasElement(selectedElement.id, {
-                                      fontSize: Number(e.target.value) || 16,
-                                    })
-                                  }
-                                  className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                  Tekislash
-                                </label>
-                                <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden">
-                                  {(["left", "center", "right"] as const).map((al) => (
-                                    <button
-                                      key={al}
-                                      type="button"
-                                      onClick={() =>
-                                        updateCanvasElement(selectedElement.id, { align: al })
-                                      }
-                                      className={`flex-1 py-1.5 flex items-center justify-center cursor-pointer ${
-                                        (selectedElement.align || "left") === al
-                                          ? "bg-slate-900 text-white"
-                                          : "bg-white text-slate-600 hover:bg-slate-50"
-                                      }`}
-                                    >
-                                      {al === "left" ? (
-                                        <AlignLeft className="w-3.5 h-3.5" />
-                                      ) : al === "center" ? (
-                                        <AlignCenter className="w-3.5 h-3.5" />
-                                      ) : (
-                                        <AlignRight className="w-3.5 h-3.5" />
-                                      )}
-                                    </button>
-                                  ))}
-                                </div>
+                              <input
+                                type="number"
+                                min={10}
+                                max={56}
+                                value={selectedElement.fontSize || 16}
+                                onChange={(e) => updateCanvasElement(selectedElement.id, { fontSize: Number(e.target.value) || 16 })}
+                                className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg font-mono"
+                              />
+                              <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden">
+                                {(["left", "center", "right"] as const).map((al) => (
+                                  <button
+                                    key={al}
+                                    type="button"
+                                    onClick={() => updateCanvasElement(selectedElement.id, { align: al })}
+                                    className={`flex-1 py-1.5 flex items-center justify-center cursor-pointer ${
+                                      (selectedElement.align || "left") === al ? "bg-slate-900 text-white" : "bg-white text-slate-600"
+                                    }`}
+                                  >
+                                    {al === "left" ? <AlignLeft className="w-3.5 h-3.5" /> : al === "center" ? <AlignCenter className="w-3.5 h-3.5" /> : <AlignRight className="w-3.5 h-3.5" />}
+                                  </button>
+                                ))}
                               </div>
                             </div>
                           )}
-
                           <div className="grid grid-cols-3 gap-2">
-                            <div>
-                              <label className="block text-[10.5px] font-semibold text-slate-500 mb-1">
-                                X (%)
-                              </label>
-                              <input
-                                type="number"
-                                min={0}
-                                max={92}
-                                value={Math.round(selectedElement.x)}
-                                onChange={(e) =>
-                                  updateCanvasElement(selectedElement.id, {
-                                    x: Math.max(0, Math.min(92, Number(e.target.value) || 0)),
-                                  })
-                                }
-                                className="w-full px-2 py-1 border border-slate-200 rounded font-mono"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10.5px] font-semibold text-slate-500 mb-1">
-                                Y (%)
-                              </label>
-                              <input
-                                type="number"
-                                min={0}
-                                max={90}
-                                value={Math.round(selectedElement.y)}
-                                onChange={(e) =>
-                                  updateCanvasElement(selectedElement.id, {
-                                    y: Math.max(0, Math.min(90, Number(e.target.value) || 0)),
-                                  })
-                                }
-                                className="w-full px-2 py-1 border border-slate-200 rounded font-mono"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10.5px] font-semibold text-slate-500 mb-1">
-                                Eni (%)
-                              </label>
-                              <input
-                                type="number"
-                                min={8}
-                                max={96}
-                                value={Math.round(selectedElement.w)}
-                                onChange={(e) =>
-                                  updateCanvasElement(selectedElement.id, {
-                                    w: Math.max(8, Math.min(96, Number(e.target.value) || 24)),
-                                  })
-                                }
-                                className="w-full px-2 py-1 border border-slate-200 rounded font-mono"
-                              />
-                            </div>
+                            <input
+                              type="number"
+                              min={0}
+                              max={92}
+                              value={Math.round(selectedElement.x)}
+                              onChange={(e) => updateCanvasElement(selectedElement.id, { x: Math.max(0, Math.min(92, Number(e.target.value) || 0)) })}
+                              className="px-2 py-1 border border-slate-200 rounded font-mono"
+                              aria-label="X"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={90}
+                              value={Math.round(selectedElement.y)}
+                              onChange={(e) => updateCanvasElement(selectedElement.id, { y: Math.max(0, Math.min(90, Number(e.target.value) || 0)) })}
+                              className="px-2 py-1 border border-slate-200 rounded font-mono"
+                              aria-label="Y"
+                            />
+                            <input
+                              type="number"
+                              min={8}
+                              max={96}
+                              value={Math.round(selectedElement.w)}
+                              onChange={(e) => updateCanvasElement(selectedElement.id, { w: Math.max(8, Math.min(96, Number(e.target.value) || 24)) })}
+                              className="px-2 py-1 border border-slate-200 rounded font-mono"
+                              aria-label="Eni"
+                            />
                           </div>
-
-                          <div className="flex items-center justify-between gap-2 pt-1">
+                          <div className="flex items-center justify-between gap-2">
                             {selectedElement.type !== "divider" && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  updateCanvasElement(selectedElement.id, {
-                                    bold: !selectedElement.bold,
-                                  })
-                                }
+                                onClick={() => updateCanvasElement(selectedElement.id, { bold: !selectedElement.bold })}
                                 className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer ${
-                                  selectedElement.bold
-                                    ? "bg-slate-900 text-white border-slate-900"
-                                    : "bg-white text-slate-700 border-slate-200"
+                                  selectedElement.bold ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-700 border-slate-200"
                                 }`}
                               >
-                                Qalin (Bold)
+                                Bold
                               </button>
                             )}
                             <button
@@ -2327,93 +2042,221 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
         </div>
       )}
 
-      {/* Fullscreen Presentation Modal */}
+      {/* VIEW 2: Clean Executive Tabular Sheet */}
+      {viewMode === "table" && snapshot && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              { label: "Jami aylanma (GMV)", value: formatMoneyCompact(snapshot.financials.totalRevenue), sub: `${formatNumber(snapshot.financials.totalOrders)} ta buyurtma` },
+              { label: "O'rtacha chek", value: formatMoneyFull(snapshot.financials.avgOrderValue), sub: `${formatNumber(snapshot.financials.completedOrders)} ta yakunlangan` },
+              { label: "Hamkor tarmoq", value: formatNumber(snapshot.marketplace.activeRestaurants), sub: `${formatNumber(snapshot.marketplace.verifiedRestaurants)} tasi tasdiqlangan` },
+              { label: "Mijozlar va AI", value: formatNumber(snapshot.customers.totalUsers), sub: `${formatNumber(snapshot.customers.aiCakesCount)} ta AI tort` },
+            ].map((item, i) => (
+              <div key={i} className="bg-white border border-slate-200 rounded-xl px-5 py-4">
+                <div className="text-xs text-slate-500 font-medium">{item.label}</div>
+                <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">{item.value}</div>
+                <div className="text-[11px] text-slate-500 mt-1 tabular-nums">{item.sub}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Taqdimot slaydlari jadvali</h2>
+                <p className="text-xs text-slate-500">Barcha slaydlar tuzilmasi, fon rasmlari va maqsad holati</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Slayd qidirish..."
+                  className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-slate-400 w-44"
+                />
+                <div className="flex items-center p-0.5 bg-slate-100 rounded-lg">
+                  {(["all", "tayyor", "jarayonda", "reja"] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStatusFilter(st)}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+                        statusFilter === st ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
+                      }`}
+                    >
+                      {st === "all" ? "Barchasi" : STATUS_LABELS[st]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                    <th className="px-4 py-2.5 w-14">№</th>
+                    <th className="px-4 py-2.5 w-24">Fon</th>
+                    <th className="px-4 py-2.5">Sarlavha</th>
+                    <th className="px-4 py-2.5 whitespace-nowrap">Shakl</th>
+                    <th className="px-4 py-2.5">Asosiy ko'rsatkichlar</th>
+                    <th className="px-4 py-2.5 whitespace-nowrap">Holat</th>
+                    <th className="px-4 py-2.5 text-right whitespace-nowrap">Amallar</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-[13px]">
+                  {filteredTableSlides.map(({ slide, idx }) => (
+                    <tr key={slide.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-2.5 font-mono tabular-nums text-xs text-slate-500">{String(idx + 1).padStart(2, "0")}</td>
+                      <td className="px-4 py-2">
+                        <div className="w-16 pointer-events-none">
+                          <SlideSurface slide={slide} slideIndex={idx} totalSlides={slides.length} storeName={storeName} compact />
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveSlideId(slide.id);
+                            setViewMode("canvas");
+                          }}
+                          className="text-left cursor-pointer group"
+                        >
+                          <div className="font-semibold text-slate-900 group-hover:text-[#5B2E10]">{slide.title}</div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-[280px]">{slide.subtitle || "—"}</div>
+                        </button>
+                      </td>
+                      <td className="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap">{LAYOUT_LABELS[slide.layout]}</td>
+                      <td className="px-4 py-2.5 text-xs font-mono tabular-nums text-slate-600 max-w-[240px] truncate">
+                        {slide.metrics.length > 0 ? slide.metrics.slice(0, 2).map((m) => `${m.label}: ${m.value}`).join(" · ") : "—"}
+                      </td>
+                      <td className="px-4 py-2.5 text-xs whitespace-nowrap">
+                        <span className={slide.status === "tayyor" ? "text-emerald-700 font-medium" : slide.status === "jarayonda" ? "text-amber-700 font-medium" : "text-slate-600 font-medium"}>
+                          {STATUS_LABELS[slide.status]}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          <button type="button" onClick={() => handleMoveSlide(slide.id, -1)} disabled={idx === 0} className="p-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30 cursor-pointer"><ArrowUp className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => handleMoveSlide(slide.id, 1)} disabled={idx === slides.length - 1} className="p-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30 cursor-pointer"><ArrowDown className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => handleDuplicateSlide(slide.id)} className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"><Copy className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => { setActiveSlideId(slide.id); setViewMode("canvas"); }} className="px-2.5 py-1 text-xs font-semibold text-[#5B2E10] hover:bg-amber-50 rounded cursor-pointer">Ochish</button>
+                          <button type="button" onClick={() => handleDeleteSlide(slide.id)} className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"><Trash2 className="w-3.5 h-3.5" /></button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900 flex items-center gap-2"><BarChart3 className="w-3.5 h-3.5 text-slate-500" /> Oylik savdo kesimi</h3>
+                <span className="text-[11px] text-slate-500">Oxirgi 6 oy</span>
+              </div>
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="px-4 py-2">Oy</th>
+                    <th className="px-4 py-2 text-right">Buyurtmalar</th>
+                    <th className="px-4 py-2 text-right">Aylanma</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {snapshot.financials.monthlySeries.map((r) => (
+                    <tr key={r.month}>
+                      <td className="px-4 py-2 font-medium text-slate-800">{r.label}</td>
+                      <td className="px-4 py-2 text-right font-mono tabular-nums">{formatNumber(r.orders)}</td>
+                      <td className="px-4 py-2 text-right font-mono tabular-nums font-semibold">{formatMoneyFull(r.revenue)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900">Kategoriyalar bo'yicha ulush</h3>
+                <span className="text-[11px] text-slate-500 tabular-nums">{formatNumber(snapshot.marketplace.totalProducts)} SKU</span>
+              </div>
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="px-4 py-2">Kategoriya</th>
+                    <th className="px-4 py-2 text-right">Soni</th>
+                    <th className="px-4 py-2 text-right">Ulush</th>
+                    <th className="px-4 py-2 text-right">Qiymat</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {snapshot.marketplace.categoryBreakdown.length === 0 ? (
+                    <tr><td colSpan={4} className="px-4 py-6 text-center text-slate-500">Ma'lumot yo'q.</td></tr>
+                  ) : (
+                    snapshot.marketplace.categoryBreakdown.slice(0, 6).map((cat) => (
+                      <tr key={cat.category}>
+                        <td className="px-4 py-2 font-medium text-slate-800 truncate max-w-[160px]">{cat.category}</td>
+                        <td className="px-4 py-2 text-right font-mono tabular-nums">{formatNumber(cat.count)}</td>
+                        <td className="px-4 py-2 text-right font-mono tabular-nums">{cat.sharePercent}%</td>
+                        <td className="px-4 py-2 text-right font-mono tabular-nums font-semibold">{formatMoneyCompact(cat.salesValue)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Presenter */}
       {presentOpen && slides[presentIndex] && (
         <div className="fixed inset-0 z-[100] bg-slate-950 flex flex-col justify-between p-4 sm:p-8">
           <div className="flex items-center justify-between text-slate-400 text-xs">
             <span className="truncate font-medium text-slate-200">{deckTitle}</span>
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setShowPresentNotes((v) => !v)}
-                className="hover:text-white cursor-pointer"
-              >
+              <button type="button" onClick={() => setShowPresentNotes((v) => !v)} className="hover:text-white cursor-pointer">
                 {showPresentNotes ? "Izohni yashirish" : "Izoh (N)"}
               </button>
-              <button
-                type="button"
-                onClick={() => setPresentOpen(false)}
-                className="p-1.5 hover:text-white rounded-md hover:bg-white/10 cursor-pointer"
-                aria-label="Yopish"
-              >
+              <button type="button" onClick={() => setPresentOpen(false)} className="p-1.5 hover:text-white rounded-md hover:bg-white/10 cursor-pointer" aria-label="Yopish">
                 <X className="w-5 h-5" />
               </button>
             </div>
           </div>
-
           <div className="flex-1 flex items-center justify-center min-h-0 my-4">
             <div className="w-full max-w-[1280px] shadow-2xl">
-              <SlideSurface
-                slide={slides[presentIndex]}
-                slideIndex={presentIndex}
-                totalSlides={slides.length}
-                storeName={storeName}
-              />
+              <SlideSurface slide={slides[presentIndex]} slideIndex={presentIndex} totalSlides={slides.length} storeName={storeName} />
             </div>
           </div>
-
           <div className="flex flex-wrap items-center justify-between gap-4 text-slate-300 text-xs">
             <div className="max-w-xl text-slate-400 truncate">
-              {showPresentNotes && slides[presentIndex].notes
-                ? slides[presentIndex].notes
-                : ""}
+              {showPresentNotes && slides[presentIndex].notes ? slides[presentIndex].notes : ""}
             </div>
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                disabled={presentIndex === 0}
-                onClick={() => setPresentIndex((i) => Math.max(0, i - 1))}
-                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center gap-1 cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                <span>Oldingi</span>
+              <button type="button" disabled={presentIndex === 0} onClick={() => setPresentIndex((i) => Math.max(0, i - 1))} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center gap-1 cursor-pointer">
+                <ChevronLeft className="w-4 h-4" /> Oldingi
               </button>
               <span className="font-mono tabular-nums text-slate-200 min-w-[54px] text-center">
                 {presentIndex + 1} / {slides.length}
               </span>
-              <button
-                type="button"
-                disabled={presentIndex === slides.length - 1}
-                onClick={() => setPresentIndex((i) => Math.min(slides.length - 1, i + 1))}
-                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center gap-1 cursor-pointer"
-              >
-                <span>Keyingi</span>
-                <ChevronRight className="w-4 h-4" />
+              <button type="button" disabled={presentIndex === slides.length - 1} onClick={() => setPresentIndex((i) => Math.min(slides.length - 1, i + 1))} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center gap-1 cursor-pointer">
+                Keyingi <ChevronRight className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={handlePrintPdf}
-                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>PDF</span>
+              <button type="button" onClick={handlePrintPdf} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 cursor-pointer">
+                <Download className="w-3.5 h-3.5" /> PDF
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Hidden Scoped Print / PDF Container */}
+      {/* Print / PDF 16:9 Container */}
       <div id="sm-pitch-print-root" className="hidden">
         {slides.map((s, idx) => (
           <div key={s.id} className="sm-pitch-print-page">
             <div className="w-full h-full">
-              <SlideSurface
-                slide={s}
-                slideIndex={idx}
-                totalSlides={slides.length}
-                storeName={storeName}
-              />
+              <SlideSurface slide={s} slideIndex={idx} totalSlides={slides.length} storeName={storeName} />
             </div>
           </div>
         ))}

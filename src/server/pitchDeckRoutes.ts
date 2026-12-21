@@ -22,10 +22,12 @@ import {
   users,
 } from "../db/schema.ts";
 import type { AuthenticatedRequest } from "../lib/auth.ts";
-import { setNoStoreHeaders } from "../lib/security.ts";
+import { isSafeExternalHttpsUrl, setNoStoreHeaders } from "../lib/security.ts";
 import type {
   PitchCanvasElement,
   PitchDeckSnapshot,
+  PitchMarketSizing,
+  PitchMarketTier,
   PitchSlide,
   PitchSlideLayout,
   PitchSlideTheme,
@@ -39,6 +41,9 @@ const ALLOWED_LAYOUTS = new Set<PitchSlideLayout>([
   "table",
   "bullets",
   "split",
+  "market",
+  "forecast",
+  "comparison",
   "blank",
 ]);
 const ALLOWED_STATUS = new Set<PitchSlide["status"]>(["tayyor", "jarayonda", "reja"]);
@@ -85,6 +90,47 @@ function sanitizeColor(val: unknown, fallback: string): string {
     return val.trim();
   }
   return fallback;
+}
+
+function sanitizeBackgroundImage(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  const clean = val.trim();
+  if (!clean) return undefined;
+  if (clean.length > 500) return undefined;
+  if (
+    /^\/src\/assets\/images\/[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp)$/i.test(clean) ||
+    /^\/assets\/[a-zA-Z0-9/_.-]+\.(jpg|jpeg|png|webp)$/i.test(clean)
+  ) {
+    return clean;
+  }
+  if (isSafeExternalHttpsUrl(clean)) {
+    return clean;
+  }
+  return undefined;
+}
+
+function sanitizeMarketTier(
+  raw: any,
+  code: "TAM" | "SAM" | "SOM"
+): PitchMarketTier {
+  return {
+    code,
+    title: clampStr(raw?.title, 100, code),
+    valuePrimary: clampStr(raw?.valuePrimary, 60, "—"),
+    valueSecondary: clampStr(raw?.valueSecondary, 60, "—"),
+    shareLabel: raw?.shareLabel !== undefined ? clampStr(raw.shareLabel, 40) : undefined,
+    description: clampStr(raw?.description, 220),
+  };
+}
+
+function sanitizeMarketSizing(raw: any): PitchMarketSizing | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  return {
+    tam: sanitizeMarketTier(raw.tam, "TAM"),
+    sam: sanitizeMarketTier(raw.sam, "SAM"),
+    som: sanitizeMarketTier(raw.som, "SOM"),
+    methodologyNote: clampStr(raw.methodologyNote, 280),
+  };
 }
 
 function sanitizeElement(raw: any, idx: number): PitchCanvasElement | null {
@@ -174,11 +220,17 @@ function sanitizeSlidesPayload(rawSlides: unknown): PitchSlide[] | null {
       layout,
       theme,
       accentColor: sanitizeColor((s as any).accentColor, "#5B2E10"),
+      backgroundImage: sanitizeBackgroundImage((s as any).backgroundImage),
+      overlayOpacity:
+        (s as any).overlayOpacity !== undefined
+          ? clampNum((s as any).overlayOpacity, 0.15, 0.92, 0.72)
+          : undefined,
       metrics,
       bullets,
       chartTitle: (s as any).chartTitle !== undefined ? clampStr((s as any).chartTitle, 120) : undefined,
       chartBars,
       table: { headers, rows },
+      marketSizing: sanitizeMarketSizing((s as any).marketSizing),
       notes: clampStr((s as any).notes, 1500),
       status,
       elements,
