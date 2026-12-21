@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  FileDown,
   FileSpreadsheet,
   Image as ImageIcon,
   Layers,
@@ -19,7 +20,7 @@ import {
   Maximize2,
   Minus,
   Plus,
-  Printer,
+  Presentation,
   RotateCcw,
   Save,
   Square,
@@ -32,6 +33,7 @@ import {
 import type {
   PitchCanvasElement,
   PitchCanvasElementType,
+  PitchDeckContact,
   PitchDeckResponse,
   PitchDeckSnapshot,
   PitchMarketSizing,
@@ -41,12 +43,15 @@ import type {
 } from "../types/pitchDeck";
 import {
   DECK_BACKDROP_PRESETS,
+  DEFAULT_DECK_CONTACT,
   buildDefaultExecutiveSlides,
   createBlankSlide,
+  formatContactLine,
   formatMoneyCompact,
   formatMoneyFull,
   formatNumber,
 } from "../lib/pitchDeckDefaults";
+import { exportPitchDeckPdf, exportPitchDeckPptx } from "../lib/pitchDeckExport";
 import { downloadProfessionalCsv } from "../lib/csvExport";
 
 interface AdminPresentationStudioProps {
@@ -165,6 +170,7 @@ interface SlideSurfaceProps {
   slideIndex: number;
   totalSlides: number;
   storeName: string;
+  contact?: PitchDeckContact;
   compact?: boolean;
   interactive?: boolean;
   selectedElementId?: string | null;
@@ -177,12 +183,15 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
   slideIndex,
   totalSlides,
   storeName,
+  contact,
   compact = false,
   interactive = false,
   selectedElementId = null,
   onSelectElement,
   onUpdateElement,
 }) => {
+  const effectiveContact = contact || DEFAULT_DECK_CONTACT;
+  const isClosingSlide = slideIndex === totalSlides - 1;
   const baseTheme = THEME_STYLES[slide.theme] || THEME_STYLES.editorial;
   const hasBgImage = Boolean(slide.backgroundImage);
   // Ensure crisp readable contrast whenever a 16:9 background image is active
@@ -886,13 +895,55 @@ const SlideSurface: React.FC<SlideSurfaceProps> = ({
         );
       })}
 
-      {/* Bottom hairline */}
+      {/* Closing Slide Contact Strip */}
+      {isClosingSlide && !compact && (
+        <div
+          style={{
+            backgroundColor: theme.surface,
+            borderColor: accent,
+          }}
+          className="relative z-10 border rounded-lg px-4 py-2.5 mb-2 grid grid-cols-5 gap-3 backdrop-blur-xs"
+        >
+          {[
+            { label: "Asoschi", value: effectiveContact.founderName },
+            { label: "Telefon", value: effectiveContact.phone },
+            { label: "Telegram", value: effectiveContact.telegramHandle },
+            { label: "Email", value: effectiveContact.email },
+            {
+              label: "Rasmiy sayt",
+              value: effectiveContact.websiteUrl.replace(/^https?:\/\//i, ""),
+            },
+          ].map((item) => (
+            <div key={item.label} className="min-w-0">
+              <div
+                style={{ color: accent }}
+                className="text-[clamp(7.5px,0.62vw,9.5px)] font-bold uppercase tracking-wider truncate"
+              >
+                {item.label}
+              </div>
+              <div className="font-mono font-semibold text-[clamp(9px,0.78vw,11.5px)] truncate mt-0.5">
+                {item.value}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Bottom hairline with Website URL & Contact Details */}
       <div
         style={{ borderColor: theme.border, color: theme.muted }}
-        className={`flex items-center justify-between relative z-10 border-t ${compact ? "pt-1 text-[4.5px]" : "pt-2.5 text-[clamp(9px,0.75vw,11px)]"}`}
+        className={`flex items-center justify-between gap-3 relative z-10 border-t ${
+          compact ? "pt-1 text-[4px]" : "pt-2.5 text-[clamp(8.5px,0.72vw,10.5px)]"
+        }`}
       >
-        <span>{storeName} · Taqdimot</span>
-        <span className="truncate max-w-[60%]">{LAYOUT_LABELS[slide.layout]}</span>
+        <span className="font-mono truncate max-w-[78%]">
+          {formatContactLine(effectiveContact)}
+        </span>
+        <span className="shrink-0 truncate">
+          {effectiveContact.companyName
+            ? `${effectiveContact.companyName} · ${storeName}`
+            : storeName}
+        </span>
       </div>
     </div>
   );
@@ -921,6 +972,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
   const [presentOpen, setPresentOpen] = useState(false);
   const [presentIndex, setPresentIndex] = useState(0);
   const [showPresentNotes, setShowPresentNotes] = useState(false);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
 
   const showNotice = useCallback((msg: string) => {
     setFeedback(msg);
@@ -1175,41 +1227,61 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
     });
   };
 
-  const handlePrintPdf = () => {
-    const styleId = "sm-pitch-print-style";
-    document.getElementById(styleId)?.remove();
-    const style = document.createElement("style");
-    style.id = styleId;
-    style.textContent = `
-      @media print {
-        @page { size: landscape; margin: 0; }
-        body * { visibility: hidden !important; }
-        #sm-pitch-print-root, #sm-pitch-print-root * { visibility: visible !important; }
-        #sm-pitch-print-root {
-          display: block !important;
-          position: fixed !important;
-          inset: 0 !important;
-          width: 100% !important;
-          background: #0F172A !important;
-          z-index: 99999 !important;
-        }
-        .sm-pitch-print-page {
-          page-break-after: always !important;
-          break-after: page !important;
-          width: 100vw !important;
-          height: 100vh !important;
-          display: flex !important;
-          align-items: center !important;
-          justify-content: center !important;
-        }
-      }
-    `;
-    document.head.appendChild(style);
-    window.print();
-    window.setTimeout(() => style.remove(), 1200);
+  const handleAutoAssignUniqueBackdrops = () => {
+    setSlides((prev) =>
+      prev.map((s, idx) => ({
+        ...s,
+        backgroundImage: DECK_BACKDROP_PRESETS[idx % DECK_BACKDROP_PRESETS.length].url,
+        overlayOpacity: s.layout === "cover" ? 0.44 : 0.74,
+        theme: THEME_STYLES[s.theme].isDark ? s.theme : "obsidian",
+      }))
+    );
+    setIsDirty(true);
+    showNotice("Barcha slaydlarga takrorlanmagan 16:9 fon rasmlari biriktirildi.");
+  };
+
+  const handleExportPdfFile = async () => {
+    if (exportStatus) return;
+    setError(null);
+    setExportStatus("PDF 1/" + slides.length);
+    try {
+      await exportPitchDeckPdf({
+        slides,
+        title: deckTitle || "SweetMarket_Investor_Taqdimoti",
+        storeName,
+        contact: snapshot?.contact,
+        onProgress: (_cur, _tot, label) => setExportStatus(label),
+      });
+      showNotice("16:9 PDF taqdimot yuklab olindi.");
+    } catch (err: any) {
+      setError(err?.message || "PDF faylini yaratishda xatolik yuz berdi.");
+    } finally {
+      setExportStatus(null);
+    }
+  };
+
+  const handleExportPptxFile = async () => {
+    if (exportStatus) return;
+    setError(null);
+    setExportStatus("PPTX 1/" + slides.length);
+    try {
+      await exportPitchDeckPptx({
+        slides,
+        title: deckTitle || "SweetMarket_Investor_Taqdimoti",
+        storeName,
+        contact: snapshot?.contact,
+        onProgress: (_cur, _tot, label) => setExportStatus(label),
+      });
+      showNotice("16:9 PowerPoint (.pptx) taqdimot yuklab olindi.");
+    } catch (err: any) {
+      setError(err?.message || "PPTX faylini yaratishda xatolik yuz berdi.");
+    } finally {
+      setExportStatus(null);
+    }
   };
 
   const storeName = snapshot?.storeName || "SweetMarket";
+  const deckContact = snapshot?.contact || DEFAULT_DECK_CONTACT;
 
   if (loading) {
     return (
@@ -1291,7 +1363,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
             type="button"
             onClick={handleResetToFreshDeck}
             disabled={saving}
-            title="11 slaydli rasmli taqdimotni qayta tuzish"
+            title="11 slaydli yangi taqdimotni qayta tuzish (takrorlanmagan fonlar, pre-launch prognoz va aloqa)"
             className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -1299,19 +1371,48 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           </button>
           <button
             type="button"
+            onClick={handleAutoAssignUniqueBackdrops}
+            title="Har bir slaydga takrorlanmagan 16:9 fon rasmini biriktirish"
+            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">Fonlar</span>
+          </button>
+          <button
+            type="button"
             onClick={handleExportCsv}
             className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">CSV</span>
+            <span className="hidden 2xl:inline">CSV</span>
           </button>
           <button
             type="button"
-            onClick={handlePrintPdf}
-            className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            onClick={handleExportPdfFile}
+            disabled={Boolean(exportStatus)}
+            title="16:9 aniq PDF fayl sifatida yuklab olish"
+            className="px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">PDF</span>
+            {exportStatus?.startsWith("PDF") ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5" />
+            )}
+            <span>{exportStatus?.startsWith("PDF") ? exportStatus : "PDF"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportPptxFile}
+            disabled={Boolean(exportStatus)}
+            title="PowerPoint (.pptx) formatida yuklab olish"
+            className="px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+          >
+            {exportStatus?.startsWith("PPTX") ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Presentation className="w-3.5 h-3.5" />
+            )}
+            <span>{exportStatus?.startsWith("PPTX") ? exportStatus : "PPTX"}</span>
           </button>
           <button
             type="button"
@@ -1386,7 +1487,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                 }`}
               >
                 <div className="pointer-events-none">
-                  <SlideSurface slide={s} slideIndex={idx} totalSlides={slides.length} storeName={storeName} compact />
+                  <SlideSurface slide={s} slideIndex={idx} totalSlides={slides.length} storeName={storeName} contact={deckContact} compact />
                 </div>
                 <div className="flex items-center justify-between gap-1 mt-1 px-0.5">
                   <span className="text-[10.5px] font-medium text-slate-700 truncate">
@@ -1456,6 +1557,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                   slideIndex={activeSlideIndex}
                   totalSlides={slides.length}
                   storeName={storeName}
+                  contact={deckContact}
                   interactive
                   selectedElementId={selectedElementId}
                   onSelectElement={(id) => {
@@ -2109,7 +2211,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
                       <td className="px-4 py-2.5 font-mono tabular-nums text-xs text-slate-500">{String(idx + 1).padStart(2, "0")}</td>
                       <td className="px-4 py-2">
                         <div className="w-16 pointer-events-none">
-                          <SlideSurface slide={slide} slideIndex={idx} totalSlides={slides.length} storeName={storeName} compact />
+                          <SlideSurface slide={slide} slideIndex={idx} totalSlides={slides.length} storeName={storeName} contact={deckContact} compact />
                         </div>
                       </td>
                       <td className="px-4 py-2.5">
@@ -2226,14 +2328,14 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           </div>
           <div className="flex-1 flex items-center justify-center min-h-0 my-4">
             <div className="w-full max-w-[1280px] shadow-2xl">
-              <SlideSurface slide={slides[presentIndex]} slideIndex={presentIndex} totalSlides={slides.length} storeName={storeName} />
+              <SlideSurface slide={slides[presentIndex]} slideIndex={presentIndex} totalSlides={slides.length} storeName={storeName} contact={deckContact} />
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-4 text-slate-300 text-xs">
             <div className="max-w-xl text-slate-400 truncate">
               {showPresentNotes && slides[presentIndex].notes ? slides[presentIndex].notes : ""}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
               <button type="button" disabled={presentIndex === 0} onClick={() => setPresentIndex((i) => Math.max(0, i - 1))} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center gap-1 cursor-pointer">
                 <ChevronLeft className="w-4 h-4" /> Oldingi
               </button>
@@ -2243,24 +2345,16 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
               <button type="button" disabled={presentIndex === slides.length - 1} onClick={() => setPresentIndex((i) => Math.min(slides.length - 1, i + 1))} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-30 flex items-center gap-1 cursor-pointer">
                 Keyingi <ChevronRight className="w-4 h-4" />
               </button>
-              <button type="button" onClick={handlePrintPdf} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 cursor-pointer">
-                <Download className="w-3.5 h-3.5" /> PDF
+              <button type="button" disabled={Boolean(exportStatus)} onClick={handleExportPdfFile} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50 flex items-center gap-1 cursor-pointer">
+                <Download className="w-3.5 h-3.5" /> {exportStatus?.startsWith("PDF") ? exportStatus : "PDF"}
+              </button>
+              <button type="button" disabled={Boolean(exportStatus)} onClick={handleExportPptxFile} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50 flex items-center gap-1 cursor-pointer">
+                <Presentation className="w-3.5 h-3.5" /> {exportStatus?.startsWith("PPTX") ? exportStatus : "PPTX"}
               </button>
             </div>
           </div>
         </div>
       )}
-
-      {/* Print / PDF 16:9 Container */}
-      <div id="sm-pitch-print-root" className="hidden">
-        {slides.map((s, idx) => (
-          <div key={s.id} className="sm-pitch-print-page">
-            <div className="w-full h-full">
-              <SlideSurface slide={s} slideIndex={idx} totalSlides={slides.length} storeName={storeName} />
-            </div>
-          </div>
-        ))}
-      </div>
     </div>
   );
 };

@@ -84,10 +84,26 @@ export interface PitchSlide {
   elements: PitchCanvasElement[];
 }
 
+export interface PitchDeckContact {
+  websiteUrl: string;
+  partnerUrl: string;
+  cabinetUrl: string;
+  companyName: string;
+  founderName: string;
+  phone: string;
+  email: string;
+  telegramHandle: string;
+  telegramUrl: string;
+  instagramUrl: string;
+  address: string;
+  workingHours: string;
+}
+
 export interface PitchDeckSnapshot {
   generatedAt: string;
   storeName: string;
   tagline: string;
+  contact: PitchDeckContact;
   financials: {
     totalRevenue: number;
     completedRevenue: number;

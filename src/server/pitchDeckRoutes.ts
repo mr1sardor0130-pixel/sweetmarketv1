@@ -17,12 +17,14 @@ import {
   promoRedemptions,
   restaurants,
   reviews,
+  teamCompanyProfile,
   teamMembers,
   teamTariffs,
   users,
 } from "../db/schema.ts";
 import type { AuthenticatedRequest } from "../lib/auth.ts";
 import { isSafeExternalHttpsUrl, setNoStoreHeaders } from "../lib/security.ts";
+import { getTelegramBotUsername } from "../lib/telegramHelpers.ts";
 import type {
   PitchCanvasElement,
   PitchDeckSnapshot,
@@ -270,9 +272,30 @@ async function buildPitchDeckSnapshot(): Promise<PitchDeckSnapshot> {
 
   let teamMembersCount = 0;
   let tariffs: PitchDeckSnapshot["organization"]["tariffs"] = [];
+  let companyProfile: typeof teamCompanyProfile.$inferSelect | null = null;
+  let ownerMember: {
+    displayName: string;
+    contactEmail: string | null;
+    contactPhone: string | null;
+    telegramUsername: string | null;
+    instagramUrl: string | null;
+  } | null = null;
+
   try {
-    const [tmRows, tfRows] = await Promise.all([
-      db.select({ id: teamMembers.id }).from(teamMembers).where(eq(teamMembers.isActive, true)),
+    const [tmRows, tfRows, cpRows] = await Promise.all([
+      db
+        .select({
+          id: teamMembers.id,
+          role: teamMembers.role,
+          displayName: teamMembers.displayName,
+          contactEmail: teamMembers.contactEmail,
+          contactPhone: teamMembers.contactPhone,
+          telegramUsername: teamMembers.telegramUsername,
+          instagramUrl: teamMembers.instagramUrl,
+        })
+        .from(teamMembers)
+        .where(eq(teamMembers.isActive, true))
+        .orderBy(teamMembers.id),
       db
         .select({
           name: teamTariffs.name,
@@ -283,8 +306,20 @@ async function buildPitchDeckSnapshot(): Promise<PitchDeckSnapshot> {
         .from(teamTariffs)
         .where(and(eq(teamTariffs.isActive, true)))
         .orderBy(teamTariffs.sortOrder, teamTariffs.id),
+      db.select().from(teamCompanyProfile).limit(1),
     ]);
     teamMembersCount = tmRows.length;
+    companyProfile = cpRows[0] || null;
+    const foundOwner = tmRows.find((m) => m.role === "owner") || tmRows[0] || null;
+    if (foundOwner) {
+      ownerMember = {
+        displayName: foundOwner.displayName,
+        contactEmail: foundOwner.contactEmail || null,
+        contactPhone: foundOwner.contactPhone || null,
+        telegramUsername: foundOwner.telegramUsername || null,
+        instagramUrl: foundOwner.instagramUrl || null,
+      };
+    }
     tariffs = tfRows.map((t) => ({
       name: t.name,
       priceLabel: t.priceLabel,
@@ -422,10 +457,57 @@ async function buildPitchDeckSnapshot(): Promise<PitchDeckSnapshot> {
         )
       : 0;
 
+  const botUsername = getTelegramBotUsername();
+  const rawTgFromCompany = (companyProfile?.telegramUrl || "").trim();
+  const extractedTgHandle = rawTgFromCompany
+    ? rawTgFromCompany
+        .replace(/^https?:\/\/(t\.me|telegram\.me)\//i, "")
+        .replace(/^@/, "")
+        .split(/[/?#]/)[0]
+    : "";
+  const telegramSlug =
+    (ownerMember?.telegramUsername || "").replace(/^@/, "").trim() ||
+    extractedTgHandle ||
+    botUsername ||
+    "sweetmarket_uz";
+  const telegramHandle = `@${telegramSlug}`;
+  const telegramUrl = rawTgFromCompany.startsWith("https://")
+    ? rawTgFromCompany
+    : `https://t.me/${telegramSlug}`;
+
+  const contact = {
+    websiteUrl: "https://www.sweetmarket.uz",
+    partnerUrl: "https://seller.sweetmarket.uz",
+    cabinetUrl: "https://my.sweetmarket.uz",
+    companyName: companyProfile?.companyName || "Wentric",
+    founderName: ownerMember?.displayName || "Sardor Tuyg'unov",
+    phone:
+      companyProfile?.contactPhone ||
+      ownerMember?.contactPhone ||
+      settingsRow?.supportPhone ||
+      "+998 71 200 45 45",
+    email:
+      companyProfile?.contactEmail ||
+      ownerMember?.contactEmail ||
+      "mr1sardor0130@gmail.com",
+    telegramHandle,
+    telegramUrl,
+    instagramUrl: companyProfile?.instagramUrl || ownerMember?.instagramUrl || "",
+    address:
+      companyProfile?.contactAddress ||
+      companyProfile?.headquarters ||
+      "Toshkent, O'zbekiston",
+    workingHours:
+      companyProfile?.workingHours ||
+      settingsRow?.workingHours ||
+      "Har kuni 08:00 – 23:00",
+  };
+
   return {
     generatedAt: new Date().toISOString(),
     storeName: settingsRow?.storeName || "SweetMarket",
     tagline: settingsRow?.tagline || "Pishiriqchilar, Restoranlar va AI Tortlar Marketpleysi",
+    contact,
     financials: {
       totalRevenue,
       completedRevenue,
