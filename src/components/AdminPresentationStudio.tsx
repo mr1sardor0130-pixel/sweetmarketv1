@@ -986,17 +986,57 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       const data = (await apiFetch("/api/admin/pitch-deck")) as PitchDeckResponse;
       setSnapshot(data.snapshot);
       setDeckTitle(data.deck.title || `${data.snapshot.storeName} — Investor Taqdimoti`);
-      const nextSlides =
+      const freshDefaults = buildDefaultExecutiveSlides(data.snapshot);
+      let nextSlides =
         data.deck.slides && data.deck.slides.length > 0
-          ? data.deck.slides
-          : buildDefaultExecutiveSlides(data.snapshot);
-      setSlides(nextSlides);
-      setActiveSlideId((prev) =>
-        nextSlides.some((s) => s.id === prev) ? prev : nextSlides[0]?.id || ""
+          ? [...data.deck.slides]
+          : freshDefaults;
+      let autoAddedBudget = false;
+      const hasBudgetSlide = nextSlides.some(
+        (s) => s.id === "slide-budget" || /50[\s,.]?000/.test(s.title)
       );
+      if (data.deck.isCustomSaved && !hasBudgetSlide) {
+        const budgetSlide = freshDefaults.find((s) => s.id === "slide-budget");
+        if (budgetSlide) {
+          const roadmapIdx = nextSlides.findIndex((s) => s.id === "slide-roadmap");
+          if (roadmapIdx >= 0) {
+            nextSlides.splice(roadmapIdx, 0, budgetSlide);
+          } else {
+            nextSlides.push(budgetSlide);
+          }
+          nextSlides = nextSlides.map((s, idx) => ({
+            ...s,
+            sectionLabel: String(idx + 1).padStart(2, "0"),
+          }));
+          autoAddedBudget = true;
+        }
+      }
+      setSlides(nextSlides);
+      setActiveSlideId((prev) => {
+        if (autoAddedBudget) return "slide-budget";
+        return nextSlides.some((s) => s.id === prev) ? prev : nextSlides[0]?.id || "";
+      });
       setUpdatedAt(data.deck.updatedAt);
       setIsCustomSaved(Boolean(data.deck.isCustomSaved));
       setIsDirty(false);
+      if (autoAddedBudget) {
+        apiFetch("/api/admin/pitch-deck", {
+          method: "PUT",
+          body: JSON.stringify({
+            title: data.deck.title || `${data.snapshot.storeName} — Investor Taqdimoti`,
+            slides: nextSlides,
+          }),
+        })
+          .then((res: any) => {
+            if (res?.updatedAt) setUpdatedAt(res.updatedAt);
+            setIsCustomSaved(true);
+            setIsDirty(false);
+          })
+          .catch(() => {
+            setIsDirty(true);
+          });
+        showNotice("$50 000 — 12 oylik budjet slaydi qo'shildi va saqlandi.");
+      }
     } catch (err: any) {
       setError(err?.message || "Taqdimotni yuklab bo'lmadi.");
     } finally {
@@ -1367,7 +1407,7 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
             className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">{isCustomSaved ? "Yangilash (13 slayd)" : "Qayta tuzish"}</span>
+            <span className="hidden sm:inline">{isCustomSaved ? "Yangilash (13 slayd)" : "Qayta tuzish"}</span>
           </button>
           <button
             type="button"
