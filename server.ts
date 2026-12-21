@@ -93,7 +93,13 @@ async function startServer() {
           const seo = await resolveRouteSeoMetadata(req, origin);
           const seoInjected = injectSeoMetadataIntoHtml(rawTemplate, seo);
           const transformed = await vite.transformIndexHtml(req.originalUrl, seoInjected);
-          res.status(200).set({ "Content-Type": "text/html; charset=utf-8" }).send(transformed);
+          res
+            .status(200)
+            .set({
+              "Content-Type": "text/html; charset=utf-8",
+              "X-Robots-Tag": seo.robots,
+            })
+            .send(transformed);
           return;
         }
         return vite.middlewares(req, res, next);
@@ -119,7 +125,13 @@ async function startServer() {
         const origin = resolveOriginFromSeoRequest(req);
         const seo = await resolveRouteSeoMetadata(req, origin);
         const html = injectSeoMetadataIntoHtml(template, seo);
-        return res.status(200).set({ "Content-Type": "text/html; charset=utf-8" }).send(html);
+        return res
+          .status(200)
+          .set({
+            "Content-Type": "text/html; charset=utf-8",
+            "X-Robots-Tag": seo.robots,
+          })
+          .send(html);
       } catch (err) {
         console.error("Production SSR SEO render fallback:", err);
         return res.sendFile(distIndexPath);

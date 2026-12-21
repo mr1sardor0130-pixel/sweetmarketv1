@@ -1071,7 +1071,13 @@ export async function resolveRouteSeoMetadata(
       ogType: "website",
       imageUrl: defaultImage,
       robots: "index, follow, max-image-preview:large, max-snippet:-1",
-      jsonLd: buildPartnerApplyJsonLd({ storeSettings: snapshot.storeSettings, origin }),
+      jsonLd: buildPartnerApplyJsonLd({
+        storeSettings: snapshot.storeSettings,
+        origin,
+        canonicalPath: "/",
+        pageName: "Hamkor (Seller) bo'lish",
+        mainSiteOrigin: "https://www.sweetmarket.uz",
+      }),
       bodyHtml: renderSsrShellHtml({
         storeName,
         origin,
@@ -1258,6 +1264,13 @@ export async function generateLlmsTxt(origin: string, full: boolean = false): Pr
     `- [AI Tort Konstruktori](${origin}/ai-tort): Sun'iy intellekt bilan maxsus tort dizaynini yaratish`,
     `- [Hamkor qandolatxonalar](${origin}/restoranlar): Tasdiqlangan pishiriqchilar va restoranlar ro'yxati`,
     `- [Hamkor bo'lish](${origin}/hamkor-bolish): Qandolatxona va restoranlar uchun hamkorlik arizasi`,
+    ...(snapshot.storeSettings?.sellerDomainEnabled !== false
+      ? [
+          `- [Seller Portali](https://${normalizeCustomDomain(
+            snapshot.storeSettings?.sellerDomain ?? DEFAULT_SELLER_DOMAIN
+          )}/): Sotuvchilar va qandolatxonalar uchun alohida hamkorlik portali`,
+        ]
+      : []),
     `- [Wentric va Jamoa](${origin}/group): Bosh kompaniya, jamoa, tariflar va rasmiy aloqa sahifasi`,
     `- [Maxfiylik siyosati](${origin}/privacy): Ma'lumotlarni himoyalash qoidalari`,
     `- [Ommaviy oferta](${origin}/offer): Foydalanish va yetkazib berish shartlari`,

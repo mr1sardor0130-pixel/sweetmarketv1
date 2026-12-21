@@ -124,7 +124,11 @@ export const PartnerApplyPage: React.FC<{
         keywords:
           "SweetMarket hamkorlik, seller sweetmarket, qandolatxona hamkor, pishiriqchilar, restoranlar, qandolat sexi, AI tort buyurtma",
         ogType: "website",
-        jsonLd: buildPartnerApplyJsonLd({}),
+        jsonLd: buildPartnerApplyJsonLd({
+          canonicalPath: sellerDomainMode ? "/" : "/hamkor-bolish",
+          pageName: sellerDomainMode ? "Hamkor (Seller) bo'lish" : "Hamkor bo'lish",
+          mainSiteOrigin: sellerDomainMode ? "https://www.sweetmarket.uz" : undefined,
+        }),
       });
     });
   }, [sellerDomainMode]);

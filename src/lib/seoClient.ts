@@ -573,17 +573,48 @@ export function buildAiCakeStudioJsonLd(params: {
 export function buildPartnerApplyJsonLd(params: {
   storeSettings?: Partial<StoreSettingsData> | null;
   origin?: string;
+  canonicalPath?: string;
+  pageName?: string;
+  mainSiteOrigin?: string;
 }) {
-  const origin = params.origin || getClientOrigin();
-  const base = buildBaseOrgAndSiteGraph(params.storeSettings, origin);
+  const origin = (params.origin || getClientOrigin()).replace(/\/+$/, "");
+  const pagePath = params.canonicalPath || "/hamkor-bolish";
+  const isSellerSubdomain = pagePath === "/" && /^https?:\/\/seller\./i.test(origin);
+  const orgOrigin = (
+    params.mainSiteOrigin ||
+    (isSellerSubdomain ? "https://www.sweetmarket.uz" : origin)
+  ).replace(/\/+$/, "");
+  const pageLabel = params.pageName || (isSellerSubdomain ? "Hamkor (Seller) bo'lish" : "Hamkor bo'lish");
+  const pageUrl = `${origin}${pagePath === "/" ? "/" : pagePath}`;
+  const base = buildBaseOrgAndSiteGraph(params.storeSettings, orgOrigin);
 
-  const breadcrumbs = buildBreadcrumbSchema(
-    [
-      { name: "Bosh sahifa", path: "/" },
-      { name: "Hamkor bo'lish", path: "/hamkor-bolish" },
+  const breadcrumbs = {
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      {
+        "@type": "ListItem",
+        position: 1,
+        name: "Bosh sahifa",
+        item: `${orgOrigin}/`,
+      },
+      {
+        "@type": "ListItem",
+        position: 2,
+        name: pageLabel,
+        item: pageUrl,
+      },
     ],
-    origin
-  );
+  };
+
+  const webPage = {
+    "@type": "WebPage",
+    "@id": `${pageUrl}#webpage`,
+    name: `${pageLabel} | ${params.storeSettings?.storeName || "SweetMarket"}`,
+    url: pageUrl,
+    inLanguage: "uz",
+    isPartOf: { "@id": `${orgOrigin}/#website` },
+    about: { "@id": `${orgOrigin}/#organization` },
+  };
 
   const faq = {
     "@type": "FAQPage",
@@ -617,7 +648,7 @@ export function buildPartnerApplyJsonLd(params: {
 
   return {
     "@context": "https://schema.org",
-    "@graph": [...base, breadcrumbs, faq],
+    "@graph": [...base, webPage, breadcrumbs, faq],
   };
 }
 

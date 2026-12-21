@@ -383,8 +383,70 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
   app.get("/google5053840b9156b3d0.html", sendGoogleVerifyFile);
   app.get("/api/google5053840b9156b3d0.html", sendGoogleVerifyFile);
 
-  const sendRobotsTxt = (req: express.Request, res: express.Response) => {
+  const resolveSellerPortalMatch = (
+    host: string | null,
+    settingsRow?: {
+      sellerDomain?: string | null;
+      sellerDomainEnabled?: boolean | null;
+      sellerDomainTargetMode?: string | null;
+      sellerDomainStatus?: string | null;
+    } | null
+  ) => {
+    const enabled = settingsRow ? settingsRow.sellerDomainEnabled !== false : true;
+    const configured = normalizeCustomDomain(
+      settingsRow ? settingsRow.sellerDomain : DEFAULT_SELLER_DOMAIN
+    );
+    if (!enabled || !host || !configured || host !== configured) return null;
+    return {
+      domain: configured,
+      targetMode: normalizeSellerPortalTargetMode(settingsRow?.sellerDomainTargetMode),
+      status: settingsRow?.sellerDomainStatus || "pending",
+    };
+  };
+
+  const resolveCabinetPortalMatch = (
+    host: string | null,
+    settingsRow?: {
+      cabinetDomain?: string | null;
+      cabinetDomainEnabled?: boolean | null;
+      cabinetDomainStatus?: string | null;
+    } | null
+  ) => {
+    const enabled = settingsRow ? settingsRow.cabinetDomainEnabled !== false : true;
+    const configured = normalizeCustomDomain(
+      settingsRow ? settingsRow.cabinetDomain : DEFAULT_CABINET_DOMAIN
+    );
+    if (!enabled || !host || !configured || host !== configured) return null;
+    return {
+      domain: configured,
+      status: settingsRow?.cabinetDomainStatus || "pending",
+    };
+  };
+
+  const resolveSeoPortalKind = async (
+    req: express.Request
+  ): Promise<"seller" | "cabinet" | "main"> => {
+    const rawHost = String(req.get("x-forwarded-host") || req.get("host") || "")
+      .split(",")[0]
+      .trim();
+    const host = normalizeCustomDomain(rawHost);
+    if (!host) return "main";
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady().catch(() => false) : false;
+      const canonicalSettings = dbReady ? await getCanonicalStoreSettings(getDb()) : null;
+      if (resolveCabinetPortalMatch(host, canonicalSettings)) return "cabinet";
+      if (resolveSellerPortalMatch(host, canonicalSettings)) return "seller";
+      return "main";
+    } catch {
+      if (resolveCabinetPortalMatch(host, null)) return "cabinet";
+      if (resolveSellerPortalMatch(host, null)) return "seller";
+      return "main";
+    }
+  };
+
+  const sendRobotsTxt = async (req: express.Request, res: express.Response) => {
     const origin = resolveOriginFromSeoRequest(req);
+    const portalKind = await resolveSeoPortalKind(req);
     const disallowRules = [
       "Disallow: /admin/",
       "Disallow: /admin$",
@@ -398,6 +460,41 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       "Disallow: /login",
       "Disallow: /api/",
     ];
+
+    if (portalKind === "cabinet") {
+      res
+        .status(200)
+        .setHeader("Cache-Control", "public, max-age=300, s-maxage=3600")
+        .setHeader("X-Robots-Tag", "noindex, nofollow")
+        .type("text/plain; charset=utf-8")
+        .send("User-agent: *\nDisallow: /\n");
+      return;
+    }
+
+    if (portalKind === "seller") {
+      const sellerLines = [
+        "User-agent: *",
+        "Allow: /",
+        "Allow: /llms.txt",
+        "Allow: /llms-full.txt",
+        ...disallowRules,
+        "",
+        "User-agent: Googlebot",
+        "Allow: /",
+        "Allow: /llms.txt",
+        ...disallowRules,
+        "",
+        `Sitemap: ${origin}/sitemap.xml`,
+        `# LLMs guide: ${origin}/llms.txt`,
+      ];
+      res
+        .status(200)
+        .setHeader("Cache-Control", "public, max-age=300, s-maxage=3600")
+        .type("text/plain; charset=utf-8")
+        .send(sellerLines.join("\n"));
+      return;
+    }
+
     const publicAllowRules = [
       "Allow: /",
       "Allow: /katalog",
@@ -527,6 +624,47 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
   const sendSitemapXml = async (req: express.Request, res: express.Response) => {
     const origin = resolveOriginFromSeoRequest(req);
     const todayIso = new Date().toISOString().slice(0, 10);
+    const portalKind = await resolveSeoPortalKind(req);
+
+    if (portalKind === "cabinet") {
+      res
+        .status(200)
+        .setHeader("Cache-Control", "public, max-age=300, s-maxage=3600")
+        .setHeader("X-Robots-Tag", "noindex, nofollow")
+        .type("application/xml; charset=utf-8")
+        .send(
+          `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n</urlset>`
+        );
+      return;
+    }
+
+    if (portalKind === "seller") {
+      const sellerLogo = toAbsoluteMediaUrl(origin, "/assets/aistudio/sweetmarket_icon_trimmed.png");
+      const sellerImageBlock = sellerLogo
+        ? `\n    <image:image>\n      <image:loc>${escapeXml(
+            sellerLogo
+          )}</image:loc>\n      <image:title>${escapeXml(
+            "Hamkor (Seller) bo'lish – SweetMarket"
+          )}</image:title>\n    </image:image>`
+        : "";
+      const sellerXml =
+        `<?xml version="1.0" encoding="UTF-8"?>\n` +
+        `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n` +
+        `  <url>\n` +
+        `    <loc>${escapeXml(`${origin}/`)}</loc>\n` +
+        `    <lastmod>${escapeXml(todayIso)}</lastmod>\n` +
+        `    <changefreq>weekly</changefreq>\n` +
+        `    <priority>1.0</priority>${sellerImageBlock}\n` +
+        `  </url>\n` +
+        `</urlset>`;
+      res
+        .status(200)
+        .setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400")
+        .type("application/xml; charset=utf-8")
+        .send(sellerXml);
+      return;
+    }
+
     const urlMap = new Map<
       string,
       {
@@ -740,46 +878,6 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       },
     });
   });
-
-  const resolveSellerPortalMatch = (
-    host: string | null,
-    settingsRow?: {
-      sellerDomain?: string | null;
-      sellerDomainEnabled?: boolean | null;
-      sellerDomainTargetMode?: string | null;
-      sellerDomainStatus?: string | null;
-    } | null
-  ) => {
-    const enabled = settingsRow ? settingsRow.sellerDomainEnabled !== false : true;
-    const configured = normalizeCustomDomain(
-      settingsRow ? settingsRow.sellerDomain : DEFAULT_SELLER_DOMAIN
-    );
-    if (!enabled || !host || !configured || host !== configured) return null;
-    return {
-      domain: configured,
-      targetMode: normalizeSellerPortalTargetMode(settingsRow?.sellerDomainTargetMode),
-      status: settingsRow?.sellerDomainStatus || "pending",
-    };
-  };
-
-  const resolveCabinetPortalMatch = (
-    host: string | null,
-    settingsRow?: {
-      cabinetDomain?: string | null;
-      cabinetDomainEnabled?: boolean | null;
-      cabinetDomainStatus?: string | null;
-    } | null
-  ) => {
-    const enabled = settingsRow ? settingsRow.cabinetDomainEnabled !== false : true;
-    const configured = normalizeCustomDomain(
-      settingsRow ? settingsRow.cabinetDomain : DEFAULT_CABINET_DOMAIN
-    );
-    if (!enabled || !host || !configured || host !== configured) return null;
-    return {
-      domain: configured,
-      status: settingsRow?.cabinetDomainStatus || "pending",
-    };
-  };
 
   // Resolve active custom domain tenant, Seller Portal, or Partner Cabinet domain from Host header
   app.get("/api/tenant/resolve", async (req, res) => {
@@ -4289,6 +4387,7 @@ MUHIM QOIDALAR:
         res
           .status(200)
           .setHeader("Cache-Control", "public, max-age=0, s-maxage=300, stale-while-revalidate=3600")
+          .setHeader("X-Robots-Tag", seo.robots)
           .type("text/html; charset=utf-8")
           .send(html);
       } catch (err) {
