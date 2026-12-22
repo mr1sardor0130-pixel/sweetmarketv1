@@ -20,10 +20,15 @@ import {
   buildPartnerStoreJsonLd,
   buildProductJsonLd,
   buildRestaurantsDirectoryJsonLd,
+  buildViralCategoryKeywords,
+  buildViralProductKeywords,
+  buildViralStoreKeywords,
   clampSeoText,
   DEFAULT_SEO_IMAGE_PATH,
   formatSeoPriceUzs,
   resolveAbsoluteSeoUrl,
+  VIRAL_PAGE_KEYWORDS,
+  VIRAL_SEO_CORE_KEYWORDS,
 } from "./seoClient.ts";
 import { resolvePublicHttpsOrigin } from "./telegram.ts";
 import {
@@ -298,8 +303,7 @@ export async function resolveRouteSeoMetadata(
   const rawPath = (req.path || "/").replace(/\/+$/, "") || "/";
   const lowerPath = rawPath.toLowerCase();
   const defaultImage = resolveAbsoluteSeoUrl(DEFAULT_SEO_IMAGE_PATH, origin);
-  const defaultKeywords =
-    "SweetMarket, tortlar Toshkent, tug'ilgan kun torti, pishiriqchilar, qandolat sexi, restoranlar, AI tort dizayn, shirinliklar yetkazib berish";
+  const defaultKeywords = VIRAL_PAGE_KEYWORDS.home || VIRAL_SEO_CORE_KEYWORDS;
 
   // 1. Private admin, marketing, team HQ, partner portal, & custom-domain cabinet routes => always noindex, nofollow
   if (
@@ -495,7 +499,7 @@ export async function resolveRouteSeoMetadata(
     return {
       title: groupTitle,
       description: groupDesc,
-      keywords: `Wentric, ${storeName} jamoasi, hamkorlik tariflari, ${storeName} aloqa`,
+      keywords: `${matchedMember ? `${matchedMember.displayName}, ${matchedMember.title}, ` : ""}${VIRAL_PAGE_KEYWORDS.group}`,
       canonicalUrl: `${origin}/group`,
       ogType: "website",
       imageUrl: defaultImage,
@@ -526,7 +530,7 @@ export async function resolveRouteSeoMetadata(
     return {
       title,
       description,
-      keywords: `${defaultKeywords}, qandolatxona hamkorlik, SweetMarket hamkor`,
+      keywords: VIRAL_PAGE_KEYWORDS.partnerApply,
       canonicalUrl: `${origin}/hamkor-bolish`,
       ogType: "website",
       imageUrl: defaultImage,
@@ -622,7 +626,7 @@ export async function resolveRouteSeoMetadata(
     return {
       title,
       description,
-      keywords: `${defaultKeywords}, AI tort yaratish, buyurtma tort dizayni`,
+      keywords: VIRAL_PAGE_KEYWORDS.aiCake,
       canonicalUrl: `${origin}/ai-tort`,
       ogType: "website",
       imageUrl: defaultImage,
@@ -657,7 +661,7 @@ export async function resolveRouteSeoMetadata(
     return {
       title,
       description,
-      keywords: `${defaultKeywords}, qandolatxonalar katalogi, pishiriqchilar ro'yxati`,
+      keywords: VIRAL_PAGE_KEYWORDS.restaurants,
       canonicalUrl: `${origin}/restoranlar`,
       ogType: "website",
       imageUrl: defaultImage,
@@ -728,7 +732,7 @@ export async function resolveRouteSeoMetadata(
     return {
       title,
       description,
-      keywords: `${categoryName}, ${defaultKeywords}`,
+      keywords: buildViralCategoryKeywords(categoryName, storeName),
       canonicalUrl: `${origin}${canonicalPath}`,
       ogType: "website",
       imageUrl: catProducts[0] ? resolveAbsoluteSeoUrl(catProducts[0].image, origin) : defaultImage,
@@ -807,7 +811,7 @@ export async function resolveRouteSeoMetadata(
       return {
         title,
         description,
-        keywords: `${matchedProd.name}, ${matchedProd.category}, ${sellerName}, ${defaultKeywords}`,
+        keywords: buildViralProductKeywords(matchedProd, sellerName, storeName),
         canonicalUrl: `${origin}/product/${matchedProd.id}`,
         ogType: "product",
         imageUrl: resolveAbsoluteSeoUrl(matchedProd.image, origin),
@@ -928,7 +932,7 @@ export async function resolveRouteSeoMetadata(
       return {
         title,
         description,
-        keywords: `${matchedRest.name}, ${matchedRest.partnerCategory}, ${matchedRest.address}, ${defaultKeywords}`,
+        keywords: buildViralStoreKeywords(matchedRest, storeName),
         canonicalUrl: `${origin}/partner-store/${storeSlugOrId}`,
         ogType: "website",
         imageUrl: resolveAbsoluteSeoUrl(
@@ -1066,7 +1070,7 @@ export async function resolveRouteSeoMetadata(
     return {
       title,
       description,
-      keywords: `${defaultKeywords}, seller sweetmarket, qandolatxona hamkorlik, SweetMarket hamkor`,
+      keywords: VIRAL_PAGE_KEYWORDS.partnerApply,
       canonicalUrl: `${origin}/`,
       ogType: "website",
       imageUrl: defaultImage,
@@ -1299,13 +1303,21 @@ export async function generateLlmsTxt(origin: string, full: boolean = false): Pr
     const limit = full ? snapshot.products.length : 40;
     for (const p of snapshot.products.slice(0, limit)) {
       lines.push(
-        `- [${p.name}](${origin}/product/${p.id}) — ${formatSeoPriceUzs(p.price)} | Toifa: ${p.category} | Do'kon: ${p.seller} | Og'irligi: ${p.weight} | Tayyorlash: ${p.prepTime}`
+        `- [${p.name}](${origin}/product/${p.id}) — ${formatSeoPriceUzs(p.price)} | Toifa: ${p.category} | Do'kon: ${p.seller} | Og'irligi: ${p.weight} | Tayyorlash: ${p.prepTime}${p.tags?.length ? ` | Kalit so'zlar: ${p.tags.join(", ")}` : ""}`
       );
       if (full && p.description) {
         lines.push(`  - Tavsif: ${p.description}`);
       }
     }
   }
+
+  lines.push(
+    "",
+    "## Ommabop qidiruv mavzulari",
+    `- Tug'ilgan kun torti, bento tort Toshkent, to'y torti, bolalar torti, zakazga tort, AI tort dizayn`,
+    `- Chizkeyk, medovik, napoleon, dubay shokolad, makarons, kapkeyk, milliy shirinliklar, baxlava`,
+    `- Торт на заказ Ташкент, бенто торт Ташкент, доставка тортов, свадебный торт, лучшие кондитерские Ташкента`
+  );
 
   return lines.join("\n") + "\n";
 }

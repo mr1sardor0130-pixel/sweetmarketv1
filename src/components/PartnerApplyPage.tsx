@@ -113,7 +113,7 @@ export const PartnerApplyPage: React.FC<{
 
   // Dynamic SEO Head Sync for /hamkor-bolish or seller.sweetmarket.uz
   useEffect(() => {
-    void import("../lib/seoClient").then(({ applyPageSeo, buildPartnerApplyJsonLd }) => {
+    void import("../lib/seoClient").then(({ applyPageSeo, buildPartnerApplyJsonLd, VIRAL_PAGE_KEYWORDS }) => {
       applyPageSeo({
         title: sellerDomainMode
           ? "Hamkor (Seller) bo'lish – Qandolatxonalar | SweetMarket"
@@ -121,8 +121,7 @@ export const PartnerApplyPage: React.FC<{
         description:
           "SweetMarket hamkori bo'ling: Telegram orqali kiring, xaritadan joylashuvingizni belgilang va bosqichma-bosqich ariza topshiring.",
         canonicalPath: sellerDomainMode ? "/" : "/hamkor-bolish",
-        keywords:
-          "SweetMarket hamkorlik, seller sweetmarket, qandolatxona hamkor, pishiriqchilar, restoranlar, qandolat sexi, AI tort buyurtma",
+        keywords: VIRAL_PAGE_KEYWORDS.partnerApply,
         ogType: "website",
         jsonLd: buildPartnerApplyJsonLd({
           canonicalPath: sellerDomainMode ? "/" : "/hamkor-bolish",

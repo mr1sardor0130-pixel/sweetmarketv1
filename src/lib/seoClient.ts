@@ -159,6 +159,152 @@ export function buildBreadcrumbSchema(
   };
 }
 
+export const VIRAL_SEO_CORE_KEYWORDS =
+  "SweetMarket, tortlar Toshkent, tug'ilgan kun torti, bento tort Toshkent, zakazga tort, pishiriqchilar, qandolatxona, qandolat sexi, restoranlar, AI tort dizayn, shirinliklar yetkazib berish, to'y torti, bolalar torti, sovg'a tort, торт на заказ Ташкент, бенто торт Ташкент, доставка тортов Ташкент, кондитерская Ташкент";
+
+export const VIRAL_PAGE_KEYWORDS = {
+  home: `${VIRAL_SEO_CORE_KEYWORDS}, mazali tortlar narxi, uy shirinliklari, ekspress yetkazib berish`,
+  aiCake:
+    "AI tort konstruktori, sun'iy intellekt tort dizayni, rasmdan tort yasash, maxsus dizayn tort, tug'ilgan kun torti dizayn, online tort yaratish, заказной торт по фото, дизайн торта ИИ, конструктор тортов Ташкент, SweetMarket",
+  restaurants:
+    "eng yaxshi qandolatxonalar Toshkent, mashhur pishiriqchilar, uy qandolatchilari, qandolat sexlari, mualliflik restoranlari, zakazga tort ustaxonalari, лучшие кондитерские Ташкента, домашние кондитеры Ташкент, SweetMarket",
+  partnerApply:
+    "SweetMarket seller, qandolatxona hamkorlik, tort sotish onlayn, uy pishiriqchilari uchun platforma, qandolat biznesi, konditer hamkor, seller sweetmarket, стать партнером кондитерской, продавать торты онлайн Ташкент",
+  group:
+    "Wentric, SweetMarket jamoasi, o'zbek startup, foodtech Uzbekistan, AI marketplace Toshkent, hamkorlik tariflari, investitsiya startup",
+} as const;
+
+export function dedupeSeoKeywords(
+  parts: Array<string | null | undefined>,
+  maxItems = 26
+): string {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of parts) {
+    if (!part) continue;
+    for (const rawToken of String(part).split(",")) {
+      const token = rawToken.replace(/\s+/g, " ").trim();
+      if (!token || token.length < 2) continue;
+      const key = token.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(token);
+      if (result.length >= maxItems) return result.join(", ");
+    }
+  }
+  return result.join(", ");
+}
+
+function resolveViralNicheKeywords(textBlob: string): string[] {
+  const text = textBlob.toLowerCase();
+  const out: string[] = [];
+
+  if (/(bento|бенто|mini|kichik)/.test(text)) {
+    out.push("bento tort Toshkent", "kichkina tort", "sovg'a tort", "бенто торт Ташкент", "мини торт");
+  }
+  if (/(tug.?ilgan|birthday|yubiley|день рожден|др|bayram)/.test(text)) {
+    out.push("tug'ilgan kun torti", "bayram torti", "tabrik yozuvli tort", "торт на день рождения Ташкент");
+  }
+  if (/(to.?y|wedding|nikoh|kelin|свадеб)/.test(text)) {
+    out.push("to'y torti Toshkent", "kelin-kuyov torti", "ko'p qavatli tort", "свадебный торт Ташкент");
+  }
+  if (/(bola|kids|child|det|qiz|o.?g.?il|multfilm|детск)/.test(text)) {
+    out.push("bolalar torti", "multfilm tort", "детский торт Ташкент");
+  }
+  if (/(shokolad|chocolate|dubai|dubay|truffel|шоколад|brauni|brownie)/.test(text)) {
+    out.push("shokoladli tort", "dubay shokolad", "шоколадный торт Ташкент", "дубайский шоколад");
+  }
+  if (/(chizkeyk|cheesecake|чизкейк|tiramisu|тирамису|napoleon|наполеон|medovik|медовик|red velvet|qizil baxmal)/.test(text)) {
+    out.push("klassik tortlar", "chizkeyk Toshkent", "medovik", "napoleon tort", "чизкейк Ташкент", "медовик Ташкент");
+  }
+  if (/(makaron|macaron|kapkeyk|cupcake|ekler|eclair|desert|dessert|pishiriq|пирож|макарон|капкейк)/.test(text)) {
+    out.push("desertlar Toshkent", "makarons", "kapkeyk", "ekler", "десерты с доставкой Ташкент", "макаронс Ташкент");
+  }
+  if (/(milliy|baxlava|paxlava|chak|savat|sovg.?a|gift|box|set|пахлав|набор|подар)/.test(text)) {
+    out.push("milliy shirinliklar", "baxlava Toshkent", "sovg'a savati", "shirinlik seti", "восточные сладости", "подарочный бокс сладостей");
+  }
+  if (/(mevali|strawberry|qulupnay|malina|berry|fruk|клубник|ягод)/.test(text)) {
+    out.push("mevali tort", "qulupnayli tort", "клубничный торт", "ягодный торт Ташкент");
+  }
+
+  if (out.length === 0) {
+    out.push(
+      "zakazga tort Toshkent",
+      "mazali tortlar",
+      "shirinliklar yetkazib berish",
+      "торт на заказ Ташкент",
+      "доставка десертов Ташкент"
+    );
+  } else {
+    out.push("zakazga tort Toshkent", "shirinliklar yetkazib berish", "торт на заказ Ташкент");
+  }
+
+  return out;
+}
+
+export function buildViralProductKeywords(
+  product: Pick<Product, "name" | "category" | "description" | "tags">,
+  sellerName: string,
+  storeName = "SweetMarket"
+): string {
+  const cleanName = String(product.name || "").trim();
+  const niche = resolveViralNicheKeywords(
+    [product.name, product.category, product.description, (product.tags || []).join(" ")].join(" ")
+  );
+  return dedupeSeoKeywords([
+    cleanName,
+    cleanName ? `${cleanName} narxi` : "",
+    cleanName ? `${cleanName} buyurtma` : "",
+    cleanName ? `${cleanName} Toshkent` : "",
+    product.category,
+    product.category ? `${product.category} Toshkent` : "",
+    sellerName,
+    (product.tags || []).join(", "),
+    niche.join(", "),
+    `${storeName}, qandolatxona Toshkent, доставка тортов`,
+  ]);
+}
+
+export function buildViralCategoryKeywords(
+  categoryName: string,
+  storeName = "SweetMarket"
+): string {
+  const cleanCat = String(categoryName || "").trim();
+  const niche = resolveViralNicheKeywords(cleanCat);
+  return dedupeSeoKeywords([
+    cleanCat,
+    cleanCat ? `${cleanCat} Toshkent` : "",
+    cleanCat ? `${cleanCat} narxlari` : "",
+    cleanCat ? `${cleanCat} buyurtma` : "",
+    niche.join(", "),
+    `shirinliklar katalogi, pishiriqchilar, qandolatxona, ${storeName}`,
+  ]);
+}
+
+export function buildViralStoreKeywords(
+  restaurant: Pick<PartnerRestaurant, "name" | "partnerCategory" | "address" | "description" | "specialties">,
+  storeName = "SweetMarket"
+): string {
+  const niche = resolveViralNicheKeywords(
+    [
+      restaurant.name,
+      restaurant.partnerCategory,
+      restaurant.description,
+      (restaurant.specialties || []).join(" "),
+    ].join(" ")
+  );
+  return dedupeSeoKeywords([
+    restaurant.name,
+    restaurant.name ? `${restaurant.name} menyu` : "",
+    restaurant.name ? `${restaurant.name} tortlari` : "",
+    restaurant.partnerCategory,
+    restaurant.address,
+    (restaurant.specialties || []).join(", "),
+    niche.join(", "),
+    `qandolatxona Toshkent, кондитерская Ташкент, ${storeName}`,
+  ]);
+}
+
 export function buildBaseOrgAndSiteGraph(
   storeSettings: Partial<StoreSettingsData> | null | undefined,
   origin: string = getClientOrigin()
@@ -173,18 +319,34 @@ export function buildBaseOrgAndSiteGraph(
       "@type": "Organization",
       "@id": `${origin}/#organization`,
       name: storeName,
+      alternateName: ["SweetMarket Uzbekistan", "SweetMarket.uz"],
       description: `${storeName} — ${tagline}. O'zbekiston pishiriqchilari, restoranlari va qandolat sexlari markazlashgan raqamli bozori.`,
       url: `${origin}/`,
       logo: {
         "@type": "ImageObject",
         url: logoUrl,
       },
+      areaServed: [
+        { "@type": "City", name: "Toshkent" },
+        { "@type": "Country", name: "Uzbekistan" },
+      ],
+      knowsAbout: [
+        "Tortlar",
+        "Bento tort",
+        "Tug'ilgan kun torti",
+        "To'y torti",
+        "AI tort dizayni",
+        "Qandolat mahsulotlari",
+        "Shirinliklar yetkazib berish",
+        "Торты на заказ Ташкент",
+        "Бенто торты",
+      ],
       contactPoint: [
         {
           "@type": "ContactPoint",
           telephone: supportPhone,
           contactType: "customer service",
-          availableLanguage: ["uz", "ru"],
+          availableLanguage: ["uz", "ru", "en"],
         },
       ],
     },
@@ -289,6 +451,7 @@ export function buildCatalogJsonLd(params: {
     name: `${params.categoryName} — SweetMarket katalogi`,
     url: `${origin}${params.canonicalPath}`,
     inLanguage: "uz",
+    keywords: buildViralCategoryKeywords(params.categoryName, params.storeSettings?.storeName || "SweetMarket"),
     mainEntity: {
       "@type": "ItemList",
       numberOfItems: listed.length,
@@ -338,6 +501,12 @@ export function buildProductJsonLd(params: {
   const numericRating = Number(product.rating || restaurant?.rating || 4.9);
   const reviewCount = Math.max(matchingReviews.length, Number(product.salesCount || 0) > 0 ? 1 : 0);
 
+  const productKeywords = buildViralProductKeywords(
+    product,
+    sellerName,
+    params.storeSettings?.storeName || "SweetMarket"
+  );
+
   const productSchema: Record<string, any> = {
     "@type": "Product",
     "@id": `${productUrl}#product`,
@@ -348,10 +517,19 @@ export function buildProductJsonLd(params: {
     image: [productImage],
     sku: `SM-${product.id}`,
     category: product.category,
+    keywords: productKeywords,
     brand: {
       "@type": "Brand",
       name: sellerName,
     },
+    additionalProperty: [
+      product.weight
+        ? { "@type": "PropertyValue", name: "Vazn / o'lcham", value: product.weight }
+        : null,
+      product.prepTime
+        ? { "@type": "PropertyValue", name: "Tayyorlash vaqti", value: product.prepTime }
+        : null,
+    ].filter(Boolean),
     offers: {
       "@type": "Offer",
       url: productUrl,
@@ -455,6 +633,14 @@ export function buildPartnerStoreJsonLd(params: {
     },
     openingHours: restaurant.workingHours || "Mo-Su 09:00-22:00",
     servesCuisine: "Tortlar, Qandolat mahsulotlari, Shirinliklar",
+    keywords: buildViralStoreKeywords(restaurant, params.storeSettings?.storeName || "SweetMarket"),
+    knowsAbout: restaurant.specialties?.length
+      ? restaurant.specialties
+      : ["Tortlar", "Shirinliklar", "Bento tort", "Buyurtmaga tort"],
+    areaServed: {
+      "@type": "City",
+      name: "Toshkent",
+    },
     priceRange: "$$",
     aggregateRating: {
       "@type": "AggregateRating",
@@ -555,6 +741,12 @@ export function buildAiCakeStudioJsonLd(params: {
     applicationCategory: "DesignApplication",
     operatingSystem: "All",
     inLanguage: "uz",
+    keywords: VIRAL_PAGE_KEYWORDS.aiCake,
+    featureList: [
+      "AI yordamida tort eskizini yaratish",
+      "Ta'm, vazn, bezak va tabrik yozuvini tanlash",
+      "Qandolatxonalardan aniq narx taklifi olish",
+    ],
     description:
       "Sun'iy intellekt yordamida shaxsiy tort dizaynini yaratish va tasdiqlangan qandolatxonalardan aniq narx taklifi olish xizmati.",
     offers: {

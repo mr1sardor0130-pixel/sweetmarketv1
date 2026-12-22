@@ -97,8 +97,12 @@ import {
   buildPartnerStoreJsonLd,
   buildProductJsonLd,
   buildRestaurantsDirectoryJsonLd,
+  buildViralCategoryKeywords,
+  buildViralProductKeywords,
+  buildViralStoreKeywords,
   clampSeoText,
   formatSeoPriceUzs,
+  VIRAL_PAGE_KEYWORDS,
 } from "./lib/seoClient";
 import {
   BIRTHDAY_EXTRAS,
@@ -2100,7 +2104,7 @@ export default function App() {
           160
         ),
         canonicalPath: `/product/${activeDetailProduct.id}`,
-        keywords: `${activeDetailProduct.name}, ${activeDetailProduct.category}, ${sellerName}, ${storeName}`,
+        keywords: buildViralProductKeywords(activeDetailProduct, sellerName, storeName),
         ogType: "product",
         imageUrl: activeDetailProduct.image,
         jsonLd: buildProductJsonLd({
@@ -2128,7 +2132,7 @@ export default function App() {
           160
         ),
         canonicalPath: storeIdentifier ? `/partner-store/${storeIdentifier}` : "/",
-        keywords: `${activePortfolioRestaurant.name}, ${activePortfolioRestaurant.partnerCategory}, ${activePortfolioRestaurant.address}, ${storeName}`,
+        keywords: buildViralStoreKeywords(activePortfolioRestaurant, storeName),
         ogType: "website",
         imageUrl: activePortfolioRestaurant.bannerImageUrl || activePortfolioRestaurant.logoUrl,
         jsonLd: buildPartnerStoreJsonLd({
@@ -2149,7 +2153,7 @@ export default function App() {
           160
         ),
         canonicalPath: "/ai-tort",
-        keywords: `AI tort yaratish, buyurtma tort dizayni, ${storeName}`,
+        keywords: VIRAL_PAGE_KEYWORDS.aiCake,
         jsonLd: buildAiCakeStudioJsonLd({ storeSettings }),
       });
       return;
@@ -2163,7 +2167,7 @@ export default function App() {
           160
         ),
         canonicalPath: "/restoranlar",
-        keywords: `qandolatxonalar katalogi, pishiriqchilar, restoranlar, ${storeName}`,
+        keywords: VIRAL_PAGE_KEYWORDS.restaurants,
         jsonLd: buildRestaurantsDirectoryJsonLd({ restaurants: restaurantsList, storeSettings }),
       });
       return;
@@ -2192,7 +2196,7 @@ export default function App() {
           160
         ),
         canonicalPath,
-        keywords: `${categoryName}, tortlar Toshkent, shirinliklar katalogi, ${storeName}`,
+        keywords: buildViralCategoryKeywords(categoryName, storeName),
         imageUrl: productsList[0]?.image,
         jsonLd: buildCatalogJsonLd({
           categoryName,
@@ -2226,8 +2230,7 @@ export default function App() {
         160
       ),
       canonicalPath: "/",
-      keywords:
-        "SweetMarket, pishiriqchilar, restoranlar, qandolat sexi, tortlar Toshkent, tug'ilgan kun torti, AI tort dizayn",
+      keywords: VIRAL_PAGE_KEYWORDS.home,
       jsonLd: buildHomeJsonLd({ products: productsList, storeSettings }),
     });
   }, [
