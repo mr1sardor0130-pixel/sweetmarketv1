@@ -13,6 +13,8 @@ export const users = pgTable("users", {
   id: serial("id").primaryKey(),
   telegramId: text("telegram_id").unique(),
   telegramUsername: text("telegram_username"),
+  wentricId: text("wentric_id").unique(),
+  email: text("email"),
   firstName: text("first_name").notNull().default("Mehmon"),
   lastName: text("last_name"),
   phone: text("phone"),

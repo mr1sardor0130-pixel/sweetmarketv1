@@ -68,6 +68,7 @@ import AiCakeStudioWizard from "./AiCakeStudioWizard";
 import BirthdayRemindersCard from "./BirthdayRemindersCard";
 import CakeDesignerPreview from "./CakeDesignerPreview";
 import EcosystemMvpBanner from "./EcosystemMvpBanner";
+import { WentricAuthPayload, WentricLoginButton } from "./WentricLoginButton";
 import ProductCard from "./ProductCard";
 import ProductDetailView, {
   BrandNavigationTarget,
@@ -292,6 +293,9 @@ export interface DesktopStorefrontProps {
   openAddressModal: () => void;
   openPromoModal: () => void;
   openTelegramAuthModal: () => void;
+  isWentricConnected?: boolean;
+  onWentricAuthSuccess?: (payload: WentricAuthPayload) => void;
+  onWentricAuthError?: (message: string) => void;
   openOnboardingModal: () => void;
   onStartTelegramContactLink: () => Promise<void>;
   telegramContactDeepLink: string | null;
@@ -522,6 +526,9 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     openAddressModal,
     openPromoModal,
     openTelegramAuthModal,
+    isWentricConnected = false,
+    onWentricAuthSuccess,
+    onWentricAuthError,
     openOnboardingModal,
     onStartTelegramContactLink,
     telegramContactDeepLink,
@@ -3940,6 +3947,14 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                     </div>
                     <ArrowRight className="w-4 h-4" />
                   </button>
+                )}
+
+                {!isWentricConnected && onWentricAuthSuccess && (
+                  <WentricLoginButton
+                    variant="desktop-card"
+                    onSuccess={onWentricAuthSuccess}
+                    onError={onWentricAuthError}
+                  />
                 )}
 
                 {(isRestaurantPartner || canAccessAdmin) && (

@@ -65,6 +65,7 @@ import CakeDesignerPreview from "./components/CakeDesignerPreview";
 import DeliveryAddressMapModal from "./components/DeliveryAddressMapModal";
 import DesktopStorefront from "./components/DesktopStorefront";
 import EcosystemMvpBanner from "./components/EcosystemMvpBanner";
+import { WentricAuthPayload, WentricLoginButton } from "./components/WentricLoginButton";
 import GiftAssistantChat, { GiftChatMessage } from "./components/GiftAssistantChat";
 import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView";
 import OnboardingModal from "./components/OnboardingModal";
@@ -504,6 +505,7 @@ export default function App() {
   const guestSessionPromiseRef = useRef<Promise<string | null> | null>(null);
 
   const [isTelegramVerified, setIsTelegramVerified] = useState<boolean>(false);
+  const [isWentricConnected, setIsWentricConnected] = useState<boolean>(false);
   const [userRole, setUserRole] = useState<string>("customer");
   const [canAccessAdmin, setCanAccessAdmin] = useState<boolean>(false);
   const [canAccessMarketing, setCanAccessMarketing] = useState<boolean>(false);
@@ -1173,6 +1175,7 @@ export default function App() {
     if (!user) return;
     hasCookieSessionRef.current = true;
     setIsTelegramVerified(Boolean(user.telegramId));
+    setIsWentricConnected(Boolean(user.wentricId));
     if (typeof user.role === "string" && user.role) setUserRole(user.role);
     if (user.firstName) setUserName(user.firstName);
     if (user.phone) {
@@ -1201,6 +1204,18 @@ export default function App() {
     if (user.photoUrl) setUserAvatar(user.photoUrl);
     if (user.telegramUsername) setTelegramUsername(user.telegramUsername);
     if (typeof user.bonusCoins === "number") setBonusCoins(user.bonusCoins);
+  };
+
+  const handleWentricAuthSuccess = async (payload: WentricAuthPayload) => {
+    if (!payload?.user) return;
+    applyAuthenticatedUser(payload.user);
+    setCanAccessAdmin(Boolean(payload.canAccessAdmin));
+    setCanAccessMarketing(Boolean(payload.canAccessMarketing || payload.canAccessAdmin));
+    setIsMasterAdmin(Boolean(payload.isMasterAdmin));
+    setShowTelegramAuthModal(false);
+    setTelegramAuthSession(null);
+    showToastMsg("Wentric ID orqali muvaffaqiyatli kirdingiz!");
+    await fetchBootstrap();
   };
 
   const ensureSessionToken = async (): Promise<string | null> => {
@@ -4694,6 +4709,18 @@ export default function App() {
                 >
                   {isCreatingAuthCode ? "Kod yaratilmoqda..." : "Maxsus 6 Xonali Kod Olish"}
                 </button>
+                {!isWentricConnected && (
+                  <div className="pt-2 border-t border-gray-100 space-y-2">
+                    <p className="text-[10px] font-bold text-gray-400 text-center uppercase tracking-wider">
+                      yoki
+                    </p>
+                    <WentricLoginButton
+                      variant="modal-button"
+                      onSuccess={handleWentricAuthSuccess}
+                      onError={(msg) => showToastMsg(msg)}
+                    />
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4 text-center">
@@ -5038,6 +5065,9 @@ export default function App() {
             setTelegramAuthSession(null);
             setShowTelegramAuthModal(true);
           }}
+          isWentricConnected={isWentricConnected}
+          onWentricAuthSuccess={handleWentricAuthSuccess}
+          onWentricAuthError={(msg) => showToastMsg(msg)}
           openOnboardingModal={() => setShowOnboardingModal(true)}
           onStartTelegramContactLink={startTelegramContactLink}
           telegramContactDeepLink={telegramContactSession?.deepLink ?? null}
@@ -8207,6 +8237,14 @@ export default function App() {
                     Ulash
                   </span>
                 </button>
+              )}
+
+              {!isWentricConnected && (
+                <WentricLoginButton
+                  variant="mobile-card"
+                  onSuccess={handleWentricAuthSuccess}
+                  onError={(msg) => showToastMsg(msg)}
+                />
               )}
 
 

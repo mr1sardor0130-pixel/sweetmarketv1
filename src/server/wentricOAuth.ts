@@ -1,0 +1,482 @@
+import crypto from "node:crypto";
+import type express from "express";
+import { eq } from "drizzle-orm";
+import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { users } from "../db/schema.ts";
+import {
+  USER_COOKIE_NAME,
+  createSessionToken,
+  parseCookies,
+  setSessionCookie,
+  verifySessionToken,
+} from "../lib/auth.ts";
+
+const STATE_COOKIE_NAME = "wentric_oauth_state";
+const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_PENDING_STATES = 1000;
+
+const DEFAULT_WENTRIC_AUTH_URL = "https://www.wentric.uz/id";
+const DEFAULT_WENTRIC_TOKEN_URL = "https://www.wentric.uz/api/oauth/token";
+const DEFAULT_WENTRIC_USERINFO_URL = "https://www.wentric.uz/api/oauth/userinfo";
+const DEFAULT_WENTRIC_SCOPE = "openid profile email orders";
+
+interface PendingWentricState {
+  nonceHash: string;
+  expiresAt: number;
+}
+
+const globalStore = globalThis as typeof globalThis & {
+  __wentricOAuthPendingStates?: Map<string, PendingWentricState>;
+};
+
+const pendingStates = (globalStore.__wentricOAuthPendingStates ??= new Map());
+
+function sha256Hex(value: string): string {
+  return crypto.createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function escapeHtmlText(value: string): string {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getWentricConfig() {
+  const clientId = String(process.env["WENTRIC_CLIENT_ID"] || "").trim();
+  const clientSecret = String(process.env["WENTRIC_CLIENT_SECRET"] || "").trim();
+  const apiKey = String(process.env["WENTRIC_API_KEY"] || "").trim();
+  const authUrl = String(process.env["WENTRIC_AUTH_URL"] || DEFAULT_WENTRIC_AUTH_URL).trim();
+  const tokenUrl = String(process.env["WENTRIC_TOKEN_URL"] || DEFAULT_WENTRIC_TOKEN_URL).trim();
+  const userInfoUrl = String(process.env["WENTRIC_USERINFO_URL"] || DEFAULT_WENTRIC_USERINFO_URL).trim();
+  const scope = String(process.env["WENTRIC_SCOPE"] || DEFAULT_WENTRIC_SCOPE).trim();
+  return {
+    clientId,
+    clientSecret,
+    apiKey,
+    authUrl,
+    tokenUrl,
+    userInfoUrl,
+    scope,
+    configured: Boolean(clientId && clientSecret),
+  };
+}
+
+function getAppUrl(): string {
+  const raw = String(process.env["APP_URL"] || "").trim();
+  if (raw && raw !== "MY_APP_URL" && /^https?:\/\//i.test(raw)) {
+    return raw.replace(/\/+$/, "");
+  }
+  return "http://localhost:3000";
+}
+
+function getRedirectUri(): string {
+  return `${getAppUrl()}/auth/callback`;
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.get("x-forwarded-proto") || req.protocol || "").toLowerCase();
+  if (proto.includes("https")) return true;
+  const host = String(req.get("x-forwarded-host") || req.get("host") || "").toLowerCase();
+  return Boolean(host && !host.startsWith("localhost") && !host.startsWith("127.0.0.1"));
+}
+
+function setStateCookie(res: express.Response, nonce: string, req: express.Request): void {
+  const https = isHttpsRequest(req);
+  const attrs = [
+    `${STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}`,
+    "Path=/auth/callback",
+    `Max-Age=${Math.floor(STATE_TTL_MS / 1000)}`,
+    "HttpOnly",
+    ...(https ? ["Secure", "SameSite=None"] : ["SameSite=Lax"]),
+  ];
+  res.append("Set-Cookie", attrs.join("; "));
+}
+
+function clearStateCookie(res: express.Response, req: express.Request): void {
+  const https = isHttpsRequest(req);
+  const attrs = [
+    `${STATE_COOKIE_NAME}=`,
+    "Path=/auth/callback",
+    "Max-Age=0",
+    "HttpOnly",
+    ...(https ? ["Secure", "SameSite=None"] : ["SameSite=Lax"]),
+  ];
+  res.append("Set-Cookie", attrs.join("; "));
+}
+
+function createOAuthState(): { state: string; nonce: string } {
+  const now = Date.now();
+  for (const [key, entry] of pendingStates.entries()) {
+    if (entry.expiresAt <= now) pendingStates.delete(key);
+  }
+  while (pendingStates.size >= MAX_PENDING_STATES) {
+    const oldestKey = pendingStates.keys().next().value;
+    if (!oldestKey) break;
+    pendingStates.delete(oldestKey);
+  }
+  const state = crypto.randomBytes(32).toString("hex");
+  const nonce = crypto.randomBytes(32).toString("hex");
+  pendingStates.set(state, {
+    nonceHash: sha256Hex(nonce),
+    expiresAt: now + STATE_TTL_MS,
+  });
+  return { state, nonce };
+}
+
+function consumeOAuthState(
+  incomingState: string | undefined,
+  cookieNonce: string | undefined
+): boolean {
+  if (!incomingState || !cookieNonce) return false;
+  const entry = pendingStates.get(incomingState);
+  if (!entry) return false;
+  pendingStates.delete(incomingState);
+  if (entry.expiresAt <= Date.now()) return false;
+
+  const expectedBuf = Buffer.from(entry.nonceHash, "utf8");
+  const actualBuf = Buffer.from(sha256Hex(cookieNonce), "utf8");
+  return (
+    expectedBuf.length === actualBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, actualBuf)
+  );
+}
+
+function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
+  const safeErr = errorMessage ? String(errorMessage).slice(0, 180) : "Kirish amalga oshmadi.";
+  const payload = success
+    ? { type: "OAUTH_AUTH_SUCCESS" }
+    : { type: "OAUTH_AUTH_ERROR", error: safeErr };
+  const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+  const statusText = success
+    ? "Wentric orqali muvaffaqiyatli kirdingiz. Oyna avtomatik yopiladi..."
+    : escapeHtmlText(safeErr);
+
+  return `<!doctype html>
+<html lang="uz">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Wentric OAuth</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; display: flex; min-height: 100vh; margin: 0; align-items: center; justify-content: center; background: #FAF6F0; color: #3B1B0B; padding: 24px; text-align: center; }
+      .card { background: #fff; border: 1px solid #EADBC8; border-radius: 20px; padding: 24px 28px; max-width: 380px; box-shadow: 0 12px 30px rgba(59,27,11,0.08); }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <p style="margin:0;font-size:14px;font-weight:600;">${statusText}</p>
+    </div>
+    <script>
+      (function () {
+        var msg = ${safeJson};
+        if (window.opener) {
+          window.opener.postMessage(msg, window.location.origin);
+          window.close();
+        } else {
+          window.location.href = '/';
+        }
+      })();
+    </script>
+  </body>
+</html>`;
+}
+
+function sanitizeSafeAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export interface RegisterWentricOAuthDeps {
+  sanitizeUser: (user: any) => any;
+  getAdminAccessFlags: (user: any) => {
+    canAccessAdmin: boolean;
+    canAccessMarketing: boolean;
+    isMasterAdmin: boolean;
+  };
+}
+
+export function registerWentricOAuthRoutes(
+  app: express.Express,
+  deps: RegisterWentricOAuthDeps
+): void {
+  // 1. Provide Wentric authorization URL and set browser-bound CSRF state cookie
+  app.get("/api/auth/wentric/url", (_req, res) => {
+    const cfg = getWentricConfig();
+    if (!cfg.configured) {
+      res.status(500).json({
+        error: "WENTRIC_CLIENT_ID va WENTRIC_CLIENT_SECRET server sozlamalarida kiritilmagan.",
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState();
+    setStateCookie(res, nonce, _req);
+
+    const params = new URLSearchParams({
+      client_id: cfg.clientId,
+      redirect_uri: getRedirectUri(),
+      response_type: "code",
+      scope: cfg.scope,
+      state,
+    });
+    res.json({ url: `${cfg.authUrl}?${params.toString()}` });
+  });
+
+  // 2. OAuth callback — exchange authorization code server-side, fetch profile, issue SweetMarket session cookie
+  app.get(["/auth/callback", "/auth/callback/"], async (req, res) => {
+    const error = typeof req.query["error"] === "string" ? req.query["error"] : undefined;
+    const code = typeof req.query["code"] === "string" ? req.query["code"] : undefined;
+    const state = typeof req.query["state"] === "string" ? req.query["state"] : undefined;
+    const cookies = parseCookies(req);
+    const stateNonce = cookies[STATE_COOKIE_NAME];
+
+    clearStateCookie(res, req);
+
+    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+      res
+        .status(400)
+        .type("html")
+        .send(renderOAuthCallbackHtml(false, error || "OAuth xavfsizlik tekshiruvi (state) tasdiqlanmadi."));
+      return;
+    }
+
+    const cfg = getWentricConfig();
+    if (!cfg.configured) {
+      res
+        .status(500)
+        .type("html")
+        .send(renderOAuthCallbackHtml(false, "Wentric OAuth server kalitlari sozlanmagan."));
+      return;
+    }
+
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        res
+          .status(500)
+          .type("html")
+          .send(renderOAuthCallbackHtml(false, "Ma'lumotlar bazasi vaqtincha mavjud emas."));
+        return;
+      }
+
+      const tokenHeaders: Record<string, string> = {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      };
+      if (cfg.apiKey) tokenHeaders["X-API-Key"] = cfg.apiKey;
+
+      const tokenResp = await fetch(cfg.tokenUrl, {
+        method: "POST",
+        headers: tokenHeaders,
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: cfg.clientId,
+          client_secret: cfg.clientSecret,
+          code,
+          redirect_uri: getRedirectUri(),
+        }),
+      });
+
+      const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+        access_token?: string;
+        error?: string;
+        error_description?: string;
+      };
+      if (!tokenResp.ok || !tokenData.access_token) {
+        console.error("Wentric token exchange rejected:", tokenResp.status, tokenData.error || "");
+        throw new Error(tokenData.error_description || tokenData.error || "Token olishda xatolik yuz berdi.");
+      }
+
+      const profileHeaders: Record<string, string> = {
+        Accept: "application/json",
+        Authorization: `Bearer ${tokenData.access_token}`,
+      };
+      if (cfg.apiKey) profileHeaders["X-API-Key"] = cfg.apiKey;
+
+      const profileResp = await fetch(cfg.userInfoUrl, { headers: profileHeaders });
+      const profile = (await profileResp.json().catch(() => ({}))) as Record<string, any>;
+      if (!profileResp.ok) {
+        throw new Error("Wentric profil ma'lumotlarini olib bo'lmadi.");
+      }
+
+      const rawId = profile["sub"] ?? profile["id"] ?? profile["user_id"] ?? profile["wentric_id"];
+      const wentricId = String(rawId || "").trim().slice(0, 128);
+      if (!wentricId) {
+        throw new Error("Wentric foydalanuvchi identifikatori (sub) topilmadi.");
+      }
+
+      const rawName = String(
+        profile["given_name"] || profile["first_name"] || profile["firstName"] || profile["name"] || ""
+      ).trim();
+      const nameParts = rawName ? rawName.split(/\s+/) : [];
+      const firstName = (nameParts[0] || "Wentric mijoz").slice(0, 60);
+      const lastNameRaw = String(
+        profile["family_name"] ||
+          profile["last_name"] ||
+          profile["lastName"] ||
+          (nameParts.length > 1 ? nameParts.slice(1).join(" ") : "")
+      ).trim();
+      const lastName = lastNameRaw ? lastNameRaw.slice(0, 60) : null;
+      const emailRaw = String(profile["email"] || "").trim().toLowerCase();
+      const email = emailRaw && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw.slice(0, 160) : null;
+      const photoUrl = sanitizeSafeAvatarUrl(profile["picture"] ?? profile["avatar_url"] ?? profile["avatarUrl"]);
+
+      const db = getDb();
+      const existingByWentric = await db
+        .select()
+        .from(users)
+        .where(eq(users.wentricId, wentricId))
+        .limit(1);
+
+      let userRecord = existingByWentric[0] || null;
+
+      if (userRecord) {
+        const updated = await db
+          .update(users)
+          .set({
+            firstName: firstName || userRecord.firstName,
+            lastName: lastName ?? userRecord.lastName,
+            email: email ?? userRecord.email,
+            photoUrl: photoUrl ?? userRecord.photoUrl,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, userRecord.id))
+          .returning();
+        userRecord = updated[0] || userRecord;
+      } else {
+        // Safely link to an already-signed-in SweetMarket user cookie if unlinked
+        const currentCookie = cookies[USER_COOKIE_NAME];
+        const currentPayload = currentCookie ? verifySessionToken(currentCookie) : null;
+        if (currentPayload?.userId) {
+          const currentRows = await db
+            .select()
+            .from(users)
+            .where(eq(users.id, currentPayload.userId))
+            .limit(1);
+          const currentUser = currentRows[0];
+          if (currentUser && !currentUser.wentricId && !currentUser.isBlocked) {
+            const linked = await db
+              .update(users)
+              .set({
+                wentricId,
+                email: email ?? currentUser.email,
+                firstName:
+                  currentUser.firstName && currentUser.firstName !== "Mehmon"
+                    ? currentUser.firstName
+                    : firstName,
+                lastName: currentUser.lastName ?? lastName,
+                photoUrl: currentUser.photoUrl ?? photoUrl,
+                updatedAt: new Date(),
+              })
+              .where(eq(users.id, currentUser.id))
+              .returning();
+            userRecord = linked[0] || currentUser;
+          }
+        }
+      }
+
+      if (!userRecord) {
+        const inserted = await db
+          .insert(users)
+          .values({
+            wentricId,
+            firstName,
+            lastName,
+            email,
+            photoUrl,
+            bonusCoins: 0,
+            role: "customer",
+          })
+          .returning();
+        userRecord = inserted[0];
+      }
+
+      if (userRecord.isBlocked) {
+        res
+          .status(403)
+          .type("html")
+          .send(renderOAuthCallbackHtml(false, "Hisobingiz bloklangan."));
+        return;
+      }
+
+      const flags = deps.getAdminAccessFlags(userRecord);
+      const token = createSessionToken({
+        userId: userRecord.id,
+        telegramId: userRecord.telegramId,
+        role: userRecord.role,
+        isMasterAdmin: flags.isMasterAdmin,
+      });
+      setSessionCookie(res, USER_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
+
+      res.status(200).type("html").send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error("Wentric OAuth callback error:", err);
+      res
+        .status(500)
+        .type("html")
+        .send(renderOAuthCallbackHtml(false, "Wentric orqali kirishda xatolik yuz berdi."));
+    }
+  });
+
+  // 3. Check current Wentric connection & return authenticated SweetMarket user payload
+  app.get("/api/auth/wentric/status", async (req, res) => {
+    const cfg = getWentricConfig();
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[USER_COOKIE_NAME];
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+        ? authHeader.slice(7).trim()
+        : undefined;
+    const rawToken = cookieToken || bearerToken;
+    const payload = rawToken ? verifySessionToken(rawToken) : null;
+
+    if (!payload?.userId) {
+      res.json({ configured: cfg.configured, connected: false, user: null });
+      return;
+    }
+
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        res.json({ configured: cfg.configured, connected: false, user: null });
+        return;
+      }
+      const rows = await getDb()
+        .select()
+        .from(users)
+        .where(eq(users.id, payload.userId))
+        .limit(1);
+      const user = rows[0];
+      if (!user || user.isBlocked) {
+        res.json({ configured: cfg.configured, connected: false, user: null });
+        return;
+      }
+      const flags = deps.getAdminAccessFlags(user);
+      res.json({
+        configured: cfg.configured,
+        connected: Boolean(user.wentricId),
+        user: deps.sanitizeUser(user),
+        canAccessAdmin: flags.canAccessAdmin,
+        canAccessMarketing: flags.canAccessMarketing,
+        isMasterAdmin: flags.isMasterAdmin,
+      });
+    } catch {
+      res.json({ configured: cfg.configured, connected: false, user: null });
+    }
+  });
+}

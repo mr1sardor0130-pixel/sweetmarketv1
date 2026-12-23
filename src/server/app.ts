@@ -142,6 +142,7 @@ import { createMarketingRouter } from "./marketingRoutes.ts";
 import { createPartnerRouter } from "./partnerRoutes.ts";
 import { createTeamRouter } from "./teamRoutes.ts";
 import { createV1ApiRouter } from "./v1ApiRoutes.ts";
+import { registerWentricOAuthRoutes } from "./wentricOAuth.ts";
 
 function getAdminAccessFlags(user: any): {
   canAccessAdmin: boolean;
@@ -1626,6 +1627,9 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
     clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
     res.json({ ok: true });
   });
+
+  // Wentric ID OAuth 2.0 (myad.wentric.uz)
+  registerWentricOAuthRoutes(app, { sanitizeUser, getAdminAccessFlags });
 
   // Create special 6-digit numeric login code for Telegram Bot Auth
   app.post("/api/auth/telegram-code/create", tgCodeCreateLimiter, enforceAuthIpLockdown("store_auth"), async (req, res) => {
