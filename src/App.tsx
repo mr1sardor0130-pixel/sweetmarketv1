@@ -506,6 +506,7 @@ export default function App() {
 
   const [isTelegramVerified, setIsTelegramVerified] = useState<boolean>(false);
   const [isWentricConnected, setIsWentricConnected] = useState<boolean>(false);
+  const [wentricCode, setWentricCode] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<string>("customer");
   const [canAccessAdmin, setCanAccessAdmin] = useState<boolean>(false);
   const [canAccessMarketing, setCanAccessMarketing] = useState<boolean>(false);
@@ -1177,6 +1178,11 @@ export default function App() {
     hasCookieSessionRef.current = true;
     setIsTelegramVerified(Boolean(user.telegramId));
     setIsWentricConnected(Boolean(user.wentricId));
+    setWentricCode(
+      typeof user.wentricCode === "string" && user.wentricCode.trim()
+        ? user.wentricCode.trim()
+        : null
+    );
     if (typeof user.role === "string" && user.role) setUserRole(user.role);
     const fullName = [user.firstName, user.lastName].filter(Boolean).join(" ").trim();
     if (fullName) setUserName(fullName);
@@ -4067,6 +4073,7 @@ export default function App() {
     setAuthToken(null);
     setIsTelegramVerified(false);
     setIsWentricConnected(false);
+    setWentricCode(null);
     setUserRole("customer");
     setCanAccessAdmin(false);
     setIsMasterAdmin(false);
@@ -4672,16 +4679,28 @@ export default function App() {
         </div>
       )}
 
-      {/* Shared Telegram Special Numeric Auth Modal */}
+      {/* Shared Auth Modal — Wentric ID primary, Telegram secondary */}
       {showTelegramAuthModal && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-sky-100 max-h-[85vh] overflow-y-auto no-scrollbar">
+          <div className="bg-white w-full max-w-md rounded-[30px] p-5 shadow-2xl animate-slideUp border border-zinc-200 max-h-[85vh] overflow-y-auto no-scrollbar">
             <div className="flex justify-between items-center mb-4">
-              <div className="flex items-center space-x-2">
-                <div className="w-8 h-8 rounded-xl bg-sky-500 text-white flex items-center justify-center">
-                  <Send className="w-4 h-4" />
-                </div>
-                <h3 className="text-base font-black text-gray-900">Telegram orqali kirish</h3>
+              <div className="flex items-center space-x-2.5">
+                {isWentricConnected ? (
+                  <div className="w-8 h-8 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center">
+                    <Send className="w-4 h-4" />
+                  </div>
+                ) : (
+                  <div className="w-8 h-8 rounded-xl bg-black overflow-hidden flex items-center justify-center ring-1 ring-black/10">
+                    <img
+                      src="/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg"
+                      alt="Wentric"
+                      className="w-full h-full object-cover scale-125"
+                    />
+                  </div>
+                )}
+                <h3 className="text-base font-black text-gray-900">
+                  {isWentricConnected ? "Telegram hisobini ulash" : "Hisobga kirish"}
+                </h3>
               </div>
               <button
                 onClick={() => setShowTelegramAuthModal(false)}
@@ -4694,8 +4713,29 @@ export default function App() {
 
             {!telegramAuthSession ? (
               <div className="space-y-4">
+                {!isWentricConnected && (
+                  <div className="space-y-2.5">
+                    <p className="text-xs text-gray-600 leading-relaxed">
+                      Asosiy kirish usuli — yagona Wentric ID hisobingiz orqali tezkor va xavfsiz kiring.
+                    </p>
+                    <WentricLoginButton
+                      variant="modal-button"
+                      onSuccess={handleWentricAuthSuccess}
+                      onError={(msg) => showToastMsg(msg)}
+                    />
+                    <div className="flex items-center gap-3 pt-1">
+                      <div className="flex-1 h-px bg-gray-100" />
+                      <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                        yoki Telegram orqali
+                      </span>
+                      <div className="flex-1 h-px bg-gray-100" />
+                    </div>
+                  </div>
+                )}
                 <p className="text-xs text-gray-600 leading-relaxed">
-                  Telefon raqamingizni kiriting va maxsus 6 xonali Telegram tasdiqlash kodini oling.
+                  {isWentricConnected
+                    ? "Buyurtma bildirishnomalari uchun telefon raqamingizni kiriting va 6 xonali Telegram kodini oling."
+                    : "Qo'shimcha usul: telefon raqamingizni kiriting va 6 xonali Telegram tasdiqlash kodini oling."}
                 </p>
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">Telefon raqam</label>
@@ -4710,22 +4750,13 @@ export default function App() {
                 <button
                   onClick={startTelegramAuthCode}
                   disabled={isCreatingAuthCode}
-                  className="w-full py-3.5 bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs rounded-2xl shadow-md transition cursor-pointer disabled:opacity-60"
+                  className="w-full py-3 bg-white hover:bg-sky-50 border border-sky-200 text-sky-700 font-bold text-xs rounded-2xl transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
                 >
-                  {isCreatingAuthCode ? "Kod yaratilmoqda..." : "Maxsus 6 Xonali Kod Olish"}
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {isCreatingAuthCode ? "Kod yaratilmoqda..." : "Telegram 6 Xonali Kod Olish"}
+                  </span>
                 </button>
-                {!isWentricConnected && (
-                  <div className="pt-2 border-t border-gray-100 space-y-2">
-                    <p className="text-[10px] font-bold text-gray-400 text-center uppercase tracking-wider">
-                      yoki
-                    </p>
-                    <WentricLoginButton
-                      variant="modal-button"
-                      onSuccess={handleWentricAuthSuccess}
-                      onError={(msg) => showToastMsg(msg)}
-                    />
-                  </div>
-                )}
               </div>
             ) : (
               <div className="space-y-4 text-center">
@@ -5071,6 +5102,7 @@ export default function App() {
             setShowTelegramAuthModal(true);
           }}
           isWentricConnected={isWentricConnected}
+          wentricCode={wentricCode}
           userEmail={userEmail}
           onWentricAuthSuccess={handleWentricAuthSuccess}
           onWentricAuthError={(msg) => showToastMsg(msg)}
@@ -8200,12 +8232,13 @@ export default function App() {
                     <div className="min-w-0">
                       <h3 className="font-extrabold text-base tracking-tight text-white truncate">{userName}</h3>
                       <p className="text-[11px] text-amber-200 truncate">
-                        {telegramUsername
-                          ? `@${telegramUsername} · `
-                          : userEmail
-                          ? `${userEmail} · `
-                          : ""}
-                        {userPhone}
+                        {(() => {
+                          const hasPhone = Boolean(userPhone && userPhone !== "Kiritilmagan");
+                          const primaryContact = userEmail || (telegramUsername ? `@${telegramUsername}` : null);
+                          if (primaryContact && hasPhone) return `${primaryContact} · ${userPhone}`;
+                          if (primaryContact) return primaryContact;
+                          return userPhone || "Kiritilmagan";
+                        })()}
                       </p>
                       <span className="inline-flex items-center gap-1 mt-1 bg-white/25 text-[9px] font-bold px-2.5 py-0.5 rounded-full backdrop-blur-md">
                         <Crown className="w-3 h-3 text-amber-300" />
@@ -8228,9 +8261,58 @@ export default function App() {
                     <Pencil className="w-4 h-4" />
                   </button>
                 </div>
+
+                {isWentricConnected && wentricCode && (() => {
+                  const digits = String(wentricCode).replace(/\D/g, "");
+                  const label =
+                    digits.length === 9
+                      ? `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6, 9)}`
+                      : digits;
+                  if (!label) return null;
+                  return (
+                    <div className="relative z-10 mt-3 pt-3 border-t border-white/15 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-6 h-6 rounded-md bg-black ring-1 ring-white/20 overflow-hidden shrink-0">
+                          <img
+                            src="/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg"
+                            alt="Wentric"
+                            className="w-full h-full object-cover scale-125"
+                          />
+                        </div>
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-200/90">
+                          Wentric ID:
+                        </span>
+                        <span className="text-[12.5px] font-extrabold tracking-[0.08em] text-white tabular-nums truncate">
+                          {label}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(digits);
+                          showToastMsg("Wentric ID nusxalandi");
+                        }}
+                        aria-label="Wentric ID ni nusxalash"
+                        className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Nusxalash</span>
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
 
-              {/* Telegram Auth & Mini App Entry Card */}
+              {/* Primary Auth: Wentric ID */}
+              {!isWentricConnected && (
+                <WentricLoginButton
+                  variant="mobile-card"
+                  onSuccess={handleWentricAuthSuccess}
+                  onError={(msg) => showToastMsg(msg)}
+                />
+              )}
+
+              {/* Secondary Auth: Telegram */}
               {!isTelegramVerified && (
                 <button
                   type="button"
@@ -8238,29 +8320,27 @@ export default function App() {
                     setTelegramAuthSession(null);
                     setShowTelegramAuthModal(true);
                   }}
-                  className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-md flex items-center justify-between cursor-pointer hover:brightness-105 active:scale-[0.99] transition"
+                  className="w-full px-3.5 py-3 rounded-2xl bg-white hover:bg-sky-50/70 border border-[#E6DACB] text-[#3B1B0B] flex items-center justify-between cursor-pointer active:scale-[0.99] transition"
                 >
-                  <div className="flex items-center gap-3 text-left">
-                    <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                  <div className="flex items-center gap-3 text-left min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
                       <Send className="w-4 h-4" />
                     </div>
-                    <div>
-                      <h4 className="text-xs font-extrabold">Telegram orqali kirish</h4>
-                      <p className="text-[10px] text-sky-100">Maxsus kod orqali tezkor ro'yxatdan o'ting</p>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-bold text-[#23140B] truncate">
+                        {isWentricConnected ? "Telegram hisobini ulash" : "Telegram orqali kirish"}
+                      </h4>
+                      <p className="text-[10px] text-[#6E5647] truncate">
+                        {isWentricConnected
+                          ? "Ixtiyoriy · buyurtma bildirishnomalari uchun"
+                          : "Qo'shimcha usul · 6 xonali maxsus kod orqali"}
+                      </p>
                     </div>
                   </div>
-                  <span className="text-[10px] font-extrabold bg-white text-sky-700 px-3 py-1 rounded-full shrink-0">
+                  <span className="text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200/70 px-2.5 py-1 rounded-full shrink-0">
                     Ulash
                   </span>
                 </button>
-              )}
-
-              {!isWentricConnected && (
-                <WentricLoginButton
-                  variant="mobile-card"
-                  onSuccess={handleWentricAuthSuccess}
-                  onError={(msg) => showToastMsg(msg)}
-                />
               )}
 
 

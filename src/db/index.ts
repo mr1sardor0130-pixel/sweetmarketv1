@@ -427,6 +427,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_username TEXT UNIQUE`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_password_hash TEXT`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS wentric_id TEXT UNIQUE`;
+    await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS wentric_code TEXT`;
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT`;
 
     await sql`

@@ -8,11 +8,13 @@ import {
   BrainCircuit,
   Calendar,
   Camera,
+  Check,
   CheckCircle2,
   ChefHat,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   CreditCard,
   Crown,
   ExternalLink,
@@ -294,6 +296,7 @@ export interface DesktopStorefrontProps {
   openPromoModal: () => void;
   openTelegramAuthModal: () => void;
   isWentricConnected?: boolean;
+  wentricCode?: string | null;
   userEmail?: string | null;
   onWentricAuthSuccess?: (payload: WentricAuthPayload) => void;
   onWentricAuthError?: (message: string) => void;
@@ -528,6 +531,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     openPromoModal,
     openTelegramAuthModal,
     isWentricConnected = false,
+    wentricCode = null,
     userEmail = null,
     onWentricAuthSuccess,
     onWentricAuthError,
@@ -609,6 +613,23 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
   const [inlinePhoneDraft, setInlinePhoneDraft] = useState("");
   const [isSavingInlinePhone, setIsSavingInlinePhone] = useState(false);
   const [inlinePhoneError, setInlinePhoneError] = useState<string | null>(null);
+  const [copiedWentricCode, setCopiedWentricCode] = useState(false);
+
+  const formattedWentricCode = useMemo(() => {
+    const digits = String(wentricCode || "").replace(/\D/g, "");
+    if (digits.length === 9) {
+      return `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6, 9)}`;
+    }
+    return digits || null;
+  }, [wentricCode]);
+
+  const handleCopyWentricCode = () => {
+    const digits = String(wentricCode || "").replace(/\D/g, "");
+    if (!digits) return;
+    navigator.clipboard?.writeText(digits);
+    setCopiedWentricCode(true);
+    window.setTimeout(() => setCopiedWentricCode(false), 1800);
+  };
 
   const desktopAvatarInputRef = useRef<HTMLInputElement | null>(null);
   const desktopOrderFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -3880,12 +3901,13 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                         {userName}
                       </h2>
                       <p className="text-[13px] text-[#6E5647] mt-0.5 truncate">
-                        {telegramUsername
-                          ? `@${telegramUsername} · `
-                          : userEmail
-                          ? `${userEmail} · `
-                          : ""}
-                        {userPhone}
+                        {(() => {
+                          const hasPhone = Boolean(userPhone && userPhone !== "Kiritilmagan");
+                          const primaryContact = userEmail || (telegramUsername ? `@${telegramUsername}` : null);
+                          if (primaryContact && hasPhone) return `${primaryContact} · ${userPhone}`;
+                          if (primaryContact) return primaryContact;
+                          return userPhone || "Kiritilmagan";
+                        })()}
                       </p>
                       <p className="text-[12px] font-bold text-[#8A5127] mt-1 inline-flex items-center gap-1">
                         <Crown className="w-3.5 h-3.5" />
@@ -3899,6 +3921,46 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       </p>
                     </div>
                   </div>
+
+                  {isWentricConnected && formattedWentricCode && (
+                    <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#0A0A0C] text-white border border-white/10">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-7 h-7 rounded-lg bg-black ring-1 ring-white/15 overflow-hidden shrink-0">
+                          <img
+                            src="/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg"
+                            alt="Wentric"
+                            className="w-full h-full object-cover scale-125"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-400">
+                            Wentric ID
+                          </span>
+                          <span className="block text-[15px] font-bold tracking-[0.08em] tabular-nums text-white truncate">
+                            {formattedWentricCode}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCopyWentricCode}
+                        aria-label="Wentric ID ni nusxalash"
+                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 text-[11px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                      >
+                        {copiedWentricCode ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Nusxalandi</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Nusxalash</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-3 gap-3 pt-4 border-t border-[#F1E8DC] text-center">
                     <div>
@@ -3940,31 +4002,37 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   </div>
                 </div>
 
-                {!isTelegramVerified && (
-                  <button
-                    type="button"
-                    onClick={openTelegramAuthModal}
-                    className="w-full p-4 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-between cursor-pointer transition"
-                  >
-                    <div className="flex items-center gap-3 text-left">
-                      <Send className="w-5 h-5" />
-                      <div>
-                        <p className="text-[14px] font-bold">Telegram orqali kirish</p>
-                        <p className="text-[12px] text-sky-100">
-                          6 xonali maxsus kod orqali hisobingizni bog&apos;lang
-                        </p>
-                      </div>
-                    </div>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                )}
-
                 {!isWentricConnected && onWentricAuthSuccess && (
                   <WentricLoginButton
                     variant="desktop-card"
                     onSuccess={onWentricAuthSuccess}
                     onError={onWentricAuthError}
                   />
+                )}
+
+                {!isTelegramVerified && (
+                  <button
+                    type="button"
+                    onClick={openTelegramAuthModal}
+                    className="w-full px-4 py-3 rounded-2xl bg-white hover:bg-sky-50/70 border border-[#E6DACB] hover:border-sky-200 text-[#3B1B0B] flex items-center justify-between cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-3 text-left min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                        <Send className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[13.5px] font-semibold text-[#23140B] truncate">
+                          {isWentricConnected ? "Telegram hisobini ulash" : "Telegram orqali kirish"}
+                        </p>
+                        <p className="text-[11.5px] text-[#6E5647] truncate">
+                          {isWentricConnected
+                            ? "Ixtiyoriy · buyurtma bildirishnomalari uchun"
+                            : "Qo'shimcha usul · 6 xonali maxsus kod orqali"}
+                        </p>
+                      </div>
+                    </div>
+                    <ArrowRight className="w-4 h-4 text-[#8C7465] shrink-0" />
+                  </button>
                 )}
 
                 {(isRestaurantPartner || canAccessAdmin) && (

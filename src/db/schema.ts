@@ -14,6 +14,7 @@ export const users = pgTable("users", {
   telegramId: text("telegram_id").unique(),
   telegramUsername: text("telegram_username"),
   wentricId: text("wentric_id").unique(),
+  wentricCode: text("wentric_code"),
   email: text("email"),
   firstName: text("first_name").notNull().default("Mehmon"),
   lastName: text("last_name"),

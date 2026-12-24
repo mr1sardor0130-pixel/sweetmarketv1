@@ -300,6 +300,38 @@ function sanitizeSafeAvatarUrl(raw: unknown): string | null {
   return null;
 }
 
+function normalizeNumericWentricCode(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).replace(/[\s\-_]/g, "").trim();
+  if (/^\d{9}$/.test(cleaned)) return cleaned;
+  return null;
+}
+
+function extractWentricCode(profile: Record<string, any>, fallbackSub: string): string | null {
+  const candidates = [
+    profile["public_id"],
+    profile["publicId"],
+    profile["wentric_number"],
+    profile["wentricNumber"],
+    profile["wentric_id_number"],
+    profile["numeric_id"],
+    profile["numericId"],
+    profile["short_id"],
+    profile["shortId"],
+    profile["wentric_code"],
+    profile["wentricCode"],
+    profile["account_number"],
+    profile["accountNumber"],
+    profile["wid"],
+    fallbackSub,
+  ];
+  for (const candidate of candidates) {
+    const code = normalizeNumericWentricCode(candidate);
+    if (code) return code;
+  }
+  return null;
+}
+
 export interface RegisterWentricOAuthDeps {
   sanitizeUser: (user: any) => any;
   getAdminAccessFlags: (user: any) => {
@@ -440,6 +472,7 @@ export function registerWentricOAuthRoutes(
       if (!wentricId) {
         throw new Error("Wentric foydalanuvchi identifikatori (sub) topilmadi.");
       }
+      const wentricCode = extractWentricCode(profile, wentricId);
 
       const rawFirst = String(
         profile["given_name"] ||
@@ -491,6 +524,7 @@ export function registerWentricOAuthRoutes(
             firstName: firstName || userRecord.firstName,
             lastName: lastName ?? userRecord.lastName,
             email: email ?? userRecord.email,
+            wentricCode: wentricCode ?? userRecord.wentricCode,
             photoUrl: photoUrl ?? userRecord.photoUrl,
             updatedAt: new Date(),
           })
@@ -513,6 +547,7 @@ export function registerWentricOAuthRoutes(
               .update(users)
               .set({
                 wentricId,
+                wentricCode: wentricCode ?? currentUser.wentricCode,
                 email: email ?? currentUser.email,
                 firstName:
                   currentUser.firstName && currentUser.firstName !== "Mehmon"
@@ -534,6 +569,7 @@ export function registerWentricOAuthRoutes(
           .insert(users)
           .values({
             wentricId,
+            wentricCode,
             firstName,
             lastName,
             email,
