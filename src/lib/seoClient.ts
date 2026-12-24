@@ -5,6 +5,7 @@ import type {
   ReviewRecord,
   StoreSettingsData,
 } from "../types/storefront";
+import { SITE_DICTIONARY, type SiteLang } from "./i18n";
 
 export const DEFAULT_SEO_IMAGE_PATH = "/assets/aistudio/sweetmarket_icon_trimmed.png";
 
@@ -328,6 +329,7 @@ export function buildBaseOrgAndSiteGraph(
       },
       areaServed: [
         { "@type": "City", name: "Toshkent" },
+        { "@type": "City", name: "Samarqand" },
         { "@type": "Country", name: "Uzbekistan" },
       ],
       knowsAbout: [
@@ -370,8 +372,10 @@ export function buildHomeJsonLd(params: {
   products: Product[];
   storeSettings?: Partial<StoreSettingsData> | null;
   origin?: string;
+  lang?: SiteLang;
 }) {
   const origin = params.origin || getClientOrigin();
+  const lang: SiteLang = params.lang || "uz";
   const base = buildBaseOrgAndSiteGraph(params.storeSettings, origin);
   const topProducts = params.products.slice(0, 12);
 
@@ -391,24 +395,14 @@ export function buildHomeJsonLd(params: {
 
   const faq = {
     "@type": "FAQPage",
-    mainEntity: [
-      {
-        "@type": "Question",
-        name: "SweetMarket orqali tort va shirinliklar qancha vaqtda yetkazib beriladi?",
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: "Tayyor tortlar va shirinliklar Toshkent bo'ylab 45 daqiqadan boshlab ekspress yoki belgilangan vaqt oralig'ida yetkazib beriladi.",
-        },
+    mainEntity: SITE_DICTIONARY[lang].faq.items.map((item) => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: item.answer,
       },
-      {
-        "@type": "Question",
-        name: "AI Tort Konstruktori orqali maxsus dizayn buyurtma qilish mumkinmi?",
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: "Ha. AI Tort Konstruktorida ta'm, bezak, vazn va tabrik yozuvini tanlab, sun'iy intellekt yordamida vizual dizayn yaratishingiz va hamkor qandolatxonalardan aniq narx olishingiz mumkin.",
-        },
-      },
-    ],
+    })),
   };
 
   return {

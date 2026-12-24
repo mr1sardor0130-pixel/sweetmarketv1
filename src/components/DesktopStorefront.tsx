@@ -69,7 +69,9 @@ import {
 import AiCakeStudioWizard from "./AiCakeStudioWizard";
 import BirthdayRemindersCard from "./BirthdayRemindersCard";
 import CakeDesignerPreview from "./CakeDesignerPreview";
+import { SITE_DICTIONARY, SITE_LANG_OPTIONS, type SiteLang } from "../lib/i18n";
 import EcosystemMvpBanner from "./EcosystemMvpBanner";
+import StorefrontAdvantageSection from "./StorefrontAdvantageSection";
 import { WentricAuthPayload, WentricLoginButton } from "./WentricLoginButton";
 import ProductCard from "./ProductCard";
 import ProductDetailView, {
@@ -352,6 +354,8 @@ export interface DesktopStorefrontProps {
   onConfirmReadyCakeDelivery?: (requestId: number) => Promise<void>;
   customDomainMode?: boolean;
   onOpenCustomCabinet?: () => void;
+  lang?: SiteLang;
+  onChangeLang?: (lang: SiteLang) => void;
 }
 
 export default function DesktopStorefront(props: DesktopStorefrontProps) {
@@ -543,6 +547,8 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     wizardStep,
     setWizardStep,
     aiCakeDrafts,
+    lang = "uz",
+    onChangeLang,
     activeDraftId,
     isSavingDraft,
     onSaveDraft,
@@ -1561,7 +1567,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               </button>
               <span className="text-[#8F6E59] hidden xl:inline">|</span>
               <span className="hidden xl:inline text-[#E6D5C3]">
-                {formatPrice(storeSettings.freeDeliveryThreshold)} dan yuqori buyurtmalarda bepul yetkazish · {storeSettings.workingHours}
+                {formatPrice(storeSettings.freeDeliveryThreshold)} {SITE_DICTIONARY[lang].utility.freeDeliveryFrom} · {storeSettings.workingHours}
               </span>
             </div>
 
@@ -1596,13 +1602,39 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   <span>{isMasterAdmin ? "Master CRM" : "Admin CRM"}</span>
                 </button>
               )}
+              {onChangeLang && (
+                <div
+                  role="group"
+                  aria-label={SITE_DICTIONARY[lang].utility.languageLabel}
+                  className="inline-flex items-center gap-0.5 border border-[#6F4528] rounded-md p-0.5 bg-[#2B1508]/60"
+                >
+                  {SITE_LANG_OPTIONS.map((opt) => {
+                    const active = lang === opt.code;
+                    return (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        onClick={() => onChangeLang(opt.code)}
+                        aria-pressed={active}
+                        className={`px-1.5 py-0.5 text-[10.5px] font-semibold rounded transition cursor-pointer whitespace-nowrap shrink-0 ${
+                          active
+                            ? "bg-amber-200 text-[#2B1508]"
+                            : "text-[#DFD0C0] hover:text-white"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab("favorites")}
                 className="inline-flex items-center gap-1.5 hover:text-amber-200 cursor-pointer transition"
               >
                 <Bookmark className="w-3.5 h-3.5" />
-                <span>Sevimlilar ({favCount})</span>
+                <span>{SITE_DICTIONARY[lang].nav.favorites} ({favCount})</span>
               </button>
               <button
                 type="button"
@@ -1648,11 +1680,17 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
           {/* Zone 2: 5 Single-Line Navigation Links */}
           <nav className="flex items-center gap-8">
             {[
-              { id: "home", label: "Asosiy" },
-              { id: "search", label: "Katalog" },
-              { id: "ai_cake", label: "AI Tort Studiyasi" },
-              { id: "restaurants", label: "Restoranlar" },
-              { id: "orders", label: activeOrdersCount > 0 ? `Buyurtmalar (${activeOrdersCount})` : "Buyurtmalar" },
+              { id: "home", label: SITE_DICTIONARY[lang].nav.home },
+              { id: "search", label: SITE_DICTIONARY[lang].nav.catalog },
+              { id: "ai_cake", label: SITE_DICTIONARY[lang].nav.aiStudio },
+              { id: "restaurants", label: SITE_DICTIONARY[lang].nav.restaurants },
+              {
+                id: "orders",
+                label:
+                  activeOrdersCount > 0
+                    ? `${SITE_DICTIONARY[lang].nav.orders} (${activeOrdersCount})`
+                    : SITE_DICTIONARY[lang].nav.orders,
+              },
             ].map((nav) => {
               const active = activeTab === nav.id;
               return (
@@ -1660,7 +1698,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                   key={nav.id}
                   type="button"
                   onClick={() => setActiveTab(nav.id)}
-                  className={`py-2 text-[14.5px] font-semibold whitespace-nowrap border-b-2 transition cursor-pointer ${
+                  className={`py-2 text-[14.5px] font-semibold whitespace-nowrap shrink-0 border-b-2 transition cursor-pointer ${
                     active
                       ? "border-[#4B2510] text-[#23140B]"
                       : "border-transparent text-[#6E5647] hover:text-[#23140B]"
@@ -1676,10 +1714,13 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
           <button
             type="button"
             onClick={() => setIsCartDrawerOpen(true)}
-            className="px-5 py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13.5px] font-semibold inline-flex items-center gap-2.5 transition cursor-pointer shrink-0 tabular-nums"
+            className="px-5 py-2.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[13.5px] font-semibold inline-flex items-center gap-2.5 transition cursor-pointer shrink-0 tabular-nums whitespace-nowrap"
           >
             <ShoppingBag className="w-4 h-4" />
-            <span>Savatcha{cartCount > 0 ? ` · ${cartCount}` : ""}</span>
+            <span>
+              {SITE_DICTIONARY[lang].nav.cart}
+              {cartCount > 0 ? ` · ${cartCount}` : ""}
+            </span>
           </button>
         </div>
       </header>
@@ -1693,40 +1734,40 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
             <section className="max-w-[1380px] mx-auto px-8 pt-10 pb-12">
               <div className="grid grid-cols-12 gap-10 items-center">
                 <div className="col-span-6 space-y-6 bg-[#FAF6F0]/92 rounded-3xl p-8 border border-[#E6DACB] shadow-md">
-                  <p className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#8A6D5B]">
-                    Toshkent Qandolat Uyi · {storeSettings.tagline}
+                  <p className="text-[12px] font-bold tracking-[0.08em] text-[#8A6D5B]">
+                    {SITE_DICTIONARY[lang].hero.eyebrowCity} · {storeSettings.tagline}
                   </p>
                   <h1 className="font-display text-[clamp(2.5rem,3.6vw,3.75rem)] font-semibold text-[#23140B] leading-[1.07] tracking-tight text-balance">
-                    Mualliflik tortlari va bayram shirinliklari
+                    {SITE_DICTIONARY[lang].hero.title}
                   </h1>
                   <p className="text-[16px] text-[#5D473A] leading-relaxed max-w-xl">
-                    Eng sara tabiiy masalliqlardan tayyorlangan tortlar, shokoladlar va sun&apos;iy intellekt yordamida loyihalanadigan maxsus buyurtmalar — to&apos;g&apos;ridan-to&apos;g&apos;ri hamkor qandolatchilardan.
+                    {SITE_DICTIONARY[lang].hero.subtitle}
                   </p>
 
                   <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="button"
                       onClick={() => setActiveTab("search")}
-                      className="px-6 py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                      className="px-6 py-3.5 rounded-xl bg-[#4B2510] hover:bg-[#3B1B0B] text-white text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <span>Katalogni ko&apos;rish</span>
+                      <span>{SITE_DICTIONARY[lang].hero.ctaCatalog}</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={onOpenGiftChat}
-                      className="px-5 py-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-[#3B1B0B] border border-amber-300 text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                      className="px-5 py-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-[#3B1B0B] border border-amber-300 text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Gift className="w-4 h-4 text-[#6F3A17]" />
-                      <span>AI Sovg&apos;a Maslahatchisi</span>
+                      <span>{SITE_DICTIONARY[lang].hero.ctaGiftAdvisor}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab("ai_cake")}
-                      className="px-5 py-3.5 rounded-xl bg-white hover:bg-[#F4ECE2] text-[#3B1B0B] border border-[#D8C9B8] text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                      className="px-5 py-3.5 rounded-xl bg-white hover:bg-[#F4ECE2] text-[#3B1B0B] border border-[#D8C9B8] text-[14.5px] font-semibold inline-flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Wand2 className="w-4 h-4 text-[#8A5127]" />
-                      <span>AI Tort Studiyasi</span>
+                      <span>{SITE_DICTIONARY[lang].hero.ctaAiStudio}</span>
                     </button>
                   </div>
 
@@ -1735,17 +1776,17 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                       <p className="font-bold text-[#23140B] tabular-nums">
                         {formatPrice(storeSettings.freeDeliveryThreshold)}
                       </p>
-                      <p className="text-[#6E5647] mt-0.5">dan bepul yetkazish</p>
+                      <p className="text-[#6E5647] mt-0.5">{SITE_DICTIONARY[lang].hero.freeDeliveryLabel}</p>
                     </div>
                     <div>
-                      <p className="font-bold text-[#23140B]">Tez · O&apos;rtacha · Loob</p>
-                      <p className="text-[#6E5647] mt-0.5">3 xil yetkazish tezligi</p>
+                      <p className="font-bold text-[#23140B]">{SITE_DICTIONARY[lang].hero.speedsTitle}</p>
+                      <p className="text-[#6E5647] mt-0.5">{SITE_DICTIONARY[lang].hero.speedsSubtitle}</p>
                     </div>
                     <div>
                       <p className="font-bold text-[#23140B] tabular-nums">
                         {storeSettings.cashbackPercent}% Cashback
                       </p>
-                      <p className="text-[#6E5647] mt-0.5">har bir xariddan bonus</p>
+                      <p className="text-[#6E5647] mt-0.5">{SITE_DICTIONARY[lang].hero.cashbackLabel}</p>
                     </div>
                   </div>
                 </div>
@@ -2271,6 +2312,21 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                 </div>
               </div>
             </section>
+
+            <StorefrontAdvantageSection
+              lang={lang}
+              variant="desktop"
+              onOpenCatalog={(query) => {
+                setSelectedCategory("Barchasi");
+                setSearchQuery(query || "");
+                setActiveTab("search");
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+              onOpenAiStudio={() => {
+                setActiveTab("ai_cake");
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            />
           </div>
         )}
 
@@ -4473,19 +4529,19 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               </span>
             </div>
             <p className="text-[13.5px] text-[#CDBAA6] leading-relaxed max-w-xs">
-              {storeSettings.tagline}. Toshkent bo&apos;ylab mualliflik tortlari, tabiiy shokoladlar va hamkor qandolatchilar bilan AI buyurtmalar.
+              {SITE_DICTIONARY[lang].footer.description}
             </p>
           </div>
 
           <div className="col-span-2 space-y-2.5 text-[13px]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-              Sahifalar
+            <p className="text-[11px] font-bold tracking-wider text-amber-300">
+              {SITE_DICTIONARY[lang].footer.pagesTitle}
             </p>
             {[
-              { id: "home", href: "/", label: "Asosiy" },
-              { id: "search", href: "/katalog", label: "Katalog" },
-              { id: "ai_cake", href: "/ai-tort", label: "AI Tort Studiyasi" },
-              { id: "restaurants", href: "/restoranlar", label: "Restoranlar" },
+              { id: "home", href: "/", label: SITE_DICTIONARY[lang].nav.home },
+              { id: "search", href: "/katalog", label: SITE_DICTIONARY[lang].nav.catalog },
+              { id: "ai_cake", href: "/ai-tort", label: SITE_DICTIONARY[lang].nav.aiStudio },
+              { id: "restaurants", href: "/restoranlar", label: SITE_DICTIONARY[lang].nav.restaurants },
             ].map((item) => (
               <a
                 key={item.id}
@@ -4502,23 +4558,23 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               </a>
             ))}
             <a href="/hamkor-bolish" className="block text-[#DFD0C0] hover:text-white cursor-pointer">
-              Hamkor bo&apos;lish
+              {SITE_DICTIONARY[lang].footer.partnerApply}
             </a>
             <a href="/group" className="block text-[#DFD0C0] hover:text-white cursor-pointer">
-              Jamoa (Wentric)
+              {SITE_DICTIONARY[lang].footer.teamLink}
             </a>
             <button
               type="button"
               onClick={() => setActiveTab("orders")}
               className="block text-[#DFD0C0] hover:text-white cursor-pointer"
             >
-              Buyurtmalar
+              {SITE_DICTIONARY[lang].nav.orders}
             </button>
           </div>
 
           <div className="col-span-3 space-y-2.5 text-[13px]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-              Xizmat va Yetkazish
+            <p className="text-[11px] font-bold tracking-wider text-amber-300">
+              {SITE_DICTIONARY[lang].footer.serviceTitle}
             </p>
             <p className="flex items-center gap-2 text-[#DFD0C0]">
               <Clock className="w-4 h-4 text-amber-300 shrink-0" />
@@ -4529,13 +4585,13 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
               <span>{storeSettings.supportPhone}</span>
             </p>
             <p className="text-[#CDBAA6] text-[12.5px]">
-              {formatPrice(storeSettings.freeDeliveryThreshold)} dan boshlab bepul yetkazish
+              {formatPrice(storeSettings.freeDeliveryThreshold)} {SITE_DICTIONARY[lang].footer.freeDeliveryFrom}
             </p>
           </div>
 
           <div className="col-span-3 space-y-3 text-[13px]">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-              Telegram va Kabinet
+            <p className="text-[11px] font-bold tracking-wider text-amber-300">
+              {SITE_DICTIONARY[lang].footer.telegramTitle}
             </p>
             {botUsername && (
               <a

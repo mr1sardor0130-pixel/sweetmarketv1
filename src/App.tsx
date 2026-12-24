@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -63,8 +63,16 @@ import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
 import DeliveryAddressMapModal from "./components/DeliveryAddressMapModal";
+import {
+  loadSavedSiteLang,
+  saveSiteLang,
+  SITE_DICTIONARY,
+  SITE_LANG_OPTIONS,
+  type SiteLang,
+} from "./lib/i18n";
 import DesktopStorefront from "./components/DesktopStorefront";
 import EcosystemMvpBanner from "./components/EcosystemMvpBanner";
+import StorefrontAdvantageSection from "./components/StorefrontAdvantageSection";
 import { WentricAuthPayload, WentricLoginButton } from "./components/WentricLoginButton";
 import GiftAssistantChat, { GiftChatMessage } from "./components/GiftAssistantChat";
 import LegalDocumentView, { LegalDocKind } from "./components/LegalDocumentView";
@@ -381,6 +389,16 @@ export default function App() {
       ? "home"
       : initialStoreRoute.tab
   );
+  const [siteLang, setSiteLang] = useState<SiteLang>(() => loadSavedSiteLang());
+  const handleChangeSiteLang = useCallback((nextLang: SiteLang) => {
+    setSiteLang(nextLang);
+    saveSiteLang(nextLang);
+  }, []);
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = siteLang;
+    }
+  }, [siteLang]);
   const [detailProductId, setDetailProductId] = useState<string | null>(null);
   const [portfolioTarget, setPortfolioTarget] = useState<BrandNavigationTarget | null>(null);
   const pendingProductLookupRef = useRef<string | null>(initialStoreRoute.productLookup);
@@ -2255,7 +2273,7 @@ export default function App() {
       ),
       canonicalPath: "/",
       keywords: VIRAL_PAGE_KEYWORDS.home,
-      jsonLd: buildHomeJsonLd({ products: productsList, storeSettings }),
+      jsonLd: buildHomeJsonLd({ products: productsList, storeSettings, lang: siteLang }),
     });
   }, [
     isAdminMode,
@@ -2276,6 +2294,7 @@ export default function App() {
     categoriesList,
     reviewsList,
     storeSettings,
+    siteLang,
   ]);
 
   useEffect(() => {
@@ -5192,6 +5211,8 @@ export default function App() {
               Number(activePortfolioRestaurant.id) === Number(customDomainTenant.id)
           )}
           onOpenCustomCabinet={customDomainTenant ? openCustomDomainCabinet : undefined}
+          lang={siteLang}
+          onChangeLang={handleChangeSiteLang}
         />
       ) : (
         <div className="w-full h-[var(--app-vh)] overflow-hidden flex justify-center items-center sm:py-4 sm:px-4 text-gray-900 antialiased bg-radial-[at_50%_20%] from-[#EFE8E1] to-[#E3D9CF]">
@@ -5380,6 +5401,37 @@ export default function App() {
           {/* TAB CONTENT: HOME vs SEARCH vs AI CAKE vs PROFILE */}
           {activeTab === "home" && (
             <div className="px-5 pt-4 space-y-6">
+              {/* Compact Language Switcher & Offers Header */}
+              <div className="flex items-center justify-between gap-3 px-0.5 -mb-3">
+                <p className="text-[11px] font-medium text-[#6E5647] truncate">
+                  {SITE_DICTIONARY[siteLang].hero.eyebrowCity}
+                </p>
+                <div
+                  role="group"
+                  aria-label={SITE_DICTIONARY[siteLang].utility.languageLabel}
+                  className="inline-flex items-center gap-0.5 border border-[#E6DACB] rounded-lg p-0.5 bg-white shrink-0"
+                >
+                  {SITE_LANG_OPTIONS.map((opt) => {
+                    const active = siteLang === opt.code;
+                    return (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        onClick={() => handleChangeSiteLang(opt.code)}
+                        aria-pressed={active}
+                        className={`px-2 py-1 text-[10.5px] font-semibold rounded-md transition cursor-pointer whitespace-nowrap shrink-0 min-h-[28px] ${
+                          active
+                            ? "bg-[#4B2510] text-white"
+                            : "text-[#6E5647] hover:text-[#23140B]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Special Offers Section - Live from Neon Banners */}
               <section>
                 <div className="flex justify-between items-center mb-2 px-0.5">
@@ -5886,6 +5938,21 @@ export default function App() {
                   </div>
                 )}
               </section>
+
+              <StorefrontAdvantageSection
+                lang={siteLang}
+                variant="mobile"
+                onOpenCatalog={(query) => {
+                  setSelectedCategory("Barchasi");
+                  setSearchQuery(query || "");
+                  setActiveTab("search");
+                  mobileScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                onOpenAiStudio={() => {
+                  setActiveTab("ai_cake");
+                  mobileScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+              />
 
               <EcosystemMvpBanner variant="mobile" />
             </div>
