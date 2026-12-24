@@ -5,7 +5,7 @@ import type {
   ReviewRecord,
   StoreSettingsData,
 } from "../types/storefront";
-import { SITE_DICTIONARY, type SiteLang } from "./i18n";
+import { SITE_DICTIONARY, type SiteLang } from "./i18n.ts";
 
 export const DEFAULT_SEO_IMAGE_PATH = "/assets/aistudio/sweetmarket_icon_trimmed.png";
 

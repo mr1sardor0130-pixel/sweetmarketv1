@@ -24,7 +24,7 @@ import {
 } from "./auth.ts";
 import {
   computeAuthoritativeOrderCharges,
-  DeliverySpeedTier,
+  type DeliverySpeedTier,
   normalizeDeliverySpeed,
 } from "./aiCakeMatcher.ts";
 import {

@@ -14,7 +14,7 @@ import {
 import { signInternalHmac } from "./auth.ts";
 import {
   computeAuthoritativeOrderCharges,
-  DeliverySpeedTier,
+  type DeliverySpeedTier,
   normalizeDeliverySpeed,
 } from "./aiCakeMatcher.ts";
 import { computeBirthdayExtrasSummary } from "./cakeRules.ts";
