@@ -119,24 +119,30 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
     }
   };
 
+  const WENTRIC_LOGO_SRC = "/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg";
+
   if (variant === "modal-button") {
     return (
       <button
         type="button"
         onClick={handleConnect}
         disabled={connecting}
-        className="w-full py-3 bg-[#1E1410] hover:bg-[#2F2019] text-white font-bold text-xs rounded-2xl shadow-sm transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+        className="w-full py-3 px-4 bg-[#0A0A0C] hover:bg-[#17171A] border border-white/10 text-white font-bold text-xs rounded-2xl shadow-sm transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2.5"
       >
-        {connecting ? (
-          <Loader2 className="w-4 h-4 animate-spin" />
-        ) : (
-          <img
-            src="/assets/wentric-logo.jpg"
-            alt="Wentric"
-            className="w-4 h-4 rounded object-cover"
-          />
-        )}
-        <span>{connecting ? "Wentric ochilmoqda..." : "Wentric ID orqali kirish"}</span>
+        <span className="w-5 h-5 rounded-md bg-black ring-1 ring-white/15 overflow-hidden flex items-center justify-center shrink-0">
+          {connecting ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+          ) : (
+            <img
+              src={WENTRIC_LOGO_SRC}
+              alt="Wentric"
+              className="w-full h-full object-cover scale-125"
+            />
+          )}
+        </span>
+        <span className="tracking-tight">
+          {connecting ? "Wentric ochilmoqda..." : "Wentric ID orqali kirish"}
+        </span>
       </button>
     );
   }
@@ -147,28 +153,30 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
         type="button"
         onClick={handleConnect}
         disabled={connecting}
-        className="w-full p-3.5 rounded-2xl bg-[#1E1410] hover:bg-[#2F2019] text-white shadow-md flex items-center justify-between cursor-pointer active:scale-[0.99] transition disabled:opacity-60"
+        className="w-full p-3.5 rounded-2xl bg-[#0A0A0C] hover:bg-[#17171A] border border-white/10 text-white shadow-md flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition disabled:opacity-60"
       >
-        <div className="flex items-center gap-3 text-left">
-          <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0 overflow-hidden">
+        <div className="flex items-center gap-3 text-left min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-black ring-1 ring-white/15 overflow-hidden flex items-center justify-center shrink-0 shadow-inner">
             {connecting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin text-white" />
             ) : (
               <img
-                src="/assets/wentric-logo.jpg"
+                src={WENTRIC_LOGO_SRC}
                 alt="Wentric"
-                className="w-7 h-7 rounded-lg object-cover"
+                className="w-full h-full object-cover scale-125"
               />
             )}
           </div>
-          <div>
-            <h4 className="text-xs font-extrabold">Wentric ID orqali kirish</h4>
-            <p className="text-[10px] text-amber-100/80">
+          <div className="min-w-0">
+            <h4 className="text-xs font-extrabold tracking-tight text-white truncate">
+              Wentric ID orqali kirish
+            </h4>
+            <p className="text-[10px] text-zinc-400 truncate">
               {connecting ? "Avtorizatsiya oynasi kutilmoqda..." : "Yagona Wentric hisobingiz bilan kiring"}
             </p>
           </div>
         </div>
-        <span className="text-[10px] font-extrabold bg-amber-100 text-[#1E1410] px-3 py-1 rounded-full shrink-0">
+        <span className="text-[10px] font-extrabold bg-white text-[#0A0A0C] px-3 py-1.5 rounded-full shrink-0">
           {connecting ? "..." : "Kirish"}
         </span>
       </button>
@@ -180,26 +188,30 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
       type="button"
       onClick={handleConnect}
       disabled={connecting}
-      className="w-full p-4 rounded-2xl bg-[#1E1410] hover:bg-[#2F2019] text-white flex items-center justify-between cursor-pointer transition disabled:opacity-60"
+      className="group w-full p-4 rounded-2xl bg-[#0A0A0C] hover:bg-[#17171A] border border-white/10 text-white shadow-sm flex items-center justify-between gap-3 cursor-pointer transition disabled:opacity-60"
     >
-      <div className="flex items-center gap-3 text-left">
-        {connecting ? (
-          <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-        ) : (
-          <img
-            src="/assets/wentric-logo.jpg"
-            alt="Wentric"
-            className="w-7 h-7 rounded-lg object-cover shrink-0 border border-white/15"
-          />
-        )}
-        <div>
-          <p className="text-[14px] font-bold">Wentric ID orqali kirish</p>
-          <p className="text-[12px] text-amber-100/80">
+      <div className="flex items-center gap-3.5 text-left min-w-0">
+        <div className="w-10 h-10 rounded-xl bg-black ring-1 ring-white/15 overflow-hidden flex items-center justify-center shrink-0 shadow-inner">
+          {connecting ? (
+            <Loader2 className="w-4 h-4 animate-spin text-white" />
+          ) : (
+            <img
+              src={WENTRIC_LOGO_SRC}
+              alt="Wentric"
+              className="w-full h-full object-cover scale-125"
+            />
+          )}
+        </div>
+        <div className="min-w-0">
+          <p className="text-[14px] font-bold tracking-tight text-white truncate">
+            Wentric ID orqali kirish
+          </p>
+          <p className="text-[12px] text-zinc-400 truncate">
             {connecting ? "Avtorizatsiya oynasi kutilmoqda..." : "Yagona Wentric hisobingiz bilan tezkor kirish"}
           </p>
         </div>
       </div>
-      <ArrowRight className="w-4 h-4 shrink-0" />
+      <ArrowRight className="w-4 h-4 text-zinc-300 group-hover:translate-x-0.5 group-hover:text-white transition shrink-0" />
     </button>
   );
 };

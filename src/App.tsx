@@ -512,6 +512,7 @@ export default function App() {
   const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(false);
   const [isRestaurantPartner, setIsRestaurantPartner] = useState<boolean>(false);
   const [telegramUsername, setTelegramUsername] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
   const [botUsername, setBotUsername] = useState<string | null>(null);
   const [telegramAuthSession, setTelegramAuthSession] = useState<TelegramAuthSessionUI | null>(null);
   const [telegramAuthPhoneInput, setTelegramAuthPhoneInput] = useState<string>("");
@@ -1177,7 +1178,9 @@ export default function App() {
     setIsTelegramVerified(Boolean(user.telegramId));
     setIsWentricConnected(Boolean(user.wentricId));
     if (typeof user.role === "string" && user.role) setUserRole(user.role);
-    if (user.firstName) setUserName(user.firstName);
+    const fullName = [user.firstName, user.lastName].filter(Boolean).join(" ").trim();
+    if (fullName) setUserName(fullName);
+    setUserEmail(typeof user.email === "string" && user.email.trim() ? user.email.trim() : null);
     if (user.phone) {
       setUserPhone(user.phone);
       if (user.phone !== "Kiritilmagan") {
@@ -4063,11 +4066,13 @@ export default function App() {
     hasCookieSessionRef.current = false;
     setAuthToken(null);
     setIsTelegramVerified(false);
+    setIsWentricConnected(false);
     setUserRole("customer");
     setCanAccessAdmin(false);
     setIsMasterAdmin(false);
     setIsRestaurantPartner(false);
     setTelegramUsername(null);
+    setUserEmail(null);
     setUserName("Mehmon");
     setUserPhone("Kiritilmagan");
     setDeliveryPhone("");
@@ -5066,6 +5071,7 @@ export default function App() {
             setShowTelegramAuthModal(true);
           }}
           isWentricConnected={isWentricConnected}
+          userEmail={userEmail}
           onWentricAuthSuccess={handleWentricAuthSuccess}
           onWentricAuthError={(msg) => showToastMsg(msg)}
           openOnboardingModal={() => setShowOnboardingModal(true)}
@@ -8194,12 +8200,22 @@ export default function App() {
                     <div className="min-w-0">
                       <h3 className="font-extrabold text-base tracking-tight text-white truncate">{userName}</h3>
                       <p className="text-[11px] text-amber-200 truncate">
-                        {telegramUsername ? `@${telegramUsername} · ` : ""}
+                        {telegramUsername
+                          ? `@${telegramUsername} · `
+                          : userEmail
+                          ? `${userEmail} · `
+                          : ""}
                         {userPhone}
                       </p>
                       <span className="inline-flex items-center gap-1 mt-1 bg-white/25 text-[9px] font-bold px-2.5 py-0.5 rounded-full backdrop-blur-md">
                         <Crown className="w-3 h-3 text-amber-300" />
-                        <span>{isTelegramVerified ? "Telegram Tasdiqlangan VIP" : "VIP Oltin Mijoz"}</span>
+                        <span>
+                          {isWentricConnected
+                            ? "Wentric ID Tasdiqlangan"
+                            : isTelegramVerified
+                            ? "Telegram Tasdiqlangan VIP"
+                            : "VIP Oltin Mijoz"}
+                        </span>
                       </span>
                     </div>
                   </div>

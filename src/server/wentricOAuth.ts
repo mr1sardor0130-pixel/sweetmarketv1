@@ -7,7 +7,6 @@ import {
   USER_COOKIE_NAME,
   createSessionToken,
   parseCookies,
-  setSessionCookie,
   verifySessionToken,
 } from "../lib/auth.ts";
 
@@ -170,21 +169,27 @@ function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): strin
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Wentric OAuth</title>
     <style>
-      body { font-family: system-ui, -apple-system, sans-serif; display: flex; min-height: 100vh; margin: 0; align-items: center; justify-content: center; background: #FAF6F0; color: #3B1B0B; padding: 24px; text-align: center; }
-      .card { background: #fff; border: 1px solid #EADBC8; border-radius: 20px; padding: 24px 28px; max-width: 380px; box-shadow: 0 12px 30px rgba(59,27,11,0.08); }
+      body { font-family: system-ui, -apple-system, sans-serif; display: flex; min-height: 100vh; margin: 0; align-items: center; justify-content: center; background: #FAF6F0; color: #0A0A0C; padding: 24px; text-align: center; }
+      .card { background: #fff; border: 1px solid #E8DFD3; border-radius: 24px; padding: 28px 32px; max-width: 380px; box-shadow: 0 18px 40px rgba(10,10,12,0.08); }
+      .logo { width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 16px; background: #000; overflow: hidden; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 18px rgba(0,0,0,0.18); }
+      .logo img { width: 100%; height: 100%; object-fit: cover; transform: scale(1.25); }
     </style>
   </head>
   <body>
     <div class="card">
-      <p style="margin:0;font-size:14px;font-weight:600;">${statusText}</p>
+      <div class="logo"><img src="/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg" alt="Wentric" /></div>
+      <p style="margin:0 0 6px;font-size:15px;font-weight:700;letter-spacing:-0.01em;">Wentric ID</p>
+      <p style="margin:0;font-size:13px;font-weight:500;color:#52525B;line-height:1.5;">${statusText}</p>
     </div>
     <script>
       (function () {
         var msg = ${safeJson};
         if (window.opener) {
           window.opener.postMessage(msg, window.location.origin);
-          window.close();
-        } else {
+          if (${success ? "true" : "false"}) {
+            window.close();
+          }
+        } else if (${success ? "true" : "false"}) {
           window.location.href = '/';
         }
       })();
@@ -317,32 +322,57 @@ export function registerWentricOAuthRoutes(
       if (cfg.apiKey) profileHeaders["X-API-Key"] = cfg.apiKey;
 
       const profileResp = await fetch(cfg.userInfoUrl, { headers: profileHeaders });
-      const profile = (await profileResp.json().catch(() => ({}))) as Record<string, any>;
+      const rawProfileJson = (await profileResp.json().catch(() => ({}))) as Record<string, any>;
       if (!profileResp.ok) {
         throw new Error("Wentric profil ma'lumotlarini olib bo'lmadi.");
       }
+      const profile: Record<string, any> =
+        rawProfileJson && typeof rawProfileJson["user"] === "object" && rawProfileJson["user"]
+          ? rawProfileJson["user"]
+          : rawProfileJson && typeof rawProfileJson["data"] === "object" && rawProfileJson["data"]
+          ? rawProfileJson["data"]
+          : rawProfileJson;
 
-      const rawId = profile["sub"] ?? profile["id"] ?? profile["user_id"] ?? profile["wentric_id"];
+      const rawId =
+        profile["sub"] ?? profile["id"] ?? profile["user_id"] ?? profile["userId"] ?? profile["wentric_id"];
       const wentricId = String(rawId || "").trim().slice(0, 128);
       if (!wentricId) {
         throw new Error("Wentric foydalanuvchi identifikatori (sub) topilmadi.");
       }
 
-      const rawName = String(
-        profile["given_name"] || profile["first_name"] || profile["firstName"] || profile["name"] || ""
+      const rawFirst = String(
+        profile["given_name"] ||
+          profile["first_name"] ||
+          profile["firstName"] ||
+          ""
       ).trim();
-      const nameParts = rawName ? rawName.split(/\s+/) : [];
-      const firstName = (nameParts[0] || "Wentric mijoz").slice(0, 60);
+      const rawFull = String(
+        profile["name"] ||
+          profile["full_name"] ||
+          profile["fullName"] ||
+          profile["display_name"] ||
+          profile["displayName"] ||
+          ""
+      ).trim();
+      const fullParts = rawFull ? rawFull.split(/\s+/) : [];
+      const firstName = (rawFirst || fullParts[0] || "Wentric mijoz").slice(0, 60);
       const lastNameRaw = String(
         profile["family_name"] ||
           profile["last_name"] ||
           profile["lastName"] ||
-          (nameParts.length > 1 ? nameParts.slice(1).join(" ") : "")
+          (!rawFirst && fullParts.length > 1 ? fullParts.slice(1).join(" ") : "")
       ).trim();
       const lastName = lastNameRaw ? lastNameRaw.slice(0, 60) : null;
       const emailRaw = String(profile["email"] || "").trim().toLowerCase();
       const email = emailRaw && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw.slice(0, 160) : null;
-      const photoUrl = sanitizeSafeAvatarUrl(profile["picture"] ?? profile["avatar_url"] ?? profile["avatarUrl"]);
+      const photoUrl = sanitizeSafeAvatarUrl(
+        profile["picture"] ??
+          profile["avatar_url"] ??
+          profile["avatarUrl"] ??
+          profile["avatar"] ??
+          profile["photo_url"] ??
+          profile["photoUrl"]
+      );
 
       const db = getDb();
       const existingByWentric = await db
@@ -429,7 +459,17 @@ export function registerWentricOAuthRoutes(
         role: userRecord.role,
         isMasterAdmin: flags.isMasterAdmin,
       });
-      setSessionCookie(res, USER_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
+      const https = isHttpsRequest(req);
+      res.append(
+        "Set-Cookie",
+        [
+          `${USER_COOKIE_NAME}=${encodeURIComponent(token)}`,
+          "Path=/",
+          `Max-Age=${60 * 60 * 24 * 14}`,
+          "HttpOnly",
+          ...(https ? ["Secure", "SameSite=None"] : ["SameSite=Lax"]),
+        ].join("; ")
+      );
 
       res.status(200).type("html").send(renderOAuthCallbackHtml(true));
     } catch (err) {

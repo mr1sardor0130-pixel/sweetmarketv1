@@ -294,6 +294,7 @@ export interface DesktopStorefrontProps {
   openPromoModal: () => void;
   openTelegramAuthModal: () => void;
   isWentricConnected?: boolean;
+  userEmail?: string | null;
   onWentricAuthSuccess?: (payload: WentricAuthPayload) => void;
   onWentricAuthError?: (message: string) => void;
   openOnboardingModal: () => void;
@@ -527,6 +528,7 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
     openPromoModal,
     openTelegramAuthModal,
     isWentricConnected = false,
+    userEmail = null,
     onWentricAuthSuccess,
     onWentricAuthError,
     openOnboardingModal,
@@ -3878,13 +3880,21 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                         {userName}
                       </h2>
                       <p className="text-[13px] text-[#6E5647] mt-0.5 truncate">
-                        {telegramUsername ? `@${telegramUsername} · ` : ""}
+                        {telegramUsername
+                          ? `@${telegramUsername} · `
+                          : userEmail
+                          ? `${userEmail} · `
+                          : ""}
                         {userPhone}
                       </p>
                       <p className="text-[12px] font-bold text-[#8A5127] mt-1 inline-flex items-center gap-1">
                         <Crown className="w-3.5 h-3.5" />
                         <span>
-                          {isTelegramVerified ? "Telegram Tasdiqlangan VIP" : "VIP Oltin Mijoz"}
+                          {isWentricConnected
+                            ? "Wentric ID Tasdiqlangan"
+                            : isTelegramVerified
+                            ? "Telegram Tasdiqlangan VIP"
+                            : "VIP Oltin Mijoz"}
                         </span>
                       </p>
                     </div>
