@@ -430,6 +430,14 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT`;
 
     await sql`
+      CREATE TABLE IF NOT EXISTS wentric_oauth_states (
+        state TEXT PRIMARY KEY,
+        nonce_hash TEXT NOT NULL,
+        expires_at TIMESTAMP NOT NULL
+      )
+    `;
+
+    await sql`
       CREATE TABLE IF NOT EXISTS admin_credentials (
         id SERIAL PRIMARY KEY,
         label TEXT NOT NULL DEFAULT 'Primary Admin',

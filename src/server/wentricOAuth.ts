@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type express from "express";
 import { eq } from "drizzle-orm";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { ensureDatabaseReady, getDb, getSqlClient, isDatabaseConfigured } from "../db/index.ts";
 import { users } from "../db/schema.ts";
 import {
   USER_COOKIE_NAME,
@@ -91,11 +91,25 @@ function isHttpsRequest(req: express.Request): boolean {
   return Boolean(host && !host.startsWith("localhost") && !host.startsWith("127.0.0.1"));
 }
 
+function getSharedCookieDomain(req: express.Request): string | null {
+  const rawHost = String(req.get("x-forwarded-host") || req.get("host") || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, "");
+  if (rawHost === "sweetmarket.uz" || rawHost.endsWith(".sweetmarket.uz")) {
+    return ".sweetmarket.uz";
+  }
+  return null;
+}
+
 function setStateCookie(res: express.Response, nonce: string, req: express.Request): void {
   const https = isHttpsRequest(req);
+  const sharedDomain = getSharedCookieDomain(req);
   const attrs = [
     `${STATE_COOKIE_NAME}=${encodeURIComponent(nonce)}`,
     "Path=/auth/callback",
+    ...(sharedDomain ? [`Domain=${sharedDomain}`] : []),
     `Max-Age=${Math.floor(STATE_TTL_MS / 1000)}`,
     "HttpOnly",
     ...(https ? ["Secure", "SameSite=None"] : ["SameSite=Lax"]),
@@ -105,9 +119,11 @@ function setStateCookie(res: express.Response, nonce: string, req: express.Reque
 
 function clearStateCookie(res: express.Response, req: express.Request): void {
   const https = isHttpsRequest(req);
+  const sharedDomain = getSharedCookieDomain(req);
   const attrs = [
     `${STATE_COOKIE_NAME}=`,
     "Path=/auth/callback",
+    ...(sharedDomain ? [`Domain=${sharedDomain}`] : []),
     "Max-Age=0",
     "HttpOnly",
     ...(https ? ["Secure", "SameSite=None"] : ["SameSite=Lax"]),
@@ -115,7 +131,7 @@ function clearStateCookie(res: express.Response, req: express.Request): void {
   res.append("Set-Cookie", attrs.join("; "));
 }
 
-function createOAuthState(): { state: string; nonce: string } {
+async function createOAuthState(): Promise<{ state: string; nonce: string }> {
   const now = Date.now();
   for (const [key, entry] of pendingStates.entries()) {
     if (entry.expiresAt <= now) pendingStates.delete(key);
@@ -127,29 +143,100 @@ function createOAuthState(): { state: string; nonce: string } {
   }
   const state = crypto.randomBytes(32).toString("hex");
   const nonce = crypto.randomBytes(32).toString("hex");
+  const nonceHash = sha256Hex(nonce);
+  const expiresAt = new Date(now + STATE_TTL_MS);
+
   pendingStates.set(state, {
-    nonceHash: sha256Hex(nonce),
-    expiresAt: now + STATE_TTL_MS,
+    nonceHash,
+    expiresAt: expiresAt.getTime(),
   });
+
+  if (isDatabaseConfigured()) {
+    try {
+      const dbReady = await ensureDatabaseReady();
+      if (dbReady) {
+        const sqlClient = getSqlClient();
+        if (sqlClient) {
+          await sqlClient`DELETE FROM wentric_oauth_states WHERE expires_at < NOW()`;
+          await sqlClient`
+            INSERT INTO wentric_oauth_states (state, nonce_hash, expires_at)
+            VALUES (${state}, ${nonceHash}, ${expiresAt.toISOString()})
+          `;
+        }
+      }
+    } catch (err) {
+      console.warn("Wentric OAuth state DB insert fallback to memory:", err);
+    }
+  }
+
   return { state, nonce };
 }
 
-function consumeOAuthState(
+async function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined
-): boolean {
-  if (!incomingState || !cookieNonce) return false;
-  const entry = pendingStates.get(incomingState);
-  if (!entry) return false;
-  pendingStates.delete(incomingState);
-  if (entry.expiresAt <= Date.now()) return false;
+): Promise<{ ok: boolean; reason?: string }> {
+  if (!incomingState) return { ok: false, reason: "OAuth state parametri qaytmadi." };
+  if (!cookieNonce) {
+    return {
+      ok: false,
+      reason: "Brauzer cookie (state) topilmadi. www.sweetmarket.uz sahifasidan qayta kiring.",
+    };
+  }
 
-  const expectedBuf = Buffer.from(entry.nonceHash, "utf8");
+  let stored: PendingWentricState | null = null;
+
+  if (isDatabaseConfigured()) {
+    try {
+      const dbReady = await ensureDatabaseReady();
+      if (dbReady) {
+        const sqlClient = getSqlClient();
+        if (sqlClient) {
+          const rows = await sqlClient`
+            DELETE FROM wentric_oauth_states
+            WHERE state = ${incomingState}
+            RETURNING nonce_hash, expires_at
+          `;
+          if (rows && rows.length > 0) {
+            const row = rows[0] as { nonce_hash: string; expires_at: string | Date };
+            stored = {
+              nonceHash: String(row.nonce_hash),
+              expiresAt: new Date(row.expires_at).getTime(),
+            };
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("Wentric OAuth state DB consume fallback to memory:", err);
+    }
+  }
+
+  if (!stored) {
+    const memEntry = pendingStates.get(incomingState) || null;
+    if (memEntry) {
+      pendingStates.delete(incomingState);
+      stored = memEntry;
+    }
+  } else {
+    pendingStates.delete(incomingState);
+  }
+
+  if (!stored) {
+    return { ok: false, reason: "OAuth state topilmadi yoki avval ishlatilgan." };
+  }
+  if (stored.expiresAt <= Date.now()) {
+    return { ok: false, reason: "OAuth state muddati tugagan (10 daqiqa)." };
+  }
+
+  const expectedBuf = Buffer.from(stored.nonceHash, "utf8");
   const actualBuf = Buffer.from(sha256Hex(cookieNonce), "utf8");
-  return (
+  const matched =
     expectedBuf.length === actualBuf.length &&
-    crypto.timingSafeEqual(expectedBuf, actualBuf)
-  );
+    crypto.timingSafeEqual(expectedBuf, actualBuf);
+  if (!matched) {
+    return { ok: false, reason: "OAuth state cookie mos kelmadi." };
+  }
+  return { ok: true };
 }
 
 function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {
@@ -227,7 +314,7 @@ export function registerWentricOAuthRoutes(
   deps: RegisterWentricOAuthDeps
 ): void {
   // 1. Provide Wentric authorization URL and set browser-bound CSRF state cookie
-  app.get("/api/auth/wentric/url", (_req, res) => {
+  app.get("/api/auth/wentric/url", async (req, res) => {
     const cfg = getWentricConfig();
     if (!cfg.configured) {
       res.status(500).json({
@@ -236,8 +323,8 @@ export function registerWentricOAuthRoutes(
       return;
     }
 
-    const { state, nonce } = createOAuthState();
-    setStateCookie(res, nonce, _req);
+    const { state, nonce } = await createOAuthState();
+    setStateCookie(res, nonce, req);
 
     const redirectUri = getRedirectUri();
     const params = new URLSearchParams({
@@ -260,11 +347,25 @@ export function registerWentricOAuthRoutes(
 
     clearStateCookie(res, req);
 
-    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+    if (error || !code) {
       res
         .status(400)
         .type("html")
-        .send(renderOAuthCallbackHtml(false, error || "OAuth xavfsizlik tekshiruvi (state) tasdiqlanmadi."));
+        .send(renderOAuthCallbackHtml(false, error || "Wentric avtorizatsiya kodi qaytmadi."));
+      return;
+    }
+
+    const stateCheck = await consumeOAuthState(state, stateNonce);
+    if (!stateCheck.ok) {
+      res
+        .status(400)
+        .type("html")
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            stateCheck.reason || "OAuth xavfsizlik tekshiruvi (state) tasdiqlanmadi."
+          )
+        );
       return;
     }
 
@@ -460,11 +561,13 @@ export function registerWentricOAuthRoutes(
         isMasterAdmin: flags.isMasterAdmin,
       });
       const https = isHttpsRequest(req);
+      const sharedDomain = getSharedCookieDomain(req);
       res.append(
         "Set-Cookie",
         [
           `${USER_COOKIE_NAME}=${encodeURIComponent(token)}`,
           "Path=/",
+          ...(sharedDomain ? [`Domain=${sharedDomain}`] : []),
           `Max-Age=${60 * 60 * 24 * 14}`,
           "HttpOnly",
           ...(https ? ["Secure", "SameSite=None"] : ["SameSite=Lax"]),

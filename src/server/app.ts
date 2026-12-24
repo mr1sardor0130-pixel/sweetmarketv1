@@ -1625,6 +1625,17 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
   app.post("/api/auth/logout", (req, res) => {
     clearSessionCookie(res, USER_COOKIE_NAME, req);
     clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+    const rawHost = String(req.get("x-forwarded-host") || req.get("host") || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase()
+      .replace(/:\d+$/, "");
+    if (rawHost === "sweetmarket.uz" || rawHost.endsWith(".sweetmarket.uz")) {
+      res.append(
+        "Set-Cookie",
+        `${USER_COOKIE_NAME}=; Path=/; Domain=.sweetmarket.uz; Max-Age=0; HttpOnly; Secure; SameSite=None`
+      );
+    }
     res.json({ ok: true });
   });
 
