@@ -482,6 +482,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE telegram_auth_sessions ADD COLUMN IF NOT EXISTS link_user_id INTEGER`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS categories (

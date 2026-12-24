@@ -182,6 +182,10 @@ async function logAudit(
 
 export function createAdminRouter() {
   const router = Router();
+  router.use((_req, res, next) => {
+    setNoStoreHeaders(res);
+    next();
+  });
   const adminLoginLimiter = createRateLimiter({
     name: "admin_login",
     windowMs: 10 * 60 * 1000,

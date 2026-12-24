@@ -162,6 +162,10 @@ export default function AdminPanel({
   const [adminRole, setAdminRole] = useState<string>("admin");
   const [isMasterAdmin, setIsMasterAdmin] = useState<boolean>(false);
   const [cookieAuthenticated, setCookieAuthenticated] = useState<boolean>(false);
+  const adminTokenRef = useRef<string | null>(initialToken);
+  const authEpochRef = useRef<number>(0);
+  const authCheckSeqRef = useRef<number>(0);
+  const authRefreshInFlightRef = useRef<boolean>(false);
   const [authStatus, setAuthStatus] = useState<{
     loading: boolean;
     needsSetup: boolean;
@@ -547,55 +551,112 @@ export default function AdminPanel({
     setTimeout(() => setToast(null), 2800);
   };
 
-  const refreshAuthStatus = async () => {
+  useEffect(() => {
+    adminTokenRef.current = adminToken;
+  }, [adminToken]);
+
+  const refreshAuthStatus = async (opts?: { skipSessionCheck?: boolean }) => {
+    const reqEpoch = authEpochRef.current;
+    const reqSeq = ++authCheckSeqRef.current;
+    authRefreshInFlightRef.current = true;
     try {
-      const headers: Record<string, string> = {
+      const statusHeaders: Record<string, string> = {
         "X-Requested-With": "XMLHttpRequest",
       };
       if (initialStorefrontToken) {
-        headers.Authorization = `Bearer ${initialStorefrontToken}`;
+        statusHeaders.Authorization = `Bearer ${initialStorefrontToken}`;
       }
+      // Check /auth/session using ONLY the real admin credential (adminTokenRef or HttpOnly sw_admin_session cookie),
+      // never initialStorefrontToken, so session state always matches apiFetch() and cannot bounce true -> 401 -> true.
+      const sessionHeaders: Record<string, string> = {
+        "X-Requested-With": "XMLHttpRequest",
+      };
+      if (adminTokenRef.current) {
+        sessionHeaders.Authorization = `Bearer ${adminTokenRef.current}`;
+      }
+
       const [statusRes, sessionRes] = await Promise.all([
-        fetch("/api/admin/auth/status", { headers, credentials: "include" }),
-        fetch("/api/admin/auth/session", { headers, credentials: "include" }).catch(() => null),
+        fetch("/api/admin/auth/status", {
+          headers: statusHeaders,
+          credentials: "include",
+          cache: "no-store",
+        }),
+        opts?.skipSessionCheck
+          ? Promise.resolve(null)
+          : fetch("/api/admin/auth/session", {
+              headers: sessionHeaders,
+              credentials: "include",
+              cache: "no-store",
+            }).catch(() => null),
       ]);
-      const data = await statusRes.json();
-      setAuthStatus({
-        loading: false,
-        needsSetup: Boolean(data.needsSetup),
-        envAdminIdConfigured: Boolean(data.envAdminIdConfigured),
-        envPasscodeActive: Boolean(data.envPasscodeActive),
-        totpEnabled: Boolean(data.totpEnabled),
-        loginOtpEnabled: Boolean(data.loginOtpEnabled),
-        loginOtpMethod:
-          data.loginOtpMethod === "telegram" || data.loginOtpMethod === "both"
-            ? data.loginOtpMethod
-            : "totp",
-        telegramOtpAvailable: Boolean(data.telegramOtpAvailable),
-        callerVerifiedAsAdmin: Boolean(data.callerVerifiedAsAdmin),
-        callerIsMasterAdmin: Boolean(data.callerIsMasterAdmin),
-        dbConnected: Boolean(data.dbConnected),
-      });
-      if (sessionRes && sessionRes.ok) {
-        const sessData = await sessionRes.json();
-        if (sessData.authenticated) {
-          setCookieAuthenticated(true);
-          setAdminRole(sessData.role || "admin");
-          setIsMasterAdmin(Boolean(sessData.isMasterAdmin));
+
+      // Ignore stale responses if login/logout/another refresh superseded this request
+      if (reqEpoch !== authEpochRef.current || reqSeq !== authCheckSeqRef.current) {
+        return;
+      }
+
+      if (statusRes.ok) {
+        const data = await statusRes.json().catch(() => ({}));
+        if (reqEpoch !== authEpochRef.current || reqSeq !== authCheckSeqRef.current) {
+          return;
+        }
+        setAuthStatus({
+          loading: false,
+          needsSetup: Boolean(data.needsSetup),
+          envAdminIdConfigured: Boolean(data.envAdminIdConfigured),
+          envPasscodeActive: Boolean(data.envPasscodeActive),
+          totpEnabled: Boolean(data.totpEnabled),
+          loginOtpEnabled: Boolean(data.loginOtpEnabled),
+          loginOtpMethod:
+            data.loginOtpMethod === "telegram" || data.loginOtpMethod === "both"
+              ? data.loginOtpMethod
+              : "totp",
+          telegramOtpAvailable: Boolean(data.telegramOtpAvailable),
+          callerVerifiedAsAdmin: Boolean(data.callerVerifiedAsAdmin),
+          callerIsMasterAdmin: Boolean(data.callerIsMasterAdmin),
+          dbConnected: Boolean(data.dbConnected),
+        });
+      } else {
+        setAuthStatus((prev) => ({ ...prev, loading: false }));
+      }
+
+      if (sessionRes) {
+        if (sessionRes.ok) {
+          const sessData = await sessionRes.json().catch(() => ({}));
+          if (reqEpoch !== authEpochRef.current || reqSeq !== authCheckSeqRef.current) {
+            return;
+          }
+          if (sessData.authenticated) {
+            setCookieAuthenticated(true);
+            setAdminRole(sessData.role || "admin");
+            setIsMasterAdmin(Boolean(sessData.isMasterAdmin));
+          } else if (!adminTokenRef.current) {
+            setCookieAuthenticated(false);
+          }
+        } else if (sessionRes.status === 401 && !adminTokenRef.current) {
+          setCookieAuthenticated(false);
         }
       }
     } catch {
-      setAuthStatus((prev) => ({ ...prev, loading: false }));
+      if (reqEpoch === authEpochRef.current && reqSeq === authCheckSeqRef.current) {
+        setAuthStatus((prev) => ({ ...prev, loading: false }));
+      }
+    } finally {
+      if (reqSeq === authCheckSeqRef.current) {
+        authRefreshInFlightRef.current = false;
+      }
     }
   };
 
   const apiFetch = async (url: string, options: RequestInit = {}) => {
+    const reqEpoch = authEpochRef.current;
     const headers: Record<string, string> = {
       "X-Requested-With": "XMLHttpRequest",
       ...(options.headers as Record<string, string>),
     };
-    if (adminToken) {
-      headers.Authorization = `Bearer ${adminToken}`;
+    const activeToken = adminTokenRef.current;
+    if (activeToken) {
+      headers.Authorization = `Bearer ${activeToken}`;
     }
     if (options.body && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
@@ -608,9 +669,16 @@ export default function AdminPanel({
     });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
-      setAdminToken(null);
-      setCookieAuthenticated(false);
-      refreshAuthStatus();
+      // Ignore stale 401 from requests issued before the latest login/logout transition
+      if (reqEpoch === authEpochRef.current) {
+        authEpochRef.current += 1;
+        adminTokenRef.current = null;
+        setAdminToken(null);
+        setCookieAuthenticated(false);
+        if (!authRefreshInFlightRef.current) {
+          void refreshAuthStatus({ skipSessionCheck: true });
+        }
+      }
       throw new Error(data.error || "Admin sessiyasi tugagan. Qayta kiring.");
     }
     if (!res.ok) {
@@ -620,7 +688,12 @@ export default function AdminPanel({
   };
 
   useEffect(() => {
-    refreshAuthStatus();
+    void refreshAuthStatus();
+  }, []);
+
+  useEffect(() => {
+    if (!initialStorefrontToken) return;
+    void refreshAuthStatus({ skipSessionCheck: true });
   }, [initialStorefrontToken]);
 
   const loadAllAdminData = async (targetSection = section) => {
@@ -845,10 +918,13 @@ export default function AdminPanel({
       }
     };
 
-    fetchAlerts();
+    const startDelay = setTimeout(() => {
+      if (!cancelled) void fetchAlerts();
+    }, 800);
     const timer = setInterval(fetchAlerts, 10000);
     return () => {
       cancelled = true;
+      clearTimeout(startDelay);
       clearInterval(timer);
     };
   }, [isAuthenticated]);
@@ -899,6 +975,7 @@ export default function AdminPanel({
         method: "POST",
         headers,
         credentials: "include",
+        cache: "no-store",
         body: JSON.stringify({
           password: passwordInput,
           passcode: passwordInput,
@@ -934,6 +1011,8 @@ export default function AdminPanel({
         setAuthError(null);
         return;
       }
+      authEpochRef.current += 1;
+      adminTokenRef.current = data.token || null;
       setAdminToken(data.token);
       setCookieAuthenticated(true);
       setAdminRole(data.role || "admin");
@@ -969,6 +1048,7 @@ export default function AdminPanel({
           "X-Requested-With": "XMLHttpRequest",
         },
         credentials: "include",
+        cache: "no-store",
         body: JSON.stringify({
           challengeToken: adminOtpChallenge.challengeToken,
           code: cleanCode,
@@ -983,6 +1063,8 @@ export default function AdminPanel({
         setAuthError(data.error || "OTP kodi tasdiqlanmadi.");
         return;
       }
+      authEpochRef.current += 1;
+      adminTokenRef.current = data.token || null;
       setAdminToken(data.token);
       setCookieAuthenticated(true);
       setAdminRole(data.role || "admin");
@@ -1197,17 +1279,20 @@ export default function AdminPanel({
   };
 
   const handleAdminLogout = async () => {
+    authEpochRef.current += 1;
+    adminTokenRef.current = null;
     await fetch("/api/admin/auth/logout", {
       method: "POST",
       headers: { "X-Requested-With": "XMLHttpRequest" },
       credentials: "include",
+      cache: "no-store",
     }).catch(() => {});
     setAdminToken(null);
     setCookieAuthenticated(false);
     setIsMasterAdmin(false);
     setAdminOtpChallenge(null);
     setOtpConnectPromptDismissed(false);
-    refreshAuthStatus();
+    void refreshAuthStatus({ skipSessionCheck: true });
   };
 
   const uploadBlobFile = async (

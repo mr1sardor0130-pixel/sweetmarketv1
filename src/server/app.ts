@@ -1642,8 +1642,8 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
   // Wentric ID OAuth 2.0 (myad.wentric.uz)
   registerWentricOAuthRoutes(app, { sanitizeUser, getAdminAccessFlags });
 
-  // Create special 6-digit numeric login code for Telegram Bot Auth
-  app.post("/api/auth/telegram-code/create", tgCodeCreateLimiter, enforceAuthIpLockdown("store_auth"), async (req, res) => {
+  // Create special 6-digit numeric login or account-link code for Telegram Bot Auth
+  app.post("/api/auth/telegram-code/create", tgCodeCreateLimiter, enforceAuthIpLockdown("store_auth"), optionalAuth, async (req: AuthenticatedRequest, res) => {
     try {
       await tryAutoSetupWebhook(req);
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
@@ -1654,6 +1654,21 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       const phone =
         typeof req.body?.phone === "string" ? req.body.phone.trim().slice(0, 32) : null;
       const db = getDb();
+
+      // If the caller is already signed in (e.g. via Wentric ID) without a linked Telegram account,
+      // store linkUserId so the bot binds Telegram to this SAME profile instead of creating a duplicate.
+      let linkUserId: number | null = null;
+      if (req.auth?.userId && req.auth.userId > 0) {
+        const callerRows = await db
+          .select({ id: users.id, telegramId: users.telegramId, isBlocked: users.isBlocked })
+          .from(users)
+          .where(eq(users.id, req.auth.userId))
+          .limit(1);
+        const caller = callerRows[0];
+        if (caller && !caller.isBlocked && !caller.telegramId) {
+          linkUserId = caller.id;
+        }
+      }
 
       // Prune expired sessions so 6-digit codes stay clean and collision-free
       await db
@@ -1683,6 +1698,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       await db.insert(telegramAuthSessions).values({
         code,
         sessionToken,
+        linkUserId,
         phone: phone || null,
         status: "pending",
         expiresAt,
@@ -1737,12 +1753,26 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
         return res.json({ status: "expired" });
       }
 
-      if (authRow.status === "verified" && authRow.telegramId) {
-        const userRows = await db
-          .select()
-          .from(users)
-          .where(eq(users.telegramId, authRow.telegramId))
-          .limit(1);
+      if (authRow.status === "conflict") {
+        return res.json({
+          status: "conflict",
+          error:
+            "Bu Telegram akkaunti allaqachon boshqa SweetMarket hisobiga ulangan. Xavfsizlik uchun avtomatik birlashtirilmadi.",
+        });
+      }
+
+      if (authRow.status === "verified" && (authRow.linkUserId || authRow.telegramId)) {
+        const userRows = authRow.linkUserId
+          ? await db
+              .select()
+              .from(users)
+              .where(eq(users.id, authRow.linkUserId))
+              .limit(1)
+          : await db
+              .select()
+              .from(users)
+              .where(eq(users.telegramId, authRow.telegramId!))
+              .limit(1);
 
         if (userRows.length > 0) {
           const user = userRows[0];
@@ -1759,6 +1789,7 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
           setSessionCookie(res, USER_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
           return res.json({
             status: "verified",
+            linked: Boolean(authRow.linkUserId),
             token,
             user: sanitizeUser(user),
             canAccessAdmin: flags.canAccessAdmin,

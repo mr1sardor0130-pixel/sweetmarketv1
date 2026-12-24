@@ -67,12 +67,13 @@ export const telegramAuthSessions = pgTable("telegram_auth_sessions", {
   id: serial("id").primaryKey(),
   code: text("code").notNull().unique(),
   sessionToken: text("session_token").notNull().unique(),
+  linkUserId: integer("link_user_id"),
   phone: text("phone"),
   telegramId: text("telegram_id"),
   telegramUsername: text("telegram_username"),
   firstName: text("first_name"),
   photoUrl: text("photo_url"),
-  status: text("status").notNull().default("pending"), // pending | verified | expired
+  status: text("status").notNull().default("pending"), // pending | verified | conflict | expired
   expiresAt: timestamp("expires_at").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });

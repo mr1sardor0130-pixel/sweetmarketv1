@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import {
   ensureDatabaseReady,
   ensureTeamSchema,
@@ -8,9 +8,16 @@ import {
   isDatabaseConfigured,
 } from "../db/index.ts";
 import {
+  aiCakes,
   auditLogs,
+  birthdayReminders,
+  cartItems,
+  favorites,
+  orders,
   partnerTelegramSessions,
   restaurants,
+  reviews,
+  supportThreads,
   teamAuthSessions,
   teamMembers,
   telegramAuthSessions,
@@ -257,6 +264,43 @@ export async function upsertTelegramUser(tgUser: VerifiedTelegramUser, phone?: s
   return inserted[0];
 }
 
+async function isEmptyTelegramGhostUser(
+  db: ReturnType<typeof getDb>,
+  candidate: typeof users.$inferSelect
+): Promise<boolean> {
+  try {
+    if (
+      candidate.wentricId ||
+      candidate.isMasterAdmin ||
+      candidate.role !== "customer" ||
+      (candidate.bonusCoins || 0) > 0
+    ) {
+      return false;
+    }
+    const [o, a, r, f, c, b, s] = await Promise.all([
+      db.select({ id: orders.id }).from(orders).where(eq(orders.userId, candidate.id)).limit(1),
+      db.select({ id: aiCakes.id }).from(aiCakes).where(eq(aiCakes.userId, candidate.id)).limit(1),
+      db.select({ id: reviews.id }).from(reviews).where(eq(reviews.userId, candidate.id)).limit(1),
+      db.select({ id: favorites.id }).from(favorites).where(eq(favorites.userId, candidate.id)).limit(1),
+      db.select({ id: cartItems.id }).from(cartItems).where(eq(cartItems.userId, candidate.id)).limit(1),
+      db.select({ id: birthdayReminders.id }).from(birthdayReminders).where(eq(birthdayReminders.userId, candidate.id)).limit(1),
+      db.select({ id: supportThreads.id }).from(supportThreads).where(eq(supportThreads.userId, candidate.id)).limit(1),
+    ]);
+    return (
+      o.length === 0 &&
+      a.length === 0 &&
+      r.length === 0 &&
+      f.length === 0 &&
+      c.length === 0 &&
+      b.length === 0 &&
+      s.length === 0
+    );
+  } catch {
+    // Fail closed — never delete or overwrite if check fails
+    return false;
+  }
+}
+
 export async function verifyCodeSessionFromBot(
   codeOrToken: string,
   tgUser: VerifiedTelegramUser,
@@ -283,6 +327,90 @@ export async function verifyCodeSessionFromBot(
     return null;
   }
 
+  // Unified account linking mode (Wentric ID -> Telegram on ONE shared user row)
+  if (session.linkUserId && session.linkUserId > 0) {
+    const targetRows = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, session.linkUserId))
+      .limit(1);
+    const targetUser = targetRows[0];
+
+    if (targetUser && !targetUser.isBlocked) {
+      if (targetUser.telegramId && targetUser.telegramId !== tgUser.id) {
+        await db
+          .update(telegramAuthSessions)
+          .set({ status: "conflict" })
+          .where(eq(telegramAuthSessions.id, session.id));
+        return {
+          session,
+          conflict: true as const,
+          error: "Bu SweetMarket hisobiga allaqachon boshqa Telegram akkaunti ulangan.",
+        };
+      }
+
+      if (!targetUser.telegramId) {
+        const otherRows = await db
+          .select()
+          .from(users)
+          .where(and(eq(users.telegramId, tgUser.id), ne(users.id, targetUser.id)))
+          .limit(1);
+        if (otherRows.length > 0) {
+          const other = otherRows[0];
+          const isGhost = await isEmptyTelegramGhostUser(db, other);
+          if (!isGhost) {
+            await db
+              .update(telegramAuthSessions)
+              .set({ status: "conflict" })
+              .where(eq(telegramAuthSessions.id, session.id));
+            return {
+              session,
+              conflict: true as const,
+              error:
+                "Bu Telegram akkaunti allaqachon boshqa SweetMarket hisobiga (buyurtmalar yoki Wentric ID bilan) ulangan. Xavfsizlik uchun avtomatik birlashtirilmadi.",
+            };
+          }
+          // Safely remove empty ghost row created solely by opening /start in the bot
+          await db
+            .delete(users)
+            .where(and(eq(users.id, other.id), isNull(users.wentricId)));
+        }
+      }
+
+      const nextPhone = phone || session.phone || targetUser.phone || null;
+      const updatedRows = await db
+        .update(users)
+        .set({
+          telegramId: tgUser.id,
+          telegramUsername: tgUser.username ?? targetUser.telegramUsername ?? null,
+          phone: nextPhone,
+          firstName:
+            targetUser.firstName && targetUser.firstName !== "Mehmon"
+              ? targetUser.firstName
+              : tgUser.firstName,
+          lastName: targetUser.lastName ?? tgUser.lastName ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, targetUser.id))
+        .returning();
+      const linkedUser = updatedRows[0] || targetUser;
+
+      await db
+        .update(telegramAuthSessions)
+        .set({
+          status: "verified",
+          telegramId: tgUser.id,
+          telegramUsername: tgUser.username ?? null,
+          firstName: tgUser.firstName,
+          photoUrl: linkedUser.photoUrl ?? null,
+          phone: linkedUser.phone ?? null,
+        })
+        .where(eq(telegramAuthSessions.id, session.id));
+
+      return { session, user: linkedUser, linked: true as const, conflict: false as const };
+    }
+  }
+
   const user = await upsertTelegramUser(tgUser, phone || session.phone);
   if (user.isBlocked) {
     return null;
@@ -300,7 +428,7 @@ export async function verifyCodeSessionFromBot(
     })
     .where(eq(telegramAuthSessions.id, session.id));
 
-  return { session, user };
+  return { session, user, linked: false as const, conflict: false as const };
 }
 
 export async function verifyPartnerSessionFromBot(
@@ -500,22 +628,29 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
   // 2a. Contact shared (Telegram phone linking, onboarding contact link, or checkout phone step)
   if (message.contact && String(message.contact.user_id || "") === tgUser.id) {
     const sharedPhone = String(message.contact.phone_number || "").trim();
-    const updatedUser = await upsertTelegramUser(tgUser, sharedPhone);
     const state = await getBotState(tgUser.id);
 
     if (state.mode === "contact_link" && typeof state.draftJson?.code === "string") {
-      await verifyCodeSessionFromBot(state.draftJson.code, tgUser, sharedPhone);
+      const linkResult = await verifyCodeSessionFromBot(state.draftJson.code, tgUser, sharedPhone);
       await clearBotState(tgUser.id);
+      if (linkResult && linkResult.conflict) {
+        await sendTelegramMessage(chatId, `⚠️ ${escapeTelegramHtml(linkResult.error)}`, {
+          reply_markup: { remove_keyboard: true },
+        });
+        return { handled: true, action: "contact_link_conflict" };
+      }
       await sendTelegramMessage(
         chatId,
         `✅ Telefon raqamingiz (<b>${escapeTelegramHtml(
           sharedPhone
-        )}</b>) Telegram Contact orqali ilovaga ulandi! Endi sahifaga qaytishingiz mumkin.`,
+        )}</b>) Telegram Contact orqali hisobingizga ulandi! Endi sahifaga qaytishingiz mumkin.`,
         { reply_markup: { remove_keyboard: true } }
       );
       await sendTelegramMessage(chatId, "🎂 Ilovani ochish:", { reply_markup: webAppMarkup });
       return { handled: true, action: "contact_linked_session" };
     }
+
+    const updatedUser = await upsertTelegramUser(tgUser, sharedPhone);
 
     await sendTelegramMessage(
       chatId,
@@ -824,16 +959,24 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     if (arg.startsWith("auth_")) {
       const code = arg.slice(5).trim();
       const verified = await verifyCodeSessionFromBot(code, tgUser);
-      if (verified) {
+      if (verified && verified.conflict) {
+        await sendTelegramMessage(chatId, `⚠️ ${escapeTelegramHtml(verified.error)}`, {
+          reply_markup: webAppMarkup,
+        });
+        return { handled: true, action: "auth_conflict" };
+      }
+      if (verified && !verified.conflict) {
         await sendTelegramMessage(
           chatId,
-          `🎉 <b>SweetMarket hisobingiz tasdiqlandi!</b>\n\nSalom, ${escapeTelegramHtml(
-            tgUser.firstName
-          )}! Endi brauzerda avtomatik kirishingiz yoki quyidagi tugmalar orqali botda davom etishingiz mumkin.`,
+          verified.linked
+            ? `✅ <b>Telegram hisobingiz Wentric ID profilingizga muvaffaqiyatli ulandi!</b>\n\nEndi ikkala usul ham bitta hisobingizda ishlaydi. Brauzer sahifasiga qaytishingiz mumkin.`
+            : `🎉 <b>SweetMarket hisobingiz tasdiqlandi!</b>\n\nSalom, ${escapeTelegramHtml(
+                tgUser.firstName
+              )}! Endi brauzerda avtomatik kirishingiz yoki quyidagi tugmalar orqali botda davom etishingiz mumkin.`,
           { reply_markup: webAppMarkup }
         );
         await sendMainHub({ chatId, user: verified.user, publicOrigin });
-        return { handled: true, action: "auth_verified" };
+        return { handled: true, action: verified.linked ? "auth_linked" : "auth_verified" };
       }
       await sendTelegramMessage(
         chatId,
@@ -890,13 +1033,21 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
   // 2e. 6-digit login/partner code sent directly when user is idle
   if (/^\d{6}$/.test(text)) {
     const verified = await verifyCodeSessionFromBot(text, tgUser);
-    if (verified) {
+    if (verified && verified.conflict) {
+      await sendTelegramMessage(chatId, `⚠️ ${escapeTelegramHtml(verified.error)}`, {
+        reply_markup: webAppMarkup,
+      });
+      return { handled: true, action: "code_conflict" };
+    }
+    if (verified && !verified.conflict) {
       await sendTelegramMessage(
         chatId,
-        `✅ <b>Kod (${text}) tasdiqlandi!</b>\n\nSweetMarket saytida hisobingizga kirdingiz.`,
+        verified.linked
+          ? `✅ <b>Kod (${text}) tasdiqlandi!</b>\n\nTelegram hisobingiz mavjud Wentric ID profilingizga muvaffaqiyatli ulandi.`
+          : `✅ <b>Kod (${text}) tasdiqlandi!</b>\n\nSweetMarket saytida hisobingizga kirdingiz.`,
         { reply_markup: webAppMarkup }
       );
-      return { handled: true, action: "code_verified" };
+      return { handled: true, action: verified.linked ? "code_linked" : "code_verified" };
     }
 
     const partnerResult = await verifyPartnerSessionFromBot(text, tgUser);

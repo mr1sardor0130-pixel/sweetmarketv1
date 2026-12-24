@@ -2290,6 +2290,15 @@ export default function App() {
         );
         if (!res.ok) return;
         const data = await res.json();
+        if (data.status === "conflict") {
+          setShowTelegramAuthModal(false);
+          setTelegramAuthSession(null);
+          showToastMsg(
+            data.error ||
+              "Bu Telegram akkaunti allaqachon boshqa SweetMarket hisobiga ulangan."
+          );
+          return;
+        }
         if (data.status === "verified" && data.token && data.user) {
           applyAuthenticatedUser(data.user, data.token);
           setCanAccessAdmin(Boolean(data.canAccessAdmin));
@@ -2297,7 +2306,11 @@ export default function App() {
           setIsMasterAdmin(Boolean(data.isMasterAdmin));
           setShowTelegramAuthModal(false);
           setTelegramAuthSession(null);
-          showToastMsg("Telegram orqali muvaffaqiyatli kirdingiz!");
+          showToastMsg(
+            data.linked
+              ? "Telegram akkauntingiz Wentric hisobingizga ulandi!"
+              : "Telegram orqali muvaffaqiyatli kirdingiz!"
+          );
           await fetchBootstrap(data.token);
         }
       } catch {
@@ -2319,6 +2332,14 @@ export default function App() {
         );
         if (!res.ok) return;
         const data = await res.json();
+        if (data.status === "conflict") {
+          setTelegramContactSession(null);
+          showToastMsg(
+            data.error ||
+              "Bu Telegram akkaunti allaqachon boshqa SweetMarket hisobiga ulangan."
+          );
+          return;
+        }
         if (data.status === "verified" && data.token && data.user) {
           applyAuthenticatedUser(data.user, data.token);
           setCanAccessAdmin(Boolean(data.canAccessAdmin));
@@ -2340,9 +2361,16 @@ export default function App() {
   const startTelegramAuthCode = async () => {
     setIsCreatingAuthCode(true);
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      };
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
+      }
       const res = await fetch("/api/auth/telegram-code/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+        headers,
         credentials: "include",
         body: JSON.stringify({ phone: telegramAuthPhoneInput }),
       });
@@ -2367,9 +2395,16 @@ export default function App() {
   const startTelegramContactLink = async () => {
     setIsCreatingContactLink(true);
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      };
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
+      }
       const res = await fetch("/api/auth/telegram-code/create", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+        headers,
         credentials: "include",
         body: JSON.stringify({ purpose: "contact" }),
       });

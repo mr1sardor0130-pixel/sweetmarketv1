@@ -267,6 +267,13 @@ function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): strin
       <div class="logo"><img src="/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg" alt="Wentric" /></div>
       <p style="margin:0 0 6px;font-size:15px;font-weight:700;letter-spacing:-0.01em;">Wentric ID</p>
       <p style="margin:0;font-size:13px;font-weight:500;color:#52525B;line-height:1.5;">${statusText}</p>
+      ${
+        success
+          ? ""
+          : `<div style="margin-top:18px;display:flex;gap:8px;justify-content:center;">
+              <button type="button" onclick="if(window.opener){window.close();}else{window.location.href='/';}" style="background:#0A0A0C;color:#fff;border:none;border-radius:12px;padding:10px 18px;font-size:12.5px;font-weight:700;cursor:pointer;">Bosh sahifaga qaytish</button>
+            </div>`
+      }
     </div>
     <script>
       (function () {
