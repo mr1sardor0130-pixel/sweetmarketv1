@@ -65,9 +65,17 @@ function getWentricConfig() {
 }
 
 function getAppUrl(): string {
-  const raw = String(process.env["APP_URL"] || "").trim();
-  if (raw && raw !== "MY_APP_URL" && /^https?:\/\//i.test(raw)) {
-    return raw.replace(/\/+$/, "");
+  const vercelProd = String(process.env["VERCEL_PROJECT_PRODUCTION_URL"] || "").trim();
+  const vercelPreview = String(process.env["VERCEL_URL"] || "").trim();
+  const candidates = [
+    String(process.env["APP_URL"] || "").trim(),
+    vercelProd ? (vercelProd.startsWith("http") ? vercelProd : `https://${vercelProd}`) : "",
+    vercelPreview ? (vercelPreview.startsWith("http") ? vercelPreview : `https://${vercelPreview}`) : "",
+  ];
+  for (const raw of candidates) {
+    if (raw && raw !== "MY_APP_URL" && /^https?:\/\//i.test(raw)) {
+      return raw.replace(/\/+$/, "");
+    }
   }
   return "http://localhost:3000";
 }
@@ -226,14 +234,15 @@ export function registerWentricOAuthRoutes(
     const { state, nonce } = createOAuthState();
     setStateCookie(res, nonce, _req);
 
+    const redirectUri = getRedirectUri();
     const params = new URLSearchParams({
       client_id: cfg.clientId,
-      redirect_uri: getRedirectUri(),
+      redirect_uri: redirectUri,
       response_type: "code",
       scope: cfg.scope,
       state,
     });
-    res.json({ url: `${cfg.authUrl}?${params.toString()}` });
+    res.json({ url: `${cfg.authUrl}?${params.toString()}`, redirectUri });
   });
 
   // 2. OAuth callback — exchange authorization code server-side, fetch profile, issue SweetMarket session cookie
@@ -446,14 +455,24 @@ export function registerWentricOAuthRoutes(
     const payload = rawToken ? verifySessionToken(rawToken) : null;
 
     if (!payload?.userId) {
-      res.json({ configured: cfg.configured, connected: false, user: null });
+      res.json({
+        configured: cfg.configured,
+        connected: false,
+        user: null,
+        redirectUri: getRedirectUri(),
+      });
       return;
     }
 
     try {
       const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
       if (!dbReady) {
-        res.json({ configured: cfg.configured, connected: false, user: null });
+        res.json({
+          configured: cfg.configured,
+          connected: false,
+          user: null,
+          redirectUri: getRedirectUri(),
+        });
         return;
       }
       const rows = await getDb()
@@ -463,7 +482,12 @@ export function registerWentricOAuthRoutes(
         .limit(1);
       const user = rows[0];
       if (!user || user.isBlocked) {
-        res.json({ configured: cfg.configured, connected: false, user: null });
+        res.json({
+          configured: cfg.configured,
+          connected: false,
+          user: null,
+          redirectUri: getRedirectUri(),
+        });
         return;
       }
       const flags = deps.getAdminAccessFlags(user);
@@ -471,12 +495,18 @@ export function registerWentricOAuthRoutes(
         configured: cfg.configured,
         connected: Boolean(user.wentricId),
         user: deps.sanitizeUser(user),
+        redirectUri: getRedirectUri(),
         canAccessAdmin: flags.canAccessAdmin,
         canAccessMarketing: flags.canAccessMarketing,
         isMasterAdmin: flags.isMasterAdmin,
       });
     } catch {
-      res.json({ configured: cfg.configured, connected: false, user: null });
+      res.json({
+        configured: cfg.configured,
+        connected: false,
+        user: null,
+        redirectUri: getRedirectUri(),
+      });
     }
   });
 }

@@ -7,6 +7,8 @@
   },
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/auth/callback", "destination": "/api/index" },
+    { "source": "/auth/callback/", "destination": "/api/index" },
     { "source": "/sitemap.xml", "destination": "/api/index" },
     { "source": "/robots.txt", "destination": "/api/index" },
     { "source": "/robot.txt", "destination": "/api/index" },
