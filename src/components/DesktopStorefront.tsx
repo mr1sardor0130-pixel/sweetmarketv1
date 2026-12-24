@@ -3884,6 +3884,13 @@ export default function DesktopStorefront(props: DesktopStorefrontProps) {
                         src={userAvatar}
                         alt={userName}
                         referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const img = e.currentTarget;
+                          if (!img.dataset.fallbackApplied) {
+                            img.dataset.fallbackApplied = "1";
+                            img.src = "/src/assets/images/product_cake_birthday_1796101392891.jpg";
+                          }
+                        }}
                         className="w-20 h-20 rounded-2xl object-cover border border-[#E0D2C1]"
                       />
                       <button

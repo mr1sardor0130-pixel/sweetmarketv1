@@ -9,6 +9,8 @@ import {
   parseCookies,
   verifySessionToken,
 } from "../lib/auth.ts";
+import { isBlobConfigured, isValidBinarySignature, uploadImageToBlob } from "../lib/blob.ts";
+import { isSafeExternalHttpsUrl } from "../lib/security.ts";
 
 const STATE_COOKIE_NAME = "wentric_oauth_state";
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -292,12 +294,16 @@ function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): strin
 </html>`;
 }
 
-function sanitizeSafeAvatarUrl(raw: unknown): string | null {
+function resolveSafeAvatarSource(raw: unknown, baseUrl: string): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 1000) return null;
+  if (!trimmed || trimmed.length > 7_000_000) return null;
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.length > 1000) return null;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(trimmed, baseUrl);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
       return parsed.toString();
     }
@@ -305,6 +311,89 @@ function sanitizeSafeAvatarUrl(raw: unknown): string | null {
     return null;
   }
   return null;
+}
+
+const MAX_AVATAR_IMPORT_BYTES = 4 * 1024 * 1024;
+const ALLOWED_AVATAR_MIMES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+
+async function importWentricAvatarPermanently(
+  rawAvatar: unknown,
+  baseUrl: string
+): Promise<string | null> {
+  const source = resolveSafeAvatarSource(rawAvatar, baseUrl);
+  if (!source) return null;
+
+  // Handle inline data URI avatar if Wentric returns base64
+  if (source.startsWith("data:")) {
+    if (!isBlobConfigured()) return null;
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,(.+)$/i.exec(source);
+    if (!match) return null;
+    try {
+      const mime = match[1].toLowerCase();
+      const uploaded = await uploadImageToBlob({
+        dataBase64: match[2],
+        contentType: mime,
+        originalName: "wentric-avatar",
+        purpose: "avatar",
+      });
+      return uploaded.url;
+    } catch {
+      return null;
+    }
+  }
+
+  // If Blob isn't configured, store the safe external URL directly
+  if (!isBlobConfigured()) {
+    return source;
+  }
+
+  // SSRF-safe server-side download & permanent re-host into SweetMarket Blob storage
+  if (!isSafeExternalHttpsUrl(source)) {
+    return source;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(source, {
+      method: "GET",
+      redirect: "follow",
+      signal: controller.signal,
+      headers: { Accept: "image/jpeg,image/png,image/webp,image/gif,*/*;q=0.5" },
+    });
+    if (!resp.ok) return source;
+    if (resp.url && !isSafeExternalHttpsUrl(resp.url)) return source;
+
+    const rawMime = (resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const mime = ALLOWED_AVATAR_MIMES.has(rawMime) ? rawMime : "";
+    if (!mime) return source;
+
+    const contentLength = Number(resp.headers.get("content-length") || "0");
+    if (contentLength > MAX_AVATAR_IMPORT_BYTES) return source;
+
+    const arrBuf = await resp.arrayBuffer();
+    if (!arrBuf.byteLength || arrBuf.byteLength > MAX_AVATAR_IMPORT_BYTES) return source;
+    const buffer = Buffer.from(arrBuf);
+    if (!isValidBinarySignature(buffer, mime)) return source;
+
+    const uploaded = await uploadImageToBlob({
+      dataBase64: buffer.toString("base64"),
+      contentType: mime,
+      originalName: "wentric-avatar",
+      purpose: "avatar",
+    });
+    return uploaded.url;
+  } catch {
+    return source;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function normalizeNumericWentricCode(raw: unknown): string | null {
@@ -506,14 +595,14 @@ export function registerWentricOAuthRoutes(
       const lastName = lastNameRaw ? lastNameRaw.slice(0, 60) : null;
       const emailRaw = String(profile["email"] || "").trim().toLowerCase();
       const email = emailRaw && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw.slice(0, 160) : null;
-      const photoUrl = sanitizeSafeAvatarUrl(
+      const rawAvatarCandidate =
         profile["picture"] ??
-          profile["avatar_url"] ??
-          profile["avatarUrl"] ??
-          profile["avatar"] ??
-          profile["photo_url"] ??
-          profile["photoUrl"]
-      );
+        profile["avatar_url"] ??
+        profile["avatarUrl"] ??
+        profile["avatar"] ??
+        profile["photo_url"] ??
+        profile["photoUrl"];
+      const resolvedExternalAvatar = resolveSafeAvatarSource(rawAvatarCandidate, cfg.userInfoUrl);
 
       const db = getDb();
       const existingByWentric = await db
@@ -524,7 +613,26 @@ export function registerWentricOAuthRoutes(
 
       let userRecord = existingByWentric[0] || null;
 
+      // Helper: import permanently into Vercel Blob when user has no permanent SweetMarket Blob avatar yet
+      const pickNextAvatar = async (existingAvatar: string | null | undefined): Promise<string | null> => {
+        if (!resolvedExternalAvatar) return existingAvatar ?? null;
+        const alreadySweetMarketBlob = Boolean(
+          existingAvatar && existingAvatar.includes("blob.vercel-storage.com")
+        );
+        // Preserve a permanent SweetMarket Blob avatar if the user already has one;
+        // otherwise permanently import Wentric's avatar into SweetMarket Blob storage.
+        if (alreadySweetMarketBlob) {
+          return existingAvatar!;
+        }
+        if (existingAvatar && existingAvatar === resolvedExternalAvatar) {
+          return existingAvatar;
+        }
+        const imported = await importWentricAvatarPermanently(rawAvatarCandidate, cfg.userInfoUrl);
+        return imported ?? existingAvatar ?? null;
+      };
+
       if (userRecord) {
+        const nextPhotoUrl = await pickNextAvatar(userRecord.photoUrl);
         const updated = await db
           .update(users)
           .set({
@@ -532,7 +640,7 @@ export function registerWentricOAuthRoutes(
             lastName: lastName ?? userRecord.lastName,
             email: email ?? userRecord.email,
             wentricCode: wentricCode ?? userRecord.wentricCode,
-            photoUrl: photoUrl ?? userRecord.photoUrl,
+            photoUrl: nextPhotoUrl,
             updatedAt: new Date(),
           })
           .where(eq(users.id, userRecord.id))
@@ -550,6 +658,7 @@ export function registerWentricOAuthRoutes(
             .limit(1);
           const currentUser = currentRows[0];
           if (currentUser && !currentUser.wentricId && !currentUser.isBlocked) {
+            const nextPhotoUrl = await pickNextAvatar(currentUser.photoUrl);
             const linked = await db
               .update(users)
               .set({
@@ -561,7 +670,7 @@ export function registerWentricOAuthRoutes(
                     ? currentUser.firstName
                     : firstName,
                 lastName: currentUser.lastName ?? lastName,
-                photoUrl: currentUser.photoUrl ?? photoUrl,
+                photoUrl: nextPhotoUrl,
                 updatedAt: new Date(),
               })
               .where(eq(users.id, currentUser.id))
@@ -572,6 +681,10 @@ export function registerWentricOAuthRoutes(
       }
 
       if (!userRecord) {
+        const importedPhotoUrl = await importWentricAvatarPermanently(
+          rawAvatarCandidate,
+          cfg.userInfoUrl
+        );
         const inserted = await db
           .insert(users)
           .values({
@@ -580,7 +693,7 @@ export function registerWentricOAuthRoutes(
             firstName,
             lastName,
             email,
-            photoUrl,
+            photoUrl: importedPhotoUrl,
             bonusCoins: 0,
             role: "customer",
           })

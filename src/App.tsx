@@ -4116,6 +4116,7 @@ export default function App() {
     setTelegramUsername(null);
     setUserEmail(null);
     setUserName("Mehmon");
+    setUserAvatar(DEFAULT_FOOD_IMAGE);
     setUserPhone("Kiritilmagan");
     setDeliveryPhone("");
     setUserBirthDate("");
@@ -8252,7 +8253,19 @@ export default function App() {
                   <div className="flex items-center space-x-3.5 min-w-0">
                     <div className="relative w-16 h-16 shrink-0">
                       <div className="w-16 h-16 rounded-2xl overflow-hidden border-2 border-white shadow-md">
-                        <img src={userAvatar} alt={userName} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                        <img
+                          src={userAvatar}
+                          alt={userName}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            const img = e.currentTarget;
+                            if (!img.dataset.fallbackApplied) {
+                              img.dataset.fallbackApplied = "1";
+                              img.src = DEFAULT_FOOD_IMAGE;
+                            }
+                          }}
+                          className="w-full h-full object-cover"
+                        />
                       </div>
                       <button
                         type="button"
