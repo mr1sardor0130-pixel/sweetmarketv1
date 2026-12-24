@@ -414,6 +414,9 @@ export default function AdminPanel({
 
   const [newCategoryName, setNewCategoryName] = useState("");
   const [customerSearch, setCustomerSearch] = useState("");
+  const [customerAuthFilter, setCustomerAuthFilter] = useState<
+    "all" | "both" | "wentric" | "telegram" | "staff" | "guest"
+  >("all");
   const [selectedCustomer, setSelectedCustomer] = useState<any | null>(null);
   const [custBonusInput, setCustBonusInput] = useState("0");
   const [custRoleInput, setCustRoleInput] = useState("customer");
@@ -1634,17 +1637,71 @@ export default function AdminPanel({
     });
   }, [products, productCategoryFilter, productStatusFilter, productSearch]);
 
+  const getCustomerAuthType = (
+    c: any
+  ): "both" | "wentric" | "telegram" | "staff" | "guest" => {
+    if (
+      c?.authType === "both" ||
+      c?.authType === "wentric" ||
+      c?.authType === "telegram" ||
+      c?.authType === "staff" ||
+      c?.authType === "guest"
+    ) {
+      return c.authType;
+    }
+    const hasWentric = Boolean(c?.wentricId);
+    const hasTelegram = Boolean(c?.telegramId);
+    const hasStaff = Boolean(c?.staffUsername);
+    if (hasWentric && hasTelegram) return "both";
+    if (hasWentric) return "wentric";
+    if (hasTelegram) return "telegram";
+    if (hasStaff) return "staff";
+    return "guest";
+  };
+
+  const formatCustomerAuthLabel = (authType: string) => {
+    if (authType === "both") return "Wentric + Telegram";
+    if (authType === "wentric") return "Wentric ID";
+    if (authType === "telegram") return "Telegram";
+    if (authType === "staff") return "Xodim (Login/Parol)";
+    return "Mehmon / Veb";
+  };
+
+  const formatWentricCodeCompact = (raw?: string | null) => {
+    const digits = String(raw || "").replace(/\D/g, "");
+    if (digits.length === 9) {
+      return `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6, 9)}`;
+    }
+    return digits || null;
+  };
+
+  const customerAuthSummary = useMemo(() => {
+    const counts = { total: customers.length, both: 0, wentric: 0, telegram: 0, staff: 0, guest: 0 };
+    for (const c of customers) {
+      counts[getCustomerAuthType(c)] += 1;
+    }
+    return counts;
+  }, [customers]);
+
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.toLowerCase().trim();
-    return customers.filter(
-      (c) =>
-        !q ||
+    return customers.filter((c) => {
+      const authType = getCustomerAuthType(c);
+      if (customerAuthFilter !== "all" && authType !== customerAuthFilter) return false;
+      if (!q) return true;
+      return (
         String(c.firstName || "").toLowerCase().includes(q) ||
+        String(c.lastName || "").toLowerCase().includes(q) ||
+        String(c.email || "").toLowerCase().includes(q) ||
+        String(c.wentricCode || "").toLowerCase().includes(q) ||
+        String(c.wentricId || "").toLowerCase().includes(q) ||
         String(c.telegramUsername || "").toLowerCase().includes(q) ||
+        String(c.telegramId || "").toLowerCase().includes(q) ||
         String(c.phone || "").toLowerCase().includes(q) ||
         String(c.address || "").toLowerCase().includes(q)
-    );
-  }, [customers, customerSearch]);
+      );
+    });
+  }, [customers, customerSearch, customerAuthFilter]);
 
   // Auth Gate Screen (Admin Telegram ID + Env Passcode / Password + optional TOTP 2FA)
   if (!isAuthenticated) {
@@ -3970,76 +4027,141 @@ export default function AdminPanel({
           {/* 4. CUSTOMERS CRM SECTION */}
           {section === "customers" && (
             <div className="space-y-4">
-              <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="relative flex-1 min-w-[220px] max-w-sm">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={customerSearch}
-                    onChange={(e) => setCustomerSearch(e.target.value)}
-                    placeholder="Ism, @username, telefon qidirish..."
-                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
-                  />
+              <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="relative flex-1 min-w-[220px] max-w-sm">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={customerSearch}
+                      onChange={(e) => setCustomerSearch(e.target.value)}
+                      placeholder="Ism, email, 9 xonali Wentric ID, @username, telefon..."
+                      className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      Jami: {filteredCustomers.length} ta mijoz
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadProfessionalCsv({
+                          filename: `sweetmarket-mijozlar-${new Date().toISOString().slice(0, 10)}.csv`,
+                          title: "SWEETMARKET — MIJOZLAR VA FOYDALANUVCHILAR REESTRI",
+                          organization: "SweetMarket Admin CRM",
+                          filterSummary:
+                            customerSearch.trim() || customerAuthFilter !== "all"
+                              ? `Filtr: ${formatCustomerAuthLabel(customerAuthFilter)}${customerSearch.trim() ? ` · "${customerSearch.trim()}"` : ""}`
+                              : "Barcha ro'yxatdan o'tgan foydalanuvchilar",
+                          columns: [
+                            { header: "Mijoz ID", type: "integer", value: (c) => c.id },
+                            {
+                              header: "F.I.Sh",
+                              type: "text",
+                              value: (c) => `${c.firstName || ""} ${c.lastName || ""}`.trim(),
+                            },
+                            {
+                              header: "Auth turi",
+                              type: "text",
+                              value: (c) => formatCustomerAuthLabel(getCustomerAuthType(c)),
+                            },
+                            { header: "Email", type: "text", value: (c) => c.email || "-" },
+                            {
+                              header: "Wentric ID",
+                              type: "code",
+                              value: (c) => formatWentricCodeCompact(c.wentricCode) || c.wentricId || "-",
+                            },
+                            {
+                              header: "Telegram",
+                              type: "text",
+                              value: (c) => (c.telegramUsername ? `@${c.telegramUsername}` : "-"),
+                            },
+                            { header: "Telegram ID", type: "code", value: (c) => c.telegramId || "-" },
+                            { header: "Telefon", type: "phone", value: (c) => c.phone },
+                            { header: "Manzil", type: "text", value: (c) => c.address || "-" },
+                            { header: "Rol", type: "text", value: (c) => formatUserRoleUz(c.role) },
+                            {
+                              header: "Buyurtmalar (ta)",
+                              type: "integer",
+                              sum: true,
+                              value: (c) => Number(c.ordersCount || 0),
+                            },
+                            {
+                              header: "Jami Xarid (so'm)",
+                              type: "currency",
+                              sum: true,
+                              value: (c) => Number(c.totalSpent || 0),
+                            },
+                            {
+                              header: "Bonus Balansi (so'm)",
+                              type: "currency",
+                              sum: true,
+                              value: (c) => Number(c.bonusCoins || 0),
+                            },
+                            { header: "Ro'yxatdan o'tgan sana", type: "date", value: (c) => c.createdAt },
+                          ],
+                          rows: filteredCustomers,
+                        });
+                        showToast("Mijozlar bazasi professional CSV fayliga eksport qilindi");
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>CSV Eksport</span>
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-slate-500 tabular-nums">
-                    Jami: {filteredCustomers.length} ta mijoz
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      downloadProfessionalCsv({
-                        filename: `sweetmarket-mijozlar-${new Date().toISOString().slice(0, 10)}.csv`,
-                        title: "SWEETMARKET — MIJOZLAR VA FOYDALANUVCHILAR REESTRI",
-                        organization: "SweetMarket Admin CRM",
-                        filterSummary: customerSearch.trim()
-                          ? `Qidiruv: "${customerSearch.trim()}"`
-                          : "Barcha ro'yxatdan o'tgan foydalanuvchilar",
-                        columns: [
-                          { header: "Mijoz ID", type: "integer", value: (c) => c.id },
-                          {
-                            header: "F.I.Sh",
-                            type: "text",
-                            value: (c) => `${c.firstName || ""} ${c.lastName || ""}`.trim(),
-                          },
-                          {
-                            header: "Telegram",
-                            type: "text",
-                            value: (c) => (c.telegramUsername ? `@${c.telegramUsername}` : "-"),
-                          },
-                          { header: "Telegram ID", type: "code", value: (c) => c.telegramId || "-" },
-                          { header: "Telefon", type: "phone", value: (c) => c.phone },
-                          { header: "Manzil", type: "text", value: (c) => c.address || "-" },
-                          { header: "Rol", type: "text", value: (c) => formatUserRoleUz(c.role) },
-                          {
-                            header: "Buyurtmalar (ta)",
-                            type: "integer",
-                            sum: true,
-                            value: (c) => Number(c.ordersCount || 0),
-                          },
-                          {
-                            header: "Jami Xarid (so'm)",
-                            type: "currency",
-                            sum: true,
-                            value: (c) => Number(c.totalSpent || 0),
-                          },
-                          {
-                            header: "Bonus Balansi (so'm)",
-                            type: "currency",
-                            sum: true,
-                            value: (c) => Number(c.bonusCoins || 0),
-                          },
-                          { header: "Ro'yxatdan o'tgan sana", type: "date", value: (c) => c.createdAt },
-                        ],
-                        rows: filteredCustomers,
-                      });
-                      showToast("Mijozlar bazasi professional CSV fayliga eksport qilindi");
-                    }}
-                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>CSV Eksport</span>
-                  </button>
+
+                {/* Auth provider filter bar */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                  {(
+                    [
+                      { key: "all", label: "Barchasi", count: customerAuthSummary.total },
+                      { key: "wentric", label: "Wentric ID", count: customerAuthSummary.wentric },
+                      { key: "both", label: "Wentric + Telegram", count: customerAuthSummary.both },
+                      { key: "telegram", label: "Telegram", count: customerAuthSummary.telegram },
+                      { key: "staff", label: "Xodim", count: customerAuthSummary.staff },
+                      { key: "guest", label: "Mehmon / Veb", count: customerAuthSummary.guest },
+                    ] as const
+                  )
+                    .filter((item) => item.key === "all" || item.key === "wentric" || item.key === "both" || item.key === "telegram" || item.count > 0)
+                    .map((item) => {
+                      const active = customerAuthFilter === item.key;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => setCustomerAuthFilter(item.key)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
+                            active
+                              ? item.key === "wentric" || item.key === "both"
+                                ? "bg-[#0A0A0C] text-white border-[#0A0A0C]"
+                                : item.key === "telegram"
+                                ? "bg-sky-600 text-white border-sky-600"
+                                : "bg-slate-900 text-white border-slate-900"
+                              : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          {item.key === "wentric" && (
+                            <img
+                              src="/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg"
+                              alt=""
+                              className="w-3.5 h-3.5 rounded-[4px] object-cover scale-110"
+                            />
+                          )}
+                          {item.key === "telegram" && <Send className="w-3 h-3" />}
+                          <span>{item.label}</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[10px] tabular-nums ${
+                              active ? "bg-white/20 text-white" : "bg-white text-slate-500 border border-slate-200"
+                            }`}
+                          >
+                            {item.count}
+                          </span>
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
 
@@ -4049,7 +4171,8 @@ export default function AdminPanel({
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
                       <tr>
                         <th className="px-4 py-3">Mijoz</th>
-                        <th className="px-4 py-3">Telegram / Telefon</th>
+                        <th className="px-4 py-3">Auth turi</th>
+                        <th className="px-4 py-3">Kontakt</th>
                         <th className="px-4 py-3">Rol</th>
                         <th className="px-4 py-3 text-right">Buyurtmalar</th>
                         <th className="px-4 py-3 text-right">Jami Xarid</th>
@@ -4058,7 +4181,10 @@ export default function AdminPanel({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredCustomers.map((c) => (
+                      {filteredCustomers.map((c) => {
+                        const authType = getCustomerAuthType(c);
+                        const formattedWCode = formatWentricCodeCompact(c.wentricCode);
+                        return (
                         <tr key={c.id} className="hover:bg-slate-50">
                           <td className="px-4 py-3">
                             <div className="font-semibold text-slate-900">
@@ -4089,12 +4215,75 @@ export default function AdminPanel({
                               </div>
                             )}
                           </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {authType === "both" ? (
+                              <div className="space-y-1">
+                                <div className="inline-flex items-center gap-1">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0A0A0C] text-white text-[10.5px] font-semibold">
+                                    <img
+                                      src="/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg"
+                                      alt=""
+                                      className="w-3 h-3 rounded-[3px] object-cover scale-110"
+                                    />
+                                    <span>Wentric</span>
+                                  </span>
+                                  <span className="text-slate-400 text-[10px] font-bold">+</span>
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10.5px] font-semibold">
+                                    <Send className="w-2.5 h-2.5" />
+                                    <span>TG</span>
+                                  </span>
+                                </div>
+                                {formattedWCode && (
+                                  <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                    ID: {formattedWCode}
+                                  </div>
+                                )}
+                              </div>
+                            ) : authType === "wentric" ? (
+                              <div className="space-y-1">
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#0A0A0C] text-white text-[10.5px] font-semibold">
+                                  <img
+                                    src="/assets/aistudio/photo_2026-05-09_18-43-30_a4bf7b1c.jpg"
+                                    alt=""
+                                    className="w-3 h-3 rounded-[3px] object-cover scale-110"
+                                  />
+                                  <span>Wentric ID</span>
+                                </span>
+                                {formattedWCode && (
+                                  <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                    ID: {formattedWCode}
+                                  </div>
+                                )}
+                              </div>
+                            ) : authType === "telegram" ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10.5px] font-semibold">
+                                <Send className="w-3 h-3" />
+                                <span>Telegram</span>
+                              </span>
+                            ) : authType === "staff" ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10.5px] font-semibold">
+                                <KeyRound className="w-3 h-3" />
+                                <span>Login/Parol</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10.5px] font-semibold">
+                                Mehmon / Veb
+                              </span>
+                            )}
+                          </td>
                           <td className="px-4 py-3">
-                            <div className="text-slate-700">
-                              {c.telegramUsername ? `@${c.telegramUsername}` : c.telegramId ? `ID: ${c.telegramId}` : "Veb mijoz"}
-                            </div>
+                            {c.email && (
+                              <div className="text-slate-800 font-medium truncate max-w-[190px]">
+                                {c.email}
+                              </div>
+                            )}
+                            {(c.telegramUsername || c.telegramId) && (
+                              <div className="text-sky-700 text-[11px]">
+                                {c.telegramUsername ? `@${c.telegramUsername}` : `TG ID: ${c.telegramId}`}
+                              </div>
+                            )}
                             <div className="text-[11px] text-slate-500 tabular-nums">
-                              {c.phone || "Telefon kiritilmagan"}
+                              {c.phone && c.phone !== "Kiritilmagan" ? c.phone : !c.email && !c.telegramId ? "Kiritilmagan" : "Telefon yo'q"}
                             </div>
                           </td>
                           <td className="px-4 py-3">
@@ -4194,7 +4383,15 @@ export default function AdminPanel({
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
+                      {filteredCustomers.length === 0 && (
+                        <tr>
+                          <td colSpan={8} className="px-4 py-10 text-center text-xs text-slate-400">
+                            Tanlangan filtr yoki qidiruv bo&apos;yicha mijoz topilmadi.
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>

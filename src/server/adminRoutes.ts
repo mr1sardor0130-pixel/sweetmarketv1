@@ -3148,17 +3148,41 @@ export function createAdminRouter() {
         orderStats.set(o.userId, prev);
       });
 
+      const authSummary = {
+        total: allUsers.length,
+        both: 0,
+        wentric: 0,
+        telegram: 0,
+        staff: 0,
+        guest: 0,
+      };
+
       const enriched = allUsers.map((u) => {
         const { totpSecret: _totp, authCode: _auth, staffPasswordHash: _pw, ...safeUser } = u;
         const stats = orderStats.get(u.id) || { count: 0, totalSpent: 0 };
+        const hasWentric = Boolean(u.wentricId);
+        const hasTelegram = Boolean(u.telegramId);
+        const hasStaff = Boolean(u.staffUsername);
+        const authType: "both" | "wentric" | "telegram" | "staff" | "guest" =
+          hasWentric && hasTelegram
+            ? "both"
+            : hasWentric
+            ? "wentric"
+            : hasTelegram
+            ? "telegram"
+            : hasStaff
+            ? "staff"
+            : "guest";
+        authSummary[authType] += 1;
         return {
           ...safeUser,
+          authType,
           ordersCount: stats.count,
           totalSpent: stats.totalSpent,
         };
       });
 
-      res.json({ customers: enriched });
+      res.json({ customers: enriched, authSummary });
     } catch (error) {
       console.error("Admin customers error:", error);
       res.status(500).json({ error: "Mijozlarni yuklab bo'lmadi." });
