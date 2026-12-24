@@ -26,6 +26,18 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
   const [connecting, setConnecting] = useState(false);
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const onSuccessRef = useRef(onSuccess);
+  const onErrorRef = useRef(onError);
+  const mountedRef = useRef(true);
+  const syncingRef = useRef(false);
+
+  useEffect(() => {
+    onSuccessRef.current = onSuccess;
+  }, [onSuccess]);
+
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
 
   const stopPolling = () => {
     if (pollTimerRef.current !== null) {
@@ -34,15 +46,28 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
     }
   };
 
-  const syncWentricSession = async () => {
+  const syncWentricSession = async (): Promise<boolean> => {
+    if (syncingRef.current) return false;
+    syncingRef.current = true;
     try {
       const statusRes = await fetch("/api/auth/wentric/status", {
         credentials: "include",
+        cache: "no-store",
       });
       if (!statusRes.ok) return false;
       const data = await statusRes.json();
       if (data?.connected && data?.user) {
-        onSuccess({
+        stopPolling();
+        try {
+          if (popupRef.current && !popupRef.current.closed) {
+            popupRef.current.close();
+          }
+        } catch {
+          // Ignore cross-origin close restrictions
+        }
+        popupRef.current = null;
+        if (mountedRef.current) setConnecting(false);
+        onSuccessRef.current({
           user: data.user,
           canAccessAdmin: Boolean(data.canAccessAdmin),
           canAccessMarketing: Boolean(data.canAccessMarketing),
@@ -51,12 +76,15 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
         return true;
       }
     } catch {
-      // Ignore transient close check error
+      // Ignore transient check errors
+    } finally {
+      syncingRef.current = false;
     }
     return false;
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     const handleMessage = (event: MessageEvent) => {
       if (!isTrustedOAuthOrigin(event.origin)) return;
       if (!popupRef.current || event.source !== popupRef.current) return;
@@ -64,22 +92,25 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
       if (event.data?.type === "OAUTH_AUTH_SUCCESS") {
         stopPolling();
         popupRef.current = null;
-        setConnecting(false);
+        if (mountedRef.current) setConnecting(false);
         void syncWentricSession();
       } else if (event.data?.type === "OAUTH_AUTH_ERROR") {
         stopPolling();
         popupRef.current = null;
-        setConnecting(false);
-        onError?.(String(event.data?.error || "Wentric orqali kirishda xatolik yuz berdi."));
+        if (mountedRef.current) setConnecting(false);
+        onErrorRef.current?.(
+          String(event.data?.error || "Wentric orqali kirishda xatolik yuz berdi.")
+        );
       }
     };
 
     window.addEventListener("message", handleMessage);
     return () => {
+      mountedRef.current = false;
       window.removeEventListener("message", handleMessage);
       stopPolling();
     };
-  }, [onSuccess, onError]);
+  }, []);
 
   const handleConnect = async () => {
     if (connecting) return;
@@ -87,6 +118,7 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
     try {
       const res = await fetch("/api/auth/wentric/url", {
         credentials: "include",
+        cache: "no-store",
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.url) {
@@ -100,22 +132,43 @@ export const WentricLoginButton: React.FC<WentricLoginButtonProps> = ({
       );
       if (!popup) {
         setConnecting(false);
-        onError?.("Brauzerda qalqib chiquvchi oynalarga (popup) ruxsat bering.");
+        onErrorRef.current?.("Brauzerda qalqib chiquvchi oynalarga (popup) ruxsat bering.");
         return;
       }
 
       popupRef.current = popup;
       stopPolling();
+      let ticks = 0;
+      const startedAt = Date.now();
       pollTimerRef.current = window.setInterval(async () => {
-        if (!popup.closed) return;
-        stopPolling();
-        popupRef.current = null;
-        setConnecting(false);
-        await syncWentricSession();
-      }, 500);
+        ticks += 1;
+        let isClosed = false;
+        try {
+          isClosed = Boolean(popup.closed);
+        } catch {
+          isClosed = false;
+        }
+        if (isClosed) {
+          stopPolling();
+          popupRef.current = null;
+          if (mountedRef.current) setConnecting(false);
+          await syncWentricSession();
+          return;
+        }
+        // Fallback status check every ~2.1s in case COOP/domain hop severs window.opener
+        if (ticks % 3 === 0) {
+          await syncWentricSession();
+        }
+        // Safety timeout after 3 minutes so button can never remain stuck forever
+        if (Date.now() - startedAt > 3 * 60 * 1000) {
+          stopPolling();
+          popupRef.current = null;
+          if (mountedRef.current) setConnecting(false);
+        }
+      }, 700);
     } catch (err: any) {
       setConnecting(false);
-      onError?.(err?.message || "Wentric orqali kirishda xatolik yuz berdi.");
+      onErrorRef.current?.(err?.message || "Wentric orqali kirishda xatolik yuz berdi.");
     }
   };
 
