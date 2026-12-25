@@ -38,6 +38,8 @@ import {
   normalizeCustomDomain,
   normalizeSellerPortalTargetMode,
 } from "./customDomain.ts";
+import { resolveLegalDocuments } from "./legalDocuments.ts";
+import { SITE_DICTIONARY } from "./i18n.ts";
 
 export interface ResolvedServerSeo {
   title: string;
@@ -555,8 +557,31 @@ export async function resolveRouteSeoMetadata(
     };
   }
 
+  const renderPlainTextDocumentHtml = (docText: string): string => {
+    const blocks = String(docText || "")
+      .split(/\n{2,}/)
+      .map((b) => b.trim())
+      .filter(Boolean);
+    return blocks
+      .map((block) => {
+        const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+        if (lines.length === 1 && /^\d+\.\s+[A-Z0-9'’ʻ\s()-]+$/.test(lines[0])) {
+          return `<h2>${escapeHtmlText(lines[0])}</h2>`;
+        }
+        return lines
+          .map((line) =>
+            line.startsWith("- ")
+              ? `<p>• ${escapeHtmlText(line.slice(2))}</p>`
+              : `<p>${escapeHtmlText(line)}</p>`
+          )
+          .join("");
+      })
+      .join("");
+  };
+
   // 3. Legal Pages (/privacy, /maxfiylik, /offer, /oferta)
   if (lowerPath === "/privacy" || lowerPath === "/maxfiylik") {
+    const legalDocs = resolveLegalDocuments(snapshot.storeSettings);
     const title = clampSeoText(`Maxfiylik siyosati | ${storeName}`, 60);
     const description = clampSeoText(
       `${storeName} foydalanuvchilari va hamkorlarining shaxsiy ma'lumotlarini ISO 27001 va SOC 2 standartidagi bulutli markazlarda AES-256 shifrlash bilan saqlash qoidalari.`,
@@ -565,7 +590,7 @@ export async function resolveRouteSeoMetadata(
     return {
       title,
       description,
-      keywords: `${storeName}, maxfiylik siyosati, shaxsiy ma'lumotlar himoyasi`,
+      keywords: `${storeName}, maxfiylik siyosati, shaxsiy ma'lumotlar himoyasi, O'RQ-547`,
       canonicalUrl: `${origin}/privacy`,
       ogType: "article",
       imageUrl: defaultImage,
@@ -581,21 +606,22 @@ export async function resolveRouteSeoMetadata(
         origin,
         heading: `Maxfiylik siyosati — ${storeName}`,
         lead: description,
-        sectionsHtml: `<section><p>Platforma texnik infratuzilmasi doirasida ma'lumotlar xalqaro xavfsizlik standartlariga (ISO 27001, SOC 2) javob beruvchi bulutli ma'lumotlar markazlarida shifrlangan holda qayta ishlanadi.</p></section>`,
+        sectionsHtml: `<article>${renderPlainTextDocumentHtml(legalDocs.privacyPolicyText)}</article>`,
       }),
     };
   }
 
   if (lowerPath === "/offer" || lowerPath === "/oferta") {
+    const legalDocs = resolveLegalDocuments(snapshot.storeSettings);
     const title = clampSeoText(`Ommaviy oferta shartnomasi | ${storeName}`, 60);
     const description = clampSeoText(
-      `${storeName} platformasida tort va shirinlik buyurtma berish, yetkazib berish va hamkorlik shartlari bo'yicha rasmiy ommaviy oferta.`,
+      `${storeName} platformasida tort va shirinlik buyurtma berish, yetkazib berish, to'lov, bekor qilish va qaytarish shartlari bo'yicha rasmiy ommaviy oferta.`,
       160
     );
     return {
       title,
       description,
-      keywords: `${storeName}, ommaviy oferta, foydalanish shartlari`,
+      keywords: `${storeName}, ommaviy oferta, foydalanish shartlari, yetkazib berish qoidalari, qaytarish tartibi`,
       canonicalUrl: `${origin}/offer`,
       ogType: "article",
       imageUrl: defaultImage,
@@ -611,7 +637,7 @@ export async function resolveRouteSeoMetadata(
         origin,
         heading: `Ommaviy oferta — ${storeName}`,
         lead: description,
-        sectionsHtml: `<section><p>Ushbu sahifada ${escapeHtmlText(storeName)} orqali buyurtma berish, to'lov, yetkazib berish va hamkorlik shartlari bayon etilgan.</p></section>`,
+        sectionsHtml: `<article>${renderPlainTextDocumentHtml(legalDocs.publicOfferText)}</article>`,
       }),
     };
   }
@@ -1313,10 +1339,27 @@ export async function generateLlmsTxt(origin: string, full: boolean = false): Pr
 
   lines.push(
     "",
+    "## Asosiy ustunliklar",
+    `- **Ilovasiz darhol buyurtma**: App Store yoki Google Play'dan yuklash shart emas — brauzer va Telegram'da 30 soniyada ishlaydi (Wentric ID va Telegram orqali kirish).`,
+    `- **Tayyor vitrina + AI Tort Studiyasi**: Shoshilinch holatda 45 daqiqadan tayyor tort, noyob sovg'a uchun esa AI orqali noldan dizayn.`,
+    `- **Bir nechta usta va narx tenderi**: Toshkent va Samarqandning saralangan konditerlari narx, reyting va uslubini solishtirish mumkin.`,
+    `- **Ko'p tilli interfeys**: O'zbek (UZ), Rus (RU) va Ingliz (EN) tillarida.`,
+    `- **Sovg'a to'plami, eslatmalar va cashback**: Sham, shar, topper, tabrik otkritkasi, tug'ilgan kun eslatmalari va har bir xariddan bonus.`,
+    "",
+    "## Rasmiy qoidalar (qisqa xulosa)",
+    `- **Yetkazish muddatlari**: Tayyor shirinliklar 30–60 daqiqa tayyorlash + kuryer (45 daqiqadan); maxsus AI dizayndagi tortlar kamida 3 soat tayyorlash (3 soat 45 daqiqadan boshlab yoki rejalashtirilgan soatda).`,
+    `- **To'lov va chek**: Narxlar O'zbekiston so'mida (UZS). TolovGo, Payme, Click va UzumBank orqali xavfsiz to'lov va elektron PDF chek.`,
+    `- **Bekor qilish va qaytarish**: Maxsus AI buyurtmalar tayyorlash boshlanishidan oldin bekor qilinishi mumkin. Yaroqsiz yoki buzilgan mahsulot yetkazilsa, qabul qilingandan keyin 2 soat ichida foto-dalil bilan to'liq qaytarish yoki almashtirish ta'minlanadi.`,
+    `- **Maxfiylik va xavfsizlik**: O'zbekistonning \"Shaxsga doir ma'lumotlar to'g'risida\"gi Qonuni (O'RQ-547) tamoyillari, AES-256-GCM shifrlash, scrypt parollar, karta ma'lumotlari serverda saqlanmaydi.`,
+    `- To'liq hujjatlar: [Ommaviy oferta](${origin}/offer) va [Maxfiylik siyosati](${origin}/privacy).`,
+    "",
+    "## Tez-tez so'raladigan savollar (FAQ)",
+    ...SITE_DICTIONARY.uz.faq.items.map((item) => `- **${item.question}** ${item.answer}`),
+    "",
     "## Ommabop qidiruv mavzulari",
-    `- Tug'ilgan kun torti, bento tort Toshkent, to'y torti, bolalar torti, zakazga tort, AI tort dizayn`,
+    `- Tug'ilgan kun torti, bento tort Toshkent, bento tort Samarqand, to'y torti, bolalar torti, zakazga tort, AI tort dizayn`,
     `- Chizkeyk, medovik, napoleon, dubay shokolad, makarons, kapkeyk, milliy shirinliklar, baxlava`,
-    `- Торт на заказ Ташкент, бенто торт Ташкент, доставка тортов, свадебный торт, лучшие кондитерские Ташкента`
+    `- Торт на заказ Ташкент, торт на заказ Самарканд, бенто торт Ташкент, доставка тортов, свадебный торт, лучшие кондитерские Ташкента`
   );
 
   return lines.join("\n") + "\n";
