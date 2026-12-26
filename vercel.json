@@ -30,6 +30,8 @@
     { "source": "/oferta", "destination": "/api/index" },
     { "source": "/group", "destination": "/api/index" },
     { "source": "/group/(.*)", "destination": "/api/index" },
+    { "source": "/about", "destination": "/api/index" },
+    { "source": "/biz-haqimizda", "destination": "/api/index" },
     { "source": "/team", "destination": "/api/index" },
     { "source": "/team/(.*)", "destination": "/api/index" },
     { "source": "/marketing", "destination": "/api/index" },

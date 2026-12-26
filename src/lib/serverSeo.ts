@@ -10,6 +10,7 @@ import type {
   StoreSettingsData,
 } from "../types/storefront";
 import {
+  buildAboutJsonLd,
   buildAiCakeStudioJsonLd,
   buildBaseOrgAndSiteGraph,
   buildCatalogJsonLd,
@@ -26,6 +27,8 @@ import {
   clampSeoText,
   DEFAULT_SEO_IMAGE_PATH,
   formatSeoPriceUzs,
+  FOUNDER_PROFILE,
+  type FounderOverride,
   resolveAbsoluteSeoUrl,
   VIRAL_PAGE_KEYWORDS,
   VIRAL_SEO_CORE_KEYWORDS,
@@ -58,6 +61,8 @@ const RESERVED_TOP_ROUTES = new Set([
   "marketing",
   "team",
   "group",
+  "about",
+  "biz-haqimizda",
   "api",
   "assets",
   "src",
@@ -85,6 +90,56 @@ const RESERVED_TOP_ROUTES = new Set([
   "kabinet",
   "login",
 ]);
+
+interface PublicTeamMemberSeoRow {
+  username: string;
+  displayName: string;
+  title: string;
+  department: string;
+  role: string;
+  bio: string | null;
+  avatarUrl: string | null;
+}
+
+async function loadPublicTeamMembersForSeo(): Promise<PublicTeamMemberSeoRow[]> {
+  if (!isDatabaseConfigured()) return [];
+  try {
+    const dbReady = await ensureDatabaseReady().catch(() => false);
+    if (!dbReady) return [];
+    const db = getDb();
+    return await db
+      .select({
+        username: teamMembers.username,
+        displayName: teamMembers.displayName,
+        title: teamMembers.title,
+        department: teamMembers.department,
+        role: teamMembers.role,
+        bio: teamMembers.bio,
+        avatarUrl: teamMembers.avatarUrl,
+      })
+      .from(teamMembers)
+      .where(and(eq(teamMembers.isActive, true), eq(teamMembers.isPublicProfile, true)))
+      .orderBy(teamMembers.id)
+      .limit(40);
+  } catch {
+    return [];
+  }
+}
+
+function pickFounderOverride(members: PublicTeamMemberSeoRow[]): FounderOverride | null {
+  const match =
+    members.find((m) => m.username.toLowerCase() === FOUNDER_PROFILE.username) ||
+    members.find((m) => m.role === "owner") ||
+    members.find((m) => m.displayName.toLowerCase().includes("sardor tuyginov"));
+  if (!match) return null;
+  return {
+    name: match.displayName,
+    username: match.username,
+    jobTitle: match.title,
+    bio: match.bio,
+    avatarUrl: match.avatarUrl,
+  };
+}
 
 function escapeHtmlAttr(value: string | null | undefined): string {
   return String(value ?? "")
@@ -370,6 +425,76 @@ export async function resolveRouteSeoMetadata(
   const snapshot = await loadPublicSeoCatalogSnapshot();
   const storeName = snapshot.storeSettings?.storeName || "SweetMarket";
 
+  // 1a. Public About & Founder Page (/about, /biz-haqimizda)
+  if (lowerPath === "/about" || lowerPath === "/biz-haqimizda") {
+    const publicMembers = await loadPublicTeamMembersForSeo();
+    const founderOverride = pickFounderOverride(publicMembers);
+    const founderName = founderOverride?.name?.trim() || FOUNDER_PROFILE.name;
+    const founderUsername = founderOverride?.username?.trim() || FOUNDER_PROFILE.username;
+    const founderRole = founderOverride?.jobTitle?.trim() || FOUNDER_PROFILE.jobTitle;
+    const founderBio = founderOverride?.bio?.trim() || FOUNDER_PROFILE.description;
+    const founderAvatar = resolveAbsoluteSeoUrl(
+      founderOverride?.avatarUrl?.trim() || FOUNDER_PROFILE.avatarUrl,
+      origin
+    );
+    const title = clampSeoText(`${storeName} haqida — Asoschi ${founderName}`, 60);
+    const description = clampSeoText(
+      `${founderBio} Wentric bosh kompaniyasi va ${storeName} jamoasi, rasmiy havolalar hamda profil rasmi.`,
+      160
+    );
+    const teamListHtml = publicMembers.length
+      ? `<section><h2>Jamoa (${publicMembers.length})</h2><ul>${publicMembers
+          .map((m) => {
+            const imgHtml = m.avatarUrl
+              ? `<img src="${escapeHtmlAttr(resolveAbsoluteSeoUrl(m.avatarUrl, origin))}" alt="${escapeHtmlAttr(`${m.displayName} — ${m.title}`)}" width="64" height="64" style="border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:10px;"/>`
+              : "";
+            return `<li style="margin:10px 0;">${imgHtml}<a href="${escapeHtmlAttr(`${origin}/group/${encodeURIComponent(m.username)}`)}">${escapeHtmlText(m.displayName)}</a> — ${escapeHtmlText(m.title)} (${escapeHtmlText(m.department)})</li>`;
+          })
+          .join("")}</ul></section>`
+      : "";
+    return {
+      title,
+      description,
+      keywords: `${storeName}, ${founderName}, ${storeName} asoschisi, ${storeName} founder, Wentric, AI tortlar Uzbekistan, startup Samarqand`,
+      canonicalUrl: `${origin}/about`,
+      ogType: "profile",
+      imageUrl: founderAvatar,
+      robots: "index, follow, max-image-preview:large, max-snippet:-1",
+      jsonLd: buildAboutJsonLd({
+        storeSettings: snapshot.storeSettings,
+        origin,
+        description,
+        founderOverride,
+        members: publicMembers,
+      }),
+      bodyHtml: renderSsrShellHtml({
+        storeName,
+        origin,
+        heading: `${storeName} haqida — Asoschi ${founderName}`,
+        lead: description,
+        sectionsHtml: `
+          <section>
+            <h2>Asoschi va CEO</h2>
+            <figure style="margin:16px 0;">
+              <img src="${escapeHtmlAttr(founderAvatar)}" alt="${escapeHtmlAttr(`${founderName} — ${founderRole}, ${storeName}`)}" width="240" height="240" style="border-radius:16px;object-fit:cover;"/>
+              <figcaption><strong>${escapeHtmlText(founderName)}</strong> — ${escapeHtmlText(founderRole)} (${escapeHtmlText(FOUNDER_PROFILE.location)})</figcaption>
+            </figure>
+            <p>${escapeHtmlText(founderBio)}</p>
+            <ul>
+              <li>Bosh kompaniya: <a href="${escapeHtmlAttr(FOUNDER_PROFILE.parentDomain)}">${escapeHtmlText(FOUNDER_PROFILE.parentOrganization)}</a></li>
+              <li>Rasmiy profil: <a href="${escapeHtmlAttr(`${origin}/group/${encodeURIComponent(founderUsername)}`)}">${escapeHtmlText(`${origin}/group/${founderUsername}`)}</a></li>
+              <li>Shaxsiy veb-sayt: <a href="${escapeHtmlAttr(FOUNDER_PROFILE.websiteUrl)}">${escapeHtmlText(FOUNDER_PROFILE.websiteUrl)}</a></li>
+              <li>Instagram: <a href="${escapeHtmlAttr(FOUNDER_PROFILE.instagramUrl)}">${escapeHtmlText(FOUNDER_PROFILE.instagramUrl)}</a></li>
+              <li>Telegram: <a href="${escapeHtmlAttr(FOUNDER_PROFILE.telegramUrl)}">${escapeHtmlText(FOUNDER_PROFILE.telegramHandle)}</a></li>
+              <li>StartupBase: <a href="${escapeHtmlAttr(FOUNDER_PROFILE.startupBaseUrl)}">StartupBase profili</a></li>
+            </ul>
+          </section>
+          ${teamListHtml}
+        `,
+      }),
+    };
+  }
+
   // 1b. Public Wentric Group Corporate & Team Pages (/group, /group/:username)
   if (lowerPath === "/group" || lowerPath.startsWith("/group/")) {
     const memberSlugRaw = lowerPath.startsWith("/group/")
@@ -377,15 +502,8 @@ export async function resolveRouteSeoMetadata(
       : "";
     const validMemberSlug = /^[a-z0-9._-]{2,60}$/.test(memberSlugRaw) ? memberSlugRaw : "";
 
-    let publicMembers: Array<{
-      username: string;
-      displayName: string;
-      title: string;
-      department: string;
-      bio: string | null;
-      avatarUrl: string | null;
-    }> = [];
-    let matchedMember: (typeof publicMembers)[number] | null = null;
+    let publicMembers: PublicTeamMemberSeoRow[] = [];
+    let matchedMember: PublicTeamMemberSeoRow | null = null;
     let teamDbChecked = false;
 
     if (isDatabaseConfigured()) {
@@ -401,6 +519,7 @@ export async function resolveRouteSeoMetadata(
                 displayName: teamMembers.displayName,
                 title: teamMembers.title,
                 department: teamMembers.department,
+                role: teamMembers.role,
                 bio: teamMembers.bio,
                 avatarUrl: teamMembers.avatarUrl,
               })
@@ -421,6 +540,7 @@ export async function resolveRouteSeoMetadata(
                 displayName: teamMembers.displayName,
                 title: teamMembers.title,
                 department: teamMembers.department,
+                role: teamMembers.role,
                 bio: teamMembers.bio,
                 avatarUrl: teamMembers.avatarUrl,
               })
@@ -437,22 +557,34 @@ export async function resolveRouteSeoMetadata(
 
     if (validMemberSlug) {
       if (matchedMember) {
+        const isFounderMember =
+          matchedMember.username.toLowerCase() === FOUNDER_PROFILE.username ||
+          matchedMember.role === "owner";
         const canonicalPath = `/group/${encodeURIComponent(matchedMember.username)}`;
         const title = clampSeoText(`${matchedMember.displayName} – ${matchedMember.title} | Wentric`, 60);
         const description = clampSeoText(
           matchedMember.bio ||
-            `${matchedMember.displayName} — Wentric bosh kompaniyasi va ${storeName} jamoasida ${matchedMember.title} (${matchedMember.department}).`,
+            (isFounderMember
+              ? FOUNDER_PROFILE.description
+              : `${matchedMember.displayName} — Wentric bosh kompaniyasi va ${storeName} jamoasida ${matchedMember.title} (${matchedMember.department}).`),
           160
         );
+        const resolvedAvatar = matchedMember.avatarUrl
+          ? resolveAbsoluteSeoUrl(matchedMember.avatarUrl, origin)
+          : isFounderMember
+            ? FOUNDER_PROFILE.avatarUrl
+            : defaultImage;
+        const memberAvatarHtml =
+          matchedMember.avatarUrl || isFounderMember
+            ? `<figure style="margin:16px 0;"><img src="${escapeHtmlAttr(resolvedAvatar)}" alt="${escapeHtmlAttr(`${matchedMember.displayName} — ${matchedMember.title}`)}" width="240" height="240" style="border-radius:16px;object-fit:cover;"/></figure>`
+            : "";
         return {
           title,
           description,
           keywords: `Wentric, ${matchedMember.displayName}, ${matchedMember.title}, ${storeName} jamoa`,
           canonicalUrl: `${origin}${canonicalPath}`,
           ogType: "profile",
-          imageUrl: matchedMember.avatarUrl
-            ? resolveAbsoluteSeoUrl(matchedMember.avatarUrl, origin)
-            : defaultImage,
+          imageUrl: resolvedAvatar,
           robots: "index, follow, max-image-preview:large, max-snippet:-1",
           jsonLd: buildGroupJsonLd({
             origin,
@@ -465,7 +597,7 @@ export async function resolveRouteSeoMetadata(
             origin,
             heading: `${matchedMember.displayName} — ${matchedMember.title}`,
             lead: description,
-            sectionsHtml: `<section><p>Bo'lim: ${escapeHtmlText(matchedMember.department)}</p><p><a href="${escapeHtmlAttr(`${origin}/group`)}">Wentric jamoasiga qaytish</a></p></section>`,
+            sectionsHtml: `<section>${memberAvatarHtml}<p>Bo'lim: ${escapeHtmlText(matchedMember.department)}</p><p><a href="${escapeHtmlAttr(`${origin}/group`)}">Wentric jamoasiga qaytish</a></p></section>`,
           }),
         };
       }
@@ -485,23 +617,31 @@ export async function resolveRouteSeoMetadata(
       };
     }
 
+    const founderOverride = pickFounderOverride(publicMembers);
     const groupTitle = clampSeoText(`Wentric — ${storeName} Jamoasi va Rasmiy Sahifa`, 60);
     const groupDesc = clampSeoText(
-      `Wentric bosh kompaniyasi, ${storeName} yo'nalishi, jamoa a'zolari, hamkorlik tariflari, yangiliklar va rasmiy aloqa sahifasi.`,
+      `Wentric bosh kompaniyasi, ${storeName} yo'nalishi, asoschi ${FOUNDER_PROFILE.name}, jamoa a'zolari, hamkorlik tariflari va rasmiy aloqa sahifasi.`,
       160
     );
     const memberLinksHtml = publicMembers.length
       ? `<section><h2>Jamoa (${publicMembers.length})</h2><ul>${publicMembers
-          .map(
-            (m) =>
-              `<li><a href="${escapeHtmlAttr(`${origin}/group/${encodeURIComponent(m.username)}`)}">${escapeHtmlText(m.displayName)}</a> — ${escapeHtmlText(m.title)} (${escapeHtmlText(m.department)})</li>`
-          )
+          .map((m) => {
+            const avatarSrc =
+              m.avatarUrl ||
+              (m.username.toLowerCase() === FOUNDER_PROFILE.username || m.role === "owner"
+                ? FOUNDER_PROFILE.avatarUrl
+                : "");
+            const imgHtml = avatarSrc
+              ? `<img src="${escapeHtmlAttr(resolveAbsoluteSeoUrl(avatarSrc, origin))}" alt="${escapeHtmlAttr(`${m.displayName} — ${m.title}`)}" width="64" height="64" style="border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:10px;"/>`
+              : "";
+            return `<li style="margin:10px 0;">${imgHtml}<a href="${escapeHtmlAttr(`${origin}/group/${encodeURIComponent(m.username)}`)}">${escapeHtmlText(m.displayName)}</a> — ${escapeHtmlText(m.title)} (${escapeHtmlText(m.department)})</li>`;
+          })
           .join("")}</ul></section>`
       : "";
     return {
       title: groupTitle,
       description: groupDesc,
-      keywords: `${matchedMember ? `${matchedMember.displayName}, ${matchedMember.title}, ` : ""}${VIRAL_PAGE_KEYWORDS.group}`,
+      keywords: `${FOUNDER_PROFILE.name}, ${VIRAL_PAGE_KEYWORDS.group}`,
       canonicalUrl: `${origin}/group`,
       ogType: "website",
       imageUrl: defaultImage,
@@ -511,6 +651,7 @@ export async function resolveRouteSeoMetadata(
         companyName: "Wentric",
         description: groupDesc,
         members: publicMembers,
+        founderOverride,
       }),
       bodyHtml: renderSsrShellHtml({
         storeName,
@@ -1215,6 +1356,9 @@ export async function resolveRouteSeoMetadata(
         .join("")}</ul>`
     : "";
 
+  const homeTeam = await loadPublicTeamMembersForSeo();
+  const homeFounderOverride = pickFounderOverride(homeTeam);
+
   return {
     title: homeTitle,
     description: homeDescription,
@@ -1227,6 +1371,7 @@ export async function resolveRouteSeoMetadata(
       products: snapshot.products,
       storeSettings: snapshot.storeSettings,
       origin,
+      founderOverride: homeFounderOverride,
     }),
     bodyHtml: renderSsrShellHtml({
       storeName,
@@ -1258,6 +1403,7 @@ function renderSsrShellHtml(params: {
         <a href="${escapeHtmlAttr(`${origin}/restoranlar`)}">Hamkor qandolatxonalar</a> ·
         <a href="${escapeHtmlAttr(`${origin}/ai-tort`)}">AI Tort Konstruktori</a> ·
         <a href="${escapeHtmlAttr(`${origin}/hamkor-bolish`)}">Hamkor bo'lish</a> ·
+        <a href="${escapeHtmlAttr(`${origin}/about`)}">Asoschi</a> ·
         <a href="${escapeHtmlAttr(`${origin}/group`)}">Jamoa (Wentric)</a> ·
         <a href="${escapeHtmlAttr(`${origin}/privacy`)}">Maxfiylik siyosati</a> ·
         <a href="${escapeHtmlAttr(`${origin}/offer`)}">Ommaviy oferta</a>
@@ -1272,7 +1418,18 @@ function renderSsrShellHtml(params: {
 }
 
 export async function generateLlmsTxt(origin: string, full: boolean = false): Promise<string> {
-  const snapshot = await loadPublicSeoCatalogSnapshot();
+  const [snapshot, publicMembers] = await Promise.all([
+    loadPublicSeoCatalogSnapshot(),
+    loadPublicTeamMembersForSeo(),
+  ]);
+  const founderOverride = pickFounderOverride(publicMembers);
+  const founderName = founderOverride?.name?.trim() || FOUNDER_PROFILE.name;
+  const founderUsername = founderOverride?.username?.trim() || FOUNDER_PROFILE.username;
+  const founderRole = founderOverride?.jobTitle?.trim() || FOUNDER_PROFILE.jobTitle;
+  const founderAvatar = resolveAbsoluteSeoUrl(
+    founderOverride?.avatarUrl?.trim() || FOUNDER_PROFILE.avatarUrl,
+    origin
+  );
   const storeName = snapshot.storeSettings?.storeName || "SweetMarket";
   const tagline = snapshot.storeSettings?.tagline || "O'zbekiston pishiriqchilari, restoranlari va AI tortlar marketpleysi";
   const phone = snapshot.storeSettings?.supportPhone || "+998 71 200 45 45";
@@ -1284,6 +1441,8 @@ export async function generateLlmsTxt(origin: string, full: boolean = false): Pr
     `> ${tagline}. Mijozlar Toshkent va O'zbekistondagi tasdiqlangan qandolatxonalar, pishiriqchilar va restoranlardan tayyor tortlar, shokoladlar, milliy shirinliklar hamda AI yordamida yaratilgan maxsus dizayn tortlarga buyurtma berishlari mumkin.`,
     "",
     `- Veb-sayt: ${origin}/`,
+    `- Bosh kompaniya: ${FOUNDER_PROFILE.parentOrganization} (${FOUNDER_PROFILE.parentDomain})`,
+    `- Asoschi va CEO: ${founderName} (${origin}/about)`,
     `- Telefon: ${phone}`,
     `- Ish vaqti: ${hours}`,
     `- Sitemap: ${origin}/sitemap.xml`,
@@ -1294,6 +1453,7 @@ export async function generateLlmsTxt(origin: string, full: boolean = false): Pr
     `- [AI Tort Konstruktori](${origin}/ai-tort): Sun'iy intellekt bilan maxsus tort dizaynini yaratish`,
     `- [Hamkor qandolatxonalar](${origin}/restoranlar): Tasdiqlangan pishiriqchilar va restoranlar ro'yxati`,
     `- [Hamkor bo'lish](${origin}/hamkor-bolish): Qandolatxona va restoranlar uchun hamkorlik arizasi`,
+    `- [Biz haqimizda va Asoschi](${origin}/about): Asoschi ${founderName}, profil rasmi, jamoa va rasmiy havolalar`,
     ...(snapshot.storeSettings?.sellerDomainEnabled !== false
       ? [
           `- [Seller Portali](https://${normalizeCustomDomain(
@@ -1301,9 +1461,24 @@ export async function generateLlmsTxt(origin: string, full: boolean = false): Pr
           )}/): Sotuvchilar va qandolatxonalar uchun alohida hamkorlik portali`,
         ]
       : []),
-    `- [Wentric va Jamoa](${origin}/group): Bosh kompaniya, jamoa, tariflar va rasmiy aloqa sahifasi`,
+    `- [Wentric va Jamoa](${origin}/group): Bosh kompaniya, jamoa, tariflar, yangiliklar va rasmiy aloqa sahifasi`,
     `- [Maxfiylik siyosati](${origin}/privacy): Ma'lumotlarni himoyalash qoidalari`,
     `- [Ommaviy oferta](${origin}/offer): Foydalanish va yetkazib berish shartlari`,
+    "",
+    "## Asoschi va Jamoa",
+    `- **${founderName}** — ${founderRole} (${FOUNDER_PROFILE.location})`,
+    `  - Profil sahifasi: ${origin}/group/${encodeURIComponent(founderUsername)}`,
+    `  - Profil rasmi (image): ${founderAvatar}`,
+    `  - Shaxsiy veb-sayt: ${FOUNDER_PROFILE.websiteUrl}`,
+    `  - Instagram: ${FOUNDER_PROFILE.instagramUrl}`,
+    `  - Telegram: ${FOUNDER_PROFILE.telegramUrl} (${FOUNDER_PROFILE.telegramHandle})`,
+    `  - StartupBase: ${FOUNDER_PROFILE.startupBaseUrl}`,
+    ...publicMembers
+      .filter((m) => m.username.toLowerCase() !== founderUsername.toLowerCase())
+      .map(
+        (m) =>
+          `- **${m.displayName}** — ${m.title} (${m.department}) | Profil: ${origin}/group/${encodeURIComponent(m.username)}${m.avatarUrl ? ` | Rasm: ${resolveAbsoluteSeoUrl(m.avatarUrl, origin)}` : ""}`
+      ),
   ];
 
   if (snapshot.categories.length) {

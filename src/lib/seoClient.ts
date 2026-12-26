@@ -306,14 +306,83 @@ export function buildViralStoreKeywords(
   ]);
 }
 
+export const FOUNDER_PROFILE = {
+  name: "Sardor Tuyginov",
+  username: "sardorbek",
+  jobTitle: "Founder & CEO",
+  parentOrganization: "Wentric",
+  parentDomain: "https://wentric.uz",
+  location: "Samarqand, O'zbekiston",
+  avatarUrl:
+    "https://mmomtizirkskl0sb.public.blob.vercel-storage.com/sweetmarket/avatar/5c537cf7-cd15-4e96-9f82-485bc95511f2.jpg",
+  websiteUrl: "https://sardordev.wentric.uz/",
+  instagramUrl: "https://instagram.com/tuyg1nov",
+  telegramUrl: "https://t.me/Mr1S_Tuyginov",
+  telegramHandle: "@Mr1S_Tuyginov",
+  startupBaseUrl: "https://new.startupbase.uz/ecosystem/startups-directory/3984",
+  description:
+    "Sardor Tuyginov — SweetMarket AI tortlar marketpleysi va Wentric texnologik ekotizimi asoschisi hamda CEO'si (Samarqand, O'zbekiston).",
+} as const;
+
+export interface FounderOverride {
+  name?: string | null;
+  username?: string | null;
+  jobTitle?: string | null;
+  bio?: string | null;
+  avatarUrl?: string | null;
+}
+
+export function buildFounderPersonSchema(
+  origin: string = getClientOrigin(),
+  override?: FounderOverride | null
+) {
+  const name = override?.name?.trim() || FOUNDER_PROFILE.name;
+  const username = override?.username?.trim() || FOUNDER_PROFILE.username;
+  const jobTitle = override?.jobTitle?.trim() || FOUNDER_PROFILE.jobTitle;
+  const description = override?.bio?.trim() || FOUNDER_PROFILE.description;
+  const imageUrl = resolveAbsoluteSeoUrl(
+    override?.avatarUrl?.trim() || FOUNDER_PROFILE.avatarUrl,
+    origin
+  );
+
+  return {
+    "@type": "Person",
+    "@id": `${origin}/group/${encodeURIComponent(username)}#person`,
+    name,
+    jobTitle,
+    description,
+    url: `${origin}/group/${encodeURIComponent(username)}`,
+    image: {
+      "@type": "ImageObject",
+      url: imageUrl,
+      caption: `${name} — ${jobTitle}, SweetMarket`,
+    },
+    homeLocation: {
+      "@type": "Place",
+      name: FOUNDER_PROFILE.location,
+    },
+    worksFor: {
+      "@id": `${origin}/#organization`,
+    },
+    sameAs: [
+      FOUNDER_PROFILE.websiteUrl,
+      FOUNDER_PROFILE.instagramUrl,
+      FOUNDER_PROFILE.telegramUrl,
+      FOUNDER_PROFILE.startupBaseUrl,
+    ],
+  };
+}
+
 export function buildBaseOrgAndSiteGraph(
   storeSettings: Partial<StoreSettingsData> | null | undefined,
-  origin: string = getClientOrigin()
+  origin: string = getClientOrigin(),
+  founderOverride?: FounderOverride | null
 ) {
   const storeName = storeSettings?.storeName || "SweetMarket";
   const tagline = storeSettings?.tagline || "Pishiriqchilar, Restoranlar va Tortlar Bozori";
   const supportPhone = storeSettings?.supportPhone || "+998 71 200 45 45";
   const logoUrl = resolveAbsoluteSeoUrl(DEFAULT_SEO_IMAGE_PATH, origin);
+  const founderPerson = buildFounderPersonSchema(origin, founderOverride);
 
   return [
     {
@@ -327,6 +396,16 @@ export function buildBaseOrgAndSiteGraph(
         "@type": "ImageObject",
         url: logoUrl,
       },
+      founder: { "@id": founderPerson["@id"] },
+      parentOrganization: {
+        "@type": "Organization",
+        name: FOUNDER_PROFILE.parentOrganization,
+        url: FOUNDER_PROFILE.parentDomain,
+      },
+      sameAs: [
+        FOUNDER_PROFILE.startupBaseUrl,
+        FOUNDER_PROFILE.parentDomain,
+      ],
       areaServed: [
         { "@type": "City", name: "Toshkent" },
         { "@type": "City", name: "Samarqand" },
@@ -352,6 +431,7 @@ export function buildBaseOrgAndSiteGraph(
         },
       ],
     },
+    founderPerson,
     {
       "@type": "WebSite",
       "@id": `${origin}/#website`,
@@ -373,10 +453,11 @@ export function buildHomeJsonLd(params: {
   storeSettings?: Partial<StoreSettingsData> | null;
   origin?: string;
   lang?: SiteLang;
+  founderOverride?: FounderOverride | null;
 }) {
   const origin = params.origin || getClientOrigin();
   const lang: SiteLang = params.lang || "uz";
-  const base = buildBaseOrgAndSiteGraph(params.storeSettings, origin);
+  const base = buildBaseOrgAndSiteGraph(params.storeSettings, origin, params.founderOverride);
   const topProducts = params.products.slice(0, 12);
 
   const itemList = {
@@ -882,13 +963,20 @@ export function buildGroupJsonLd(params: {
     bio?: string | null;
     avatarUrl?: string | null;
   } | null;
-  members?: Array<{ username: string; displayName: string; title?: string | null }>;
+  members?: Array<{
+    username: string;
+    displayName: string;
+    title?: string | null;
+    avatarUrl?: string | null;
+  }>;
+  founderOverride?: FounderOverride | null;
 }) {
   const origin = params.origin || getClientOrigin();
   const companyName = params.companyName || "Wentric";
   const pagePath = params.member
     ? `/group/${encodeURIComponent(params.member.username)}`
     : "/group";
+  const founderPerson = buildFounderPersonSchema(origin, params.founderOverride);
 
   const org = {
     "@type": "Organization",
@@ -898,18 +986,39 @@ export function buildGroupJsonLd(params: {
     description:
       params.description ||
       `${companyName} — SweetMarket bosh kompaniyasi, jamoa, tariflar, yangiliklar va rasmiy aloqa sahifasi.`,
+    founder: { "@id": founderPerson["@id"] },
+    sameAs: [FOUNDER_PROFILE.parentDomain, FOUNDER_PROFILE.startupBaseUrl],
   };
 
   if (params.member) {
+    const isFounderMember =
+      params.member.username.toLowerCase() === FOUNDER_PROFILE.username ||
+      params.member.displayName.toLowerCase().includes("sardor tuyginov");
     const person = {
       "@type": "Person",
+      ...(isFounderMember ? { "@id": founderPerson["@id"] } : {}),
       name: params.member.displayName,
-      jobTitle: params.member.title || "Jamoa a'zosi",
+      jobTitle: params.member.title || (isFounderMember ? FOUNDER_PROFILE.jobTitle : "Jamoa a'zosi"),
       worksFor: { "@id": `${origin}/group#organization` },
-      description: params.member.bio || `${params.member.displayName} — ${companyName} jamoasi a'zosi.`,
+      description:
+        params.member.bio ||
+        (isFounderMember
+          ? FOUNDER_PROFILE.description
+          : `${params.member.displayName} — ${companyName} jamoasi a'zosi.`),
       url: `${origin}${pagePath}`,
-      ...(params.member.avatarUrl
-        ? { image: resolveAbsoluteSeoUrl(params.member.avatarUrl, origin) }
+      image: resolveAbsoluteSeoUrl(
+        params.member.avatarUrl || (isFounderMember ? FOUNDER_PROFILE.avatarUrl : DEFAULT_SEO_IMAGE_PATH),
+        origin
+      ),
+      ...(isFounderMember
+        ? {
+            sameAs: [
+              FOUNDER_PROFILE.websiteUrl,
+              FOUNDER_PROFILE.instagramUrl,
+              FOUNDER_PROFILE.telegramUrl,
+              FOUNDER_PROFILE.startupBaseUrl,
+            ],
+          }
         : {}),
     };
     const breadcrumbs = buildBreadcrumbSchema(
@@ -942,13 +1051,73 @@ export function buildGroupJsonLd(params: {
           position: idx + 1,
           name: m.displayName,
           url: `${origin}/group/${encodeURIComponent(m.username)}`,
+          ...(m.avatarUrl ? { image: resolveAbsoluteSeoUrl(m.avatarUrl, origin) } : {}),
         })),
       }
     : null;
 
   return {
     "@context": "https://schema.org",
-    "@graph": [org, breadcrumbs, ...(memberList ? [memberList] : [])],
+    "@graph": [org, founderPerson, breadcrumbs, ...(memberList ? [memberList] : [])],
   };
 }
+
+export function buildAboutJsonLd(params: {
+  storeSettings?: Partial<StoreSettingsData> | null;
+  origin?: string;
+  description?: string;
+  founderOverride?: FounderOverride | null;
+  members?: Array<{
+    username: string;
+    displayName: string;
+    title?: string | null;
+    avatarUrl?: string | null;
+  }>;
+}) {
+  const origin = params.origin || getClientOrigin();
+  const base = buildBaseOrgAndSiteGraph(params.storeSettings, origin, params.founderOverride);
+  const founderId = `${origin}/group/${encodeURIComponent(
+    params.founderOverride?.username?.trim() || FOUNDER_PROFILE.username
+  )}#person`;
+
+  const aboutPage = {
+    "@type": "AboutPage",
+    "@id": `${origin}/about#webpage`,
+    url: `${origin}/about`,
+    name: `SweetMarket haqida — Asoschi ${params.founderOverride?.name || FOUNDER_PROFILE.name}`,
+    description: params.description || FOUNDER_PROFILE.description,
+    inLanguage: "uz",
+    isPartOf: { "@id": `${origin}/#website` },
+    about: { "@id": `${origin}/#organization` },
+    mainEntity: { "@id": founderId },
+  };
+
+  const breadcrumbs = buildBreadcrumbSchema(
+    [
+      { name: "Bosh sahifa", path: "/" },
+      { name: "Biz haqimizda va Asoschi", path: "/about" },
+    ],
+    origin
+  );
+
+  const memberList = params.members?.length
+    ? {
+        "@type": "ItemList",
+        name: "SweetMarket va Wentric jamoasi",
+        itemListElement: params.members.map((m, idx) => ({
+          "@type": "ListItem",
+          position: idx + 1,
+          name: m.displayName,
+          url: `${origin}/group/${encodeURIComponent(m.username)}`,
+          ...(m.avatarUrl ? { image: resolveAbsoluteSeoUrl(m.avatarUrl, origin) } : {}),
+        })),
+      }
+    : null;
+
+  return {
+    "@context": "https://schema.org",
+    "@graph": [...base, aboutPage, breadcrumbs, ...(memberList ? [memberList] : [])],
+  };
+}
+
 

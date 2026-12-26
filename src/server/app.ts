@@ -716,6 +716,15 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
     pushUrl({ loc: `${origin}/ai-tort`, lastmod: todayIso, changefreq: "weekly", priority: "0.9" });
     pushUrl({ loc: `${origin}/restoranlar`, lastmod: todayIso, changefreq: "daily", priority: "0.9" });
     pushUrl({ loc: `${origin}/hamkor-bolish`, lastmod: todayIso, changefreq: "weekly", priority: "0.8" });
+    pushUrl({
+      loc: `${origin}/about`,
+      lastmod: todayIso,
+      changefreq: "monthly",
+      priority: "0.8",
+      imageLoc:
+        "https://mmomtizirkskl0sb.public.blob.vercel-storage.com/sweetmarket/avatar/5c537cf7-cd15-4e96-9f82-485bc95511f2.jpg",
+      imageTitle: "Sardor Tuyginov — Founder & CEO, SweetMarket",
+    });
     pushUrl({ loc: `${origin}/group`, lastmod: todayIso, changefreq: "weekly", priority: "0.7" });
     pushUrl({ loc: `${origin}/privacy`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" });
     pushUrl({ loc: `${origin}/offer`, lastmod: todayIso, changefreq: "monthly", priority: "0.5" });

@@ -220,7 +220,13 @@ function isTeamLocation(): boolean {
 
 function isGroupLocation(): boolean {
   if (typeof window === "undefined") return false;
-  return window.location.pathname === "/group" || window.location.pathname.startsWith("/group/");
+  const p = window.location.pathname;
+  return (
+    p === "/group" ||
+    p.startsWith("/group/") ||
+    p === "/about" ||
+    p === "/biz-haqimizda"
+  );
 }
 
 function getGroupUsernameFromLocation(): string | null {
@@ -237,6 +243,8 @@ const RESERVED_TOP_SLUGS = new Set([
   "marketing",
   "team",
   "group",
+  "about",
+  "biz-haqimizda",
   "api",
   "assets",
   "src",
