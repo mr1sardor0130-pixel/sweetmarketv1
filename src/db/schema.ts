@@ -981,3 +981,86 @@ export const teamMemberBoxes = pgTable("team_member_boxes", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+// ================= ADMIN MAIL WORKSPACE (RESEND) =================
+
+export interface MailAttachmentMeta {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes?: number;
+  contentDisposition?: string | null;
+  contentId?: string | null;
+  downloadUrl?: string | null;
+}
+
+export interface MailTagItem {
+  name: string;
+  value: string;
+}
+
+export const mailMessages = pgTable("mail_messages", {
+  id: serial("id").primaryKey(),
+  resendEmailId: text("resend_email_id").unique(),
+  direction: text("direction").notNull().default("outbound"), // inbound | outbound
+  folder: text("folder").notNull().default("inbox"), // inbox | sent | drafts | scheduled | archive | trash
+  threadKey: text("thread_key").notNull(),
+  messageIdHeader: text("message_id_header"),
+  inReplyTo: text("in_reply_to"),
+  referencesHeader: text("references_header"),
+  fromEmail: text("from_email").notNull(),
+  fromName: text("from_name"),
+  toEmails: jsonb("to_emails").$type<string[]>().notNull().default([]),
+  ccEmails: jsonb("cc_emails").$type<string[]>().notNull().default([]),
+  bccEmails: jsonb("bcc_emails").$type<string[]>().notNull().default([]),
+  replyToEmails: jsonb("reply_to_emails").$type<string[]>().notNull().default([]),
+  subject: text("subject").notNull().default("(Mavzusiz)"),
+  bodyText: text("body_text"),
+  bodyHtml: text("body_html"),
+  snippet: text("snippet"),
+  attachmentsJson: jsonb("attachments_json").$type<MailAttachmentMeta[]>().notNull().default([]),
+  tagsJson: jsonb("tags_json").$type<MailTagItem[]>().notNull().default([]),
+  status: text("status").notNull().default("sent"),
+  // received | draft | scheduled | queued | sent | delivered | delivery_delayed | bounced | complained | opened | clicked | failed | canceled
+  scheduledAt: timestamp("scheduled_at"),
+  isRead: boolean("is_read").notNull().default(false),
+  isStarred: boolean("is_starred").notNull().default(false),
+  labelsJson: jsonb("labels_json").$type<string[]>().notNull().default([]),
+  lastEventAt: timestamp("last_event_at"),
+  sentByAdmin: text("sent_by_admin"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const mailSenderAliases = pgTable("mail_sender_aliases", {
+  id: serial("id").primaryKey(),
+  displayName: text("display_name").notNull(),
+  email: text("email").notNull().unique(),
+  signatureHtml: text("signature_html"),
+  isDefault: boolean("is_default").notNull().default(false),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const mailTemplates = pgTable("mail_templates", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  category: text("category").notNull().default("Umumiy"),
+  subject: text("subject").notNull(),
+  bodyHtml: text("body_html").notNull(),
+  bodyText: text("body_text"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const mailEvents = pgTable("mail_events", {
+  id: serial("id").primaryKey(),
+  messageId: integer("message_id").references(() => mailMessages.id, { onDelete: "cascade" }),
+  resendEmailId: text("resend_email_id"),
+  eventType: text("event_type").notNull(),
+  summary: text("summary"),
+  payloadJson: jsonb("payload_json").$type<Record<string, unknown>>().notNull().default({}),
+  occurredAt: timestamp("occurred_at").defaultNow().notNull(),
+});
+

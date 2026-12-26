@@ -1346,6 +1346,82 @@ export async function ensureDatabaseReady(): Promise<boolean> {
 
     await ensureTeamSchema();
 
+    // Admin Mail Workspace (Resend API)
+    await sql`
+      CREATE TABLE IF NOT EXISTS mail_messages (
+        id SERIAL PRIMARY KEY,
+        resend_email_id TEXT UNIQUE,
+        direction TEXT NOT NULL DEFAULT 'outbound',
+        folder TEXT NOT NULL DEFAULT 'inbox',
+        thread_key TEXT NOT NULL,
+        message_id_header TEXT,
+        in_reply_to TEXT,
+        references_header TEXT,
+        from_email TEXT NOT NULL,
+        from_name TEXT,
+        to_emails JSONB NOT NULL DEFAULT '[]'::jsonb,
+        cc_emails JSONB NOT NULL DEFAULT '[]'::jsonb,
+        bcc_emails JSONB NOT NULL DEFAULT '[]'::jsonb,
+        reply_to_emails JSONB NOT NULL DEFAULT '[]'::jsonb,
+        subject TEXT NOT NULL DEFAULT '(Mavzusiz)',
+        body_text TEXT,
+        body_html TEXT,
+        snippet TEXT,
+        attachments_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        status TEXT NOT NULL DEFAULT 'sent',
+        scheduled_at TIMESTAMP,
+        is_read BOOLEAN NOT NULL DEFAULT FALSE,
+        is_starred BOOLEAN NOT NULL DEFAULT FALSE,
+        labels_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        last_event_at TIMESTAMP,
+        sent_by_admin TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_mail_messages_folder_created ON mail_messages (folder, created_at DESC)`;
+    await sql`CREATE INDEX IF NOT EXISTS idx_mail_messages_thread_key ON mail_messages (thread_key)`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS mail_sender_aliases (
+        id SERIAL PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        signature_html TEXT,
+        is_default BOOLEAN NOT NULL DEFAULT FALSE,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS mail_templates (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'Umumiy',
+        subject TEXT NOT NULL,
+        body_html TEXT NOT NULL,
+        body_text TEXT,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS mail_events (
+        id SERIAL PRIMARY KEY,
+        message_id INTEGER REFERENCES mail_messages(id) ON DELETE CASCADE,
+        resend_email_id TEXT,
+        event_type TEXT NOT NULL,
+        summary TEXT,
+        payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        occurred_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_mail_events_msg ON mail_events (message_id, occurred_at DESC)`;
+
     schemaInitialized = true;
   })();
 

@@ -4,6 +4,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { normalizeTargetGender, normalizeTargetRecipients } from "../lib/cakeRules.ts";
 import { buildTotpUri, generateTotpSecret, verifyTotpToken } from "../lib/totp.ts";
 import { registerPitchDeckAdminRoutes } from "./pitchDeckRoutes.ts";
+import { registerMailAdminRoutes } from "./mailRoutes.ts";
 import QRCode from "qrcode";
 import {
   ensureAdminCredentialSchema,
@@ -6811,6 +6812,7 @@ export function createAdminRouter() {
   });
 
   registerPitchDeckAdminRoutes(router);
+  registerMailAdminRoutes(router);
 
   return router;
 }

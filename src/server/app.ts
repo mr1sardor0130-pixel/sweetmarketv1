@@ -143,6 +143,7 @@ import { createMarketingRouter } from "./marketingRoutes.ts";
 import { createPartnerRouter } from "./partnerRoutes.ts";
 import { createTeamRouter } from "./teamRoutes.ts";
 import { createV1ApiRouter } from "./v1ApiRoutes.ts";
+import { registerResendWebhookRoute } from "./mailRoutes.ts";
 import { registerWentricOAuthRoutes } from "./wentricOAuth.ts";
 
 function getAdminAccessFlags(user: any): {
@@ -345,6 +346,9 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
 
   // Mount Native Android & Partner Secure API v1 router
   app.use("/api/v1", createV1ApiRouter());
+
+  // Mount Resend Inbound & Event Webhook (Svix HMAC-SHA256 verified)
+  registerResendWebhookRoute(app);
 
   // Public Security Lockdown Status check for current caller IP
   app.get("/api/security/lockdown-status", async (req, res) => {

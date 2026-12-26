@@ -35,6 +35,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mail,
   MapPin,
   Megaphone,
   Menu,
@@ -68,6 +69,7 @@ import {
 } from "lucide-react";
 import { AdminBatchImporterPanel, AdminQuickAddBar } from "./AdminProductSpeedTools";
 import AdminPresentationStudio from "./AdminPresentationStudio";
+import { AdminMailWorkspace } from "./AdminMailWorkspace";
 import {
   MARKUP_TYPE_OPTIONS,
   ProductMarkupType,
@@ -108,6 +110,7 @@ type AdminSection =
   | "presentation"
   | "ai_cakes"
   | "chats"
+  | "mail"
   | "marketing"
   | "media"
   | "api_system"
@@ -144,6 +147,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   presentation: "Loyiha Taqdimoti",
   ai_cakes: "AI Tort Arizalari & Narxlash",
   chats: "Mijozlar Chati (Telegram Live Support)",
+  mail: "Mail Workspace (Resend API)",
   marketing: "Promokodlar, Bonuslar va Bannerlar",
   media: "Vercel Blob Media",
   api_system: "Android & API Tizimi (Kalitlar, Himoya & DOCX)",
@@ -493,6 +497,7 @@ export default function AdminPanel({
   // Live Support Chat CRM State
   const [chatThreads, setChatThreads] = useState<any[]>([]);
   const [chatUnreadTotal, setChatUnreadTotal] = useState<number>(0);
+  const [mailUnreadCount, setMailUnreadCount] = useState<number>(0);
   const [chatStatusFilter, setChatStatusFilter] = useState<"all" | "open" | "closed">("all");
   const [chatSearch, setChatSearch] = useState("");
   const [selectedChatThread, setSelectedChatThread] = useState<any | null>(null);
@@ -2308,6 +2313,12 @@ export default function AdminPanel({
                 label: "Mijozlar Chati",
                 icon: MessageSquare,
                 badge: chatUnreadTotal || Number(dashboard?.kpis?.unreadChatCount || 0),
+              },
+              {
+                id: "mail",
+                label: "Mail Workspace",
+                icon: Mail,
+                badge: mailUnreadCount,
               },
               { id: "marketing", label: "Marketing & Promolar", icon: Tag, badge: 0 },
               { id: "media", label: "Blob Media Kutubxona", icon: FolderOpen, badge: 0 },
@@ -7836,6 +7847,13 @@ export default function AdminPanel({
 
           {section === "presentation" && (
             <AdminPresentationStudio apiFetch={apiFetch} />
+          )}
+
+          {section === "mail" && (
+            <AdminMailWorkspace
+              apiFetch={apiFetch}
+              onUnreadCountChange={setMailUnreadCount}
+            />
           )}
 
           {/* 8. SETTINGS, SECURITY (2FA) & TELEGRAM BOT SECTION */}
