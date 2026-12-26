@@ -1036,6 +1036,7 @@ export const mailSenderAliases = pgTable("mail_sender_aliases", {
   id: serial("id").primaryKey(),
   displayName: text("display_name").notNull(),
   email: text("email").notNull().unique(),
+  avatarUrl: text("avatar_url"),
   signatureHtml: text("signature_html"),
   isDefault: boolean("is_default").notNull().default(false),
   isActive: boolean("is_active").notNull().default(true),

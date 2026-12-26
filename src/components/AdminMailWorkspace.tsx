@@ -22,6 +22,7 @@ import {
   Link2,
   List,
   Loader2,
+  Lock,
   Mail,
   MailOpen,
   Maximize2,
@@ -36,10 +37,12 @@ import {
   Search,
   Send,
   Settings,
+  ShieldCheck,
   Sparkles,
   Star,
   Tag,
   Trash2,
+  Unlock,
   Users,
   Webhook,
   X,
@@ -48,6 +51,8 @@ import {
 interface AdminMailWorkspaceProps {
   apiFetch: (url: string, options?: RequestInit) => Promise<any>;
   onUnreadCountChange?: (count: number) => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 type MailView =
@@ -123,10 +128,20 @@ interface MailAlias {
   id: number;
   displayName: string;
   email: string;
+  avatarUrl?: string | null;
   signatureHtml?: string | null;
   isDefault: boolean;
   isActive: boolean;
 }
+
+const AVATAR_PRESETS = [
+  { label: "SweetMarket Logo", url: "/assets/aistudio/sweetmarket_icon_trimmed.png" },
+  {
+    label: "Sardor (Founder)",
+    url: "https://mmomtizirkskl0sb.public.blob.vercel-storage.com/sweetmarket/avatar/5c537cf7-cd15-4e96-9f82-485bc95511f2.jpg",
+  },
+  { label: "Wentric Logo", url: "/assets/wentric-logo.jpg" },
+];
 
 interface MailTemplate {
   id: number;
@@ -222,6 +237,8 @@ function readFileAsBase64(file: File): Promise<string> {
 export function AdminMailWorkspace({
   apiFetch,
   onUnreadCountChange,
+  isFullscreen = false,
+  onToggleFullscreen,
 }: AdminMailWorkspaceProps) {
   const [view, setView] = useState<MailView>("messages");
   const [folder, setFolder] = useState<MailFolder>("inbox");
@@ -245,6 +262,8 @@ export function AdminMailWorkspace({
     trash: 0,
     bounced: 0,
   });
+  const [mailboxUnread, setMailboxUnread] = useState<Record<string, number>>({});
+  const [mailboxTotals, setMailboxTotals] = useState<Record<string, number>>({});
   const [labelsList, setLabelsList] = useState<Array<{ name: string; count: number }>>([]);
   const [aliases, setAliases] = useState<MailAlias[]>([]);
   const [templates, setTemplates] = useState<MailTemplate[]>([]);
@@ -262,6 +281,7 @@ export function AdminMailWorkspace({
 
   // Quick reply inline box
   const [replyText, setReplyText] = useState<string>("");
+  const [replyIncludeLogo, setReplyIncludeLogo] = useState<boolean>(true);
   const [replySending, setReplySending] = useState<boolean>(false);
 
   // Sync & Toast feedback
@@ -285,6 +305,8 @@ export function AdminMailWorkspace({
   const [composeMinimized, setComposeMinimized] = useState<boolean>(false);
   const [composeExpanded, setComposeExpanded] = useState<boolean>(false);
   const [composeFrom, setComposeFrom] = useState<string>("");
+  const [composeSenderLocked, setComposeSenderLocked] = useState<boolean>(false);
+  const [composeIncludeLogo, setComposeIncludeLogo] = useState<boolean>(true);
   const [composeTo, setComposeTo] = useState<string>("");
   const [composeCc, setComposeCc] = useState<string>("");
   const [composeBcc, setComposeBcc] = useState<string>("");
@@ -334,7 +356,10 @@ export function AdminMailWorkspace({
   // Aliases & Templates form state
   const [newAliasName, setNewAliasName] = useState<string>("");
   const [newAliasEmail, setNewAliasEmail] = useState<string>("");
+  const [newAliasAvatar, setNewAliasAvatar] = useState<string>("");
   const [newAliasSig, setNewAliasSig] = useState<string>("");
+  const [editingAliasAvatarId, setEditingAliasAvatarId] = useState<number | null>(null);
+  const [editingAliasAvatarUrl, setEditingAliasAvatarUrl] = useState<string>("");
   const [newTplName, setNewTplName] = useState<string>("");
   const [newTplCat, setNewTplCat] = useState<string>("Hamkorlik");
   const [newTplSubject, setNewTplSubject] = useState<string>("");
@@ -366,23 +391,82 @@ export function AdminMailWorkspace({
     }
   }, [showToast]);
 
+  const activeAlias = useMemo(() => {
+    if (!activeMailbox) return null;
+    const norm = activeMailbox.toLowerCase().trim();
+    return aliases.find((a) => a.email.toLowerCase().trim() === norm) || null;
+  }, [aliases, activeMailbox]);
+
+  const totalUnreadAllMailboxes = useMemo(() => {
+    const vals = Object.values(mailboxUnread);
+    if (vals.length === 0) return counts.unread;
+    return vals.reduce((acc, n) => acc + Number(n || 0), 0);
+  }, [mailboxUnread, counts.unread]);
+
+  const renderAliasAvatar = useCallback(
+    (alias: { displayName?: string | null; email?: string | null; avatarUrl?: string | null } | null, size: "sm" | "md" = "md") => {
+      const dim = size === "sm" ? "w-5 h-5 text-[10px]" : "w-8 h-8 text-xs";
+      const label = (alias?.displayName || alias?.email || "S").trim();
+      const initials = label.slice(0, 2).toUpperCase();
+      if (alias?.avatarUrl) {
+        return (
+          <img
+            src={alias.avatarUrl}
+            alt={label}
+            referrerPolicy="no-referrer"
+            className={`${dim} rounded-full object-cover border border-slate-200 bg-white shrink-0`}
+          />
+        );
+      }
+      return (
+        <span
+          className={`${dim} rounded-full bg-[#5B2E10] text-white font-bold flex items-center justify-center shrink-0`}
+        >
+          {initials}
+        </span>
+      );
+    },
+    []
+  );
+
   const loadStatus = useCallback(async () => {
     setStatusLoading(true);
     try {
-      const data = await apiFetch("/api/admin/mail/status");
+      const qs = activeMailbox ? `?mailbox=${encodeURIComponent(activeMailbox)}` : "";
+      const data = await apiFetch(`/api/admin/mail/status${qs}`);
       setResendConfigured(Boolean(data?.configured));
       setWebhookConfigured(Boolean(data?.webhookSecretConfigured));
       if (data?.defaultFrom) setDefaultFrom(String(data.defaultFrom));
+      if (data?.mailboxUnread && typeof data.mailboxUnread === "object") {
+        setMailboxUnread(data.mailboxUnread);
+      }
+      if (data?.mailboxTotals && typeof data.mailboxTotals === "object") {
+        setMailboxTotals(data.mailboxTotals);
+      }
       if (data?.counts) {
         setCounts(data.counts);
-        onUnreadCountChange?.(Number(data.counts.unread || 0));
+        const globalUnread = activeMailbox
+          ? Object.values(data?.mailboxUnread || {}).reduce(
+              (s: number, n: any) => s + Number(n || 0),
+              0
+            )
+          : Number(data.counts.unread || 0);
+        onUnreadCountChange?.(globalUnread);
       }
       if (Array.isArray(data?.labels)) setLabelsList(data.labels);
       if (Array.isArray(data?.aliases)) {
         setAliases(data.aliases);
         setComposeFrom((prev) => {
           if (prev) return prev;
-          const def = data.aliases.find((a: MailAlias) => a.isDefault && a.isActive) || data.aliases[0];
+          const matchingActive = activeMailbox
+            ? data.aliases.find(
+                (a: MailAlias) => a.email.toLowerCase() === activeMailbox.toLowerCase()
+              )
+            : null;
+          const def =
+            matchingActive ||
+            data.aliases.find((a: MailAlias) => a.isDefault && a.isActive) ||
+            data.aliases[0];
           return def ? `${def.displayName} <${def.email}>` : data.defaultFrom || "";
         });
       }
@@ -392,7 +476,7 @@ export function AdminMailWorkspace({
     } finally {
       setStatusLoading(false);
     }
-  }, [apiFetch, onUnreadCountChange, showToast]);
+  }, [apiFetch, activeMailbox, onUnreadCountChange, showToast]);
 
   const loadMessages = useCallback(async () => {
     setMessagesLoading(true);
@@ -587,7 +671,18 @@ export function AdminMailWorkspace({
     return () => window.clearInterval(timer);
   }, [resendConfigured, webhookConfigured, view, handleSync]);
 
+  const switchMailbox = (email: string) => {
+    setActiveMailbox(email);
+    setView("messages");
+    setFolder("inbox");
+    setActiveLabel("");
+    setActiveMessageId(null);
+    setActiveThread([]);
+    setReplyText("");
+  };
+
   const openComposeNew = (prefill?: {
+    fromAccountEmail?: string;
     to?: string;
     cc?: string;
     subject?: string;
@@ -597,8 +692,17 @@ export function AdminMailWorkspace({
     threadKey?: string | null;
     draftId?: number | null;
   }) => {
-    const defAlias = aliases.find((a) => a.isDefault && a.isActive) || aliases[0];
-    setComposeFrom(defAlias ? `${defAlias.displayName} <${defAlias.email}>` : defaultFrom);
+    const preferredEmail = activeAlias?.email || prefill?.fromAccountEmail || "";
+    const chosenAlias =
+      (preferredEmail
+        ? aliases.find((a) => a.email.toLowerCase() === preferredEmail.toLowerCase())
+        : null) ||
+      aliases.find((a) => a.isDefault && a.isActive) ||
+      aliases[0];
+
+    setComposeFrom(chosenAlias ? `${chosenAlias.displayName} <${chosenAlias.email}>` : defaultFrom);
+    setComposeSenderLocked(Boolean(activeAlias));
+    setComposeIncludeLogo(Boolean(chosenAlias?.avatarUrl));
     setComposeTo(prefill?.to || "");
     setComposeCc(prefill?.cc || "");
     setComposeBcc("");
@@ -608,8 +712,8 @@ export function AdminMailWorkspace({
     setComposeHtml(
       prefill?.html !== undefined
         ? prefill.html
-        : defAlias?.signatureHtml
-          ? `\n\n${defAlias.signatureHtml}`
+        : chosenAlias?.signatureHtml
+          ? `\n\n${chosenAlias.signatureHtml}`
           : ""
     );
     setComposeSchedule("");
@@ -682,6 +786,7 @@ export function AdminMailWorkspace({
         subject: composeSubject,
         html: composeHtml.includes("<") ? composeHtml : composeHtml.replace(/\n/g, "<br/>"),
         text: composeHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+        includeLogo: composeIncludeLogo,
         scheduledAt: composeSchedule ? new Date(composeSchedule).toISOString() : undefined,
         labels: composeLabels
           .split(",")
@@ -724,6 +829,36 @@ export function AdminMailWorkspace({
     return activeThread.find((t) => t.id === activeMessageId) || activeThread[activeThread.length - 1] || null;
   }, [activeMessageId, activeThread]);
 
+  const detectMessageOwnerAlias = useCallback(
+    (msg: MailMessageFull | null): MailAlias | null => {
+      if (!msg) return null;
+      const partyEmails = [
+        msg.fromEmail,
+        ...(msg.toEmails || []),
+        ...(msg.ccEmails || []),
+      ].map((e) => String(e || "").toLowerCase().trim());
+      return (
+        aliases.find((a) => partyEmails.includes(a.email.toLowerCase().trim())) || null
+      );
+    },
+    [aliases]
+  );
+
+  const effectiveReplyAlias = useMemo(() => {
+    if (activeAlias) return activeAlias;
+    return (
+      detectMessageOwnerAlias(activeMessage) ||
+      aliases.find((a) => a.isDefault && a.isActive) ||
+      aliases[0] ||
+      null
+    );
+  }, [activeAlias, detectMessageOwnerAlias, activeMessage, aliases]);
+
+  const detectedMsgAlias = useMemo(
+    () => detectMessageOwnerAlias(activeMessage),
+    [detectMessageOwnerAlias, activeMessage]
+  );
+
   const handleQuickReply = async () => {
     if (!activeMessage || !replyText.trim()) return;
     setReplySending(true);
@@ -732,9 +867,9 @@ export function AdminMailWorkspace({
         activeMessage.direction === "inbound"
           ? activeMessage.replyToEmails?.[0] || activeMessage.fromEmail
           : (activeMessage.toEmails || []).find((e) => e && e !== "unknown@sweetmarket.uz") || "";
-      const defAlias = aliases.find((a) => a.isDefault && a.isActive) || aliases[0];
-      const fromVal = defAlias ? `${defAlias.displayName} <${defAlias.email}>` : defaultFrom;
-      const htmlBody = `<p>${replyText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br/>")}</p>${defAlias?.signatureHtml || ""}`;
+      const chosenAlias = effectiveReplyAlias;
+      const fromVal = chosenAlias ? `${chosenAlias.displayName} <${chosenAlias.email}>` : defaultFrom;
+      const htmlBody = `<p>${replyText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br/>")}</p>${chosenAlias?.signatureHtml || ""}`;
       await apiFetch("/api/admin/mail/messages/send", {
         method: "POST",
         body: JSON.stringify({
@@ -745,6 +880,7 @@ export function AdminMailWorkspace({
             : `Re: ${activeMessage.subject}`,
           html: htmlBody,
           text: replyText,
+          includeLogo: replyIncludeLogo && Boolean(chosenAlias?.avatarUrl),
           inReplyTo: activeMessage.messageIdHeader || undefined,
           references: [activeMessage.referencesHeader, activeMessage.messageIdHeader]
             .filter(Boolean)
@@ -753,7 +889,7 @@ export function AdminMailWorkspace({
         }),
       });
       setReplyText("");
-      showToast("ok", "Javob yuborildi!");
+      showToast("ok", `Javob ${chosenAlias?.email || "SweetMarket"} nomidan yuborildi!`);
       await Promise.all([openMessage(activeMessage.id), loadStatus(), loadMessages()]);
     } catch (err: any) {
       showToast("err", err?.message || "Javob yuborilmadi.");
@@ -866,15 +1002,30 @@ export function AdminMailWorkspace({
   return (
     <div className="space-y-4">
       {/* Top Status Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[#5B2E10] text-white flex items-center justify-center shrink-0">
-            <Mail className="w-4 h-4" />
-          </div>
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">SweetMarket Mail Workspace</h2>
-            <p className="text-[11px] text-slate-500">
-              Resend API orqali kiruvchi, chiquvchi, rejalashtirilgan xatlar va domen boshqaruvi
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+        <div className="flex items-center gap-3 min-w-0">
+          {activeAlias ? (
+            renderAliasAvatar(activeAlias, "md")
+          ) : (
+            <div className="w-9 h-9 rounded-lg bg-[#5B2E10] text-white flex items-center justify-center shrink-0">
+              <Mail className="w-4 h-4" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold text-slate-900">SweetMarket Mail Workspace</h2>
+              <span
+                className={`px-2 py-0.5 rounded-md border text-[10px] font-bold truncate max-w-[220px] ${
+                  activeAlias
+                    ? "bg-[#5B2E10]/10 text-[#5B2E10] border-[#5B2E10]/20"
+                    : "bg-slate-100 text-slate-700 border-slate-200"
+                }`}
+              >
+                {activeAlias ? `Faol hisob: ${activeAlias.email}` : "Barcha pochtalar"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 truncate">
+              Resend API orqali kiruvchi, chiquvchi, rejalashtirilgan xatlar va Telegram boshqaruvi
             </p>
           </div>
         </div>
@@ -898,6 +1049,26 @@ export function AdminMailWorkspace({
           >
             {webhookConfigured ? "Webhook himoyalangan" : "Webhook secret kutilmoqda"}
           </span>
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
+              title={isFullscreen ? "Admin CRM ga qaytish" : "Alohida katta sahifada ochish (/admin/mail)"}
+            >
+              {isFullscreen ? (
+                <>
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  CRM ga qaytish
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  To‘liq sahifa (/admin/mail)
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -1004,23 +1175,143 @@ export function AdminMailWorkspace({
       )}
 
       {/* Main Gmail Layout */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-[235px_1fr] min-h-[680px]">
+      <div
+        className={`bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-[265px_1fr] ${
+          isFullscreen ? "min-h-[calc(100vh-140px)]" : "min-h-[680px]"
+        }`}
+      >
         {/* Left Navigation Rail */}
-        <aside className="border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/70 p-3 flex flex-col gap-4">
+        <aside className="border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/70 p-3 flex flex-col gap-3.5">
+          {/* Telegram-Style Account Switcher */}
+          <div className="bg-white border border-slate-200 rounded-xl p-2 space-y-1 shadow-2xs">
+            <div className="px-1.5 pb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <span>Pochta hisoblari</span>
+              <button
+                type="button"
+                onClick={() => setView("templates")}
+                className="text-[#5B2E10] hover:underline normal-case font-semibold cursor-pointer"
+              >
+                + Sozlash
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => switchMailbox("")}
+              className={`w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                activeMailbox === ""
+                  ? "bg-slate-900 text-white"
+                  : "hover:bg-slate-100 text-slate-700"
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                    activeMailbox === "" ? "bg-white/15 text-white" : "bg-slate-200 text-slate-700"
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-bold truncate">Barcha pochtalar</span>
+                  <span
+                    className={`block text-[10px] truncate ${
+                      activeMailbox === "" ? "text-slate-300" : "text-slate-400"
+                    }`}
+                  >
+                    Umumiy kiruvchi quti
+                  </span>
+                </span>
+              </span>
+              {totalUnreadAllMailboxes > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0 ${
+                    activeMailbox === ""
+                      ? "bg-emerald-400 text-slate-950"
+                      : "bg-[#5B2E10] text-white"
+                  }`}
+                >
+                  {totalUnreadAllMailboxes}
+                </span>
+              )}
+            </button>
+
+            <div className="space-y-1 max-h-[210px] overflow-y-auto pt-0.5">
+              {aliases.map((al) => {
+                const emailKey = al.email.toLowerCase();
+                const isSelected = activeMailbox.toLowerCase() === emailKey;
+                const unreadCnt = mailboxUnread[emailKey] || 0;
+                const totalCnt = mailboxTotals[emailKey] || 0;
+                return (
+                  <button
+                    key={al.id}
+                    type="button"
+                    onClick={() => switchMailbox(al.email)}
+                    className={`w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer ${
+                      isSelected
+                        ? "bg-[#5B2E10] text-white shadow-xs"
+                        : "hover:bg-slate-100 text-slate-700"
+                    }`}
+                    title={`${al.displayName} <${al.email}>`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {renderAliasAvatar(al, "md")}
+                      <span className="min-w-0">
+                        <span className="block text-[11px] font-bold truncate">
+                          {al.displayName}
+                        </span>
+                        <span
+                          className={`block text-[10px] truncate ${
+                            isSelected ? "text-amber-100" : "text-slate-400"
+                          }`}
+                        >
+                          {al.email}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="flex items-center gap-1 shrink-0">
+                      {unreadCnt > 0 ? (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                            isSelected
+                              ? "bg-amber-300 text-[#5B2E10]"
+                              : "bg-emerald-600 text-white"
+                          }`}
+                        >
+                          {unreadCnt}
+                        </span>
+                      ) : totalCnt > 0 ? (
+                        <span
+                          className={`text-[10px] tabular-nums ${
+                            isSelected ? "text-amber-100/80" : "text-slate-400"
+                          }`}
+                        >
+                          {totalCnt}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <button
             type="button"
             onClick={() => openComposeNew()}
-            className="w-full py-2.5 px-4 rounded-xl bg-[#5B2E10] text-white text-sm font-semibold hover:bg-[#4a240c] transition flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+            className="w-full py-2.5 px-4 rounded-xl bg-[#5B2E10] text-white text-xs font-semibold hover:bg-[#4a240c] transition flex items-center justify-center gap-2 cursor-pointer shadow-sm"
           >
-            <PenSquare className="w-4 h-4" />
-            Yozish
+            <PenSquare className="w-4 h-4 shrink-0" />
+            <span className="truncate">
+              {activeAlias ? `${activeAlias.email.split("@")[0]}@ dan yozish` : "Yozish"}
+            </span>
           </button>
 
-          {/* Folders */}
+          {/* Folders (scoped to active account when one is selected) */}
           <div className="space-y-0.5">
             {folderItems.map((item) => {
               const Icon = item.icon;
-              const isActive = view === "messages" && folder === item.id && !activeLabel && !activeMailbox;
+              const isActive = view === "messages" && folder === item.id && !activeLabel;
               return (
                 <button
                   key={item.id}
@@ -1029,7 +1320,6 @@ export function AdminMailWorkspace({
                     setView("messages");
                     setFolder(item.id);
                     setActiveLabel("");
-                    setActiveMailbox("");
                     setActiveMessageId(null);
                   }}
                   className={`w-full px-3 py-2 rounded-lg text-[13px] font-medium flex items-center justify-between gap-2 transition cursor-pointer ${
@@ -1051,39 +1341,6 @@ export function AdminMailWorkspace({
               );
             })}
           </div>
-
-          {/* Mailboxes / Aliases Filter */}
-          {aliases.length > 0 && (
-            <div className="pt-2 border-t border-slate-200 space-y-1">
-              <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Pochtalar
-              </div>
-              {aliases.map((al) => {
-                const active = view === "messages" && activeMailbox === al.email;
-                return (
-                  <button
-                    key={al.id}
-                    type="button"
-                    onClick={() => {
-                      setView("messages");
-                      setFolder("inbox");
-                      setActiveMailbox(active ? "" : al.email);
-                      setActiveLabel("");
-                      setActiveMessageId(null);
-                    }}
-                    className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] text-left truncate transition cursor-pointer ${
-                      active
-                        ? "bg-slate-900 text-white font-semibold"
-                        : "text-slate-600 hover:bg-slate-200/60"
-                    }`}
-                    title={al.email}
-                  >
-                    {al.email}
-                  </button>
-                );
-              })}
-            </div>
-          )}
 
           {/* Labels Filter */}
           {labelsList.length > 0 && (
@@ -1148,7 +1405,11 @@ export function AdminMailWorkspace({
         <div className="min-w-0 flex flex-col">
           {/* ===== VIEW 1: MESSAGES (LIST + READER) ===== */}
           {view === "messages" && (
-            <div className="flex-1 grid grid-cols-1 xl:grid-cols-[360px_1fr] min-h-[680px]">
+            <div
+              className={`flex-1 grid grid-cols-1 xl:grid-cols-[360px_1fr] ${
+                isFullscreen ? "min-h-[calc(100vh-140px)]" : "min-h-[680px]"
+              }`}
+            >
               {/* List Column */}
               <div
                 className={`border-b xl:border-b-0 xl:border-r border-slate-200 flex flex-col min-w-0 ${
@@ -1665,8 +1926,10 @@ export function AdminMailWorkspace({
                             <div className="px-4 py-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-[11px]">
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const msgOwner = detectMessageOwnerAlias(msg);
                                   openComposeNew({
+                                    fromAccountEmail: activeAlias?.email || msgOwner?.email,
                                     to:
                                       msg.direction === "inbound"
                                         ? msg.replyToEmails?.[0] || msg.fromEmail
@@ -1680,8 +1943,8 @@ export function AdminMailWorkspace({
                                         .filter(Boolean)
                                         .join(" ") || null,
                                     threadKey: msg.threadKey,
-                                  })
-                                }
+                                  });
+                                }}
                                 className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 font-semibold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <CornerUpLeft className="w-3 h-3" />
@@ -1690,10 +1953,12 @@ export function AdminMailWorkspace({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const msgOwner = detectMessageOwnerAlias(msg);
                                   const allCc = Array.from(
                                     new Set([...(msg.toEmails || []), ...(msg.ccEmails || [])])
                                   ).filter((e) => e !== msg.fromEmail);
                                   openComposeNew({
+                                    fromAccountEmail: activeAlias?.email || msgOwner?.email,
                                     to: msg.fromEmail,
                                     cc: allCc.join(", "),
                                     subject: msg.subject.toLowerCase().startsWith("re:")
@@ -1715,12 +1980,14 @@ export function AdminMailWorkspace({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const msgOwner = detectMessageOwnerAlias(msg);
                                   const esc = (s: string) =>
                                     String(s || "")
                                       .replace(/&/g, "&amp;")
                                       .replace(/</g, "&lt;")
                                       .replace(/>/g, "&gt;");
                                   openComposeNew({
+                                    fromAccountEmail: activeAlias?.email || msgOwner?.email,
                                     subject: msg.subject.toLowerCase().startsWith("fwd:")
                                       ? msg.subject
                                       : `Fwd: ${msg.subject}`,
@@ -1738,15 +2005,54 @@ export function AdminMailWorkspace({
                       })}
 
                       {/* Inline Quick Reply Box */}
-                      <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
-                        <div className="text-[11px] font-semibold text-slate-500">
-                          Tezkor javob (shu suhbatga)
+                      <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-700">
+                            {renderAliasAvatar(effectiveReplyAlias, "sm")}
+                            <span>
+                              Javob yuboruvchi:{" "}
+                              <strong className="text-[#5B2E10]">
+                                {effectiveReplyAlias
+                                  ? `${effectiveReplyAlias.displayName} <${effectiveReplyAlias.email}>`
+                                  : defaultFrom}
+                              </strong>
+                            </span>
+                          </div>
+                          {effectiveReplyAlias?.avatarUrl && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={replyIncludeLogo}
+                                onChange={(e) => setReplyIncludeLogo(e.target.checked)}
+                                className="rounded border-slate-300"
+                              />
+                              Logotip qo‘shish
+                            </label>
+                          )}
                         </div>
+
+                        {activeAlias &&
+                          detectedMsgAlias &&
+                          detectedMsgAlias.email.toLowerCase() !== activeAlias.email.toLowerCase() && (
+                            <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                Eslatma: bu xat <strong>{detectedMsgAlias.email}</strong> qutisiga tegishli.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => switchMailbox(detectedMsgAlias.email)}
+                                className="px-2 py-0.5 rounded bg-amber-900 text-white font-semibold cursor-pointer"
+                              >
+                                {detectedMsgAlias.email} hisobiga o‘tish
+                              </button>
+                            </div>
+                          )}
+
                         <textarea
                           rows={3}
                           value={replyText}
                           onChange={(e) => setReplyText(e.target.value)}
-                          placeholder="Javobingizni shu yerga yozing..."
+                          placeholder={`${effectiveReplyAlias?.email || "SweetMarket"} nomidan javob yozing...`}
                           className="w-full p-2.5 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-[#5B2E10]"
                         />
                         <div className="flex items-center justify-end gap-2">
@@ -1976,6 +2282,17 @@ export function AdminMailWorkspace({
                   </div>
                 </div>
               )}
+
+              {/* BIMI External Inbox Avatar Note */}
+              <div className="border border-sky-200 bg-sky-50/70 rounded-xl p-4 space-y-2 text-xs text-slate-700">
+                <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-sky-700" />
+                  Gmail / Apple Mail kiruvchi xatlarida doira profil logotipi (BIMI) haqida
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-600">
+                  <strong>Shablonlar &amp; Aliaslar</strong> bo‘limida qo‘yilgan logotip Mail Workspace hisoblarida va yuboriladigan xatlarning yuqori header qismida darhol ko‘rinadi. Qabul qiluvchining tashqi <strong>Gmail / Apple Mail</strong> ro‘yxatidagi kichik doira avatar esa tashqi pochtaning <strong>BIMI</strong> (<code>default._bimi.sweetmarket.uz</code> TXT DNS + tasdiqlangan SVG + VMC sertifikat) yoki Google Account profili orqali boshqariladi.
+                </p>
+              </div>
             </div>
           )}
 
@@ -2338,8 +2655,10 @@ export function AdminMailWorkspace({
               {/* Sender Aliases */}
               <div className="space-y-4">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Yuboruvchi Pochtalar (Aliases)</h3>
-                  <p className="text-xs text-slate-500">Tasdiqlangan domeningizdagi istalgan manzil va imzoni sozlang.</p>
+                  <h3 className="text-sm font-bold text-slate-900">Yuboruvchi Pochtalar (Hisoblar &amp; Logotiplar)</h3>
+                  <p className="text-xs text-slate-500">
+                    Har bir pochta uchun alohida ism, profil logotipi va HTML imzo sozlang.
+                  </p>
                 </div>
                 <form
                   onSubmit={async (e) => {
@@ -2350,13 +2669,15 @@ export function AdminMailWorkspace({
                         body: JSON.stringify({
                           displayName: newAliasName,
                           email: newAliasEmail,
+                          avatarUrl: newAliasAvatar.trim() || null,
                           signatureHtml: newAliasSig || null,
                         }),
                       });
                       setNewAliasName("");
                       setNewAliasEmail("");
+                      setNewAliasAvatar("");
                       setNewAliasSig("");
-                      showToast("ok", "Yangi pochta alias qo'shildi!");
+                      showToast("ok", "Yangi pochta hisobi qo'shildi!");
                       await loadStatus();
                     } catch (err: any) {
                       showToast("err", err?.message || "Alias qo'shilmadi.");
@@ -2369,7 +2690,7 @@ export function AdminMailWorkspace({
                     required
                     value={newAliasName}
                     onChange={(e) => setNewAliasName(e.target.value)}
-                    placeholder="Ko'rinadigan ism (masalan: SweetMarket Partners)"
+                    placeholder="Ko'rinadigan ism (masalan: Sardor Tuyginov)"
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
                   />
                   <input
@@ -2377,9 +2698,36 @@ export function AdminMailWorkspace({
                     required
                     value={newAliasEmail}
                     onChange={(e) => setNewAliasEmail(e.target.value)}
-                    placeholder="partners@sweetmarket.uz"
+                    placeholder="sardor@sweetmarket.uz"
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
                   />
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      {renderAliasAvatar(
+                        { displayName: newAliasName || newAliasEmail, avatarUrl: newAliasAvatar || null },
+                        "md"
+                      )}
+                      <input
+                        type="text"
+                        value={newAliasAvatar}
+                        onChange={(e) => setNewAliasAvatar(e.target.value)}
+                        placeholder="Logotip / profil rasmi URL (ixtiyoriy)"
+                        className="flex-1 px-3 py-2 rounded-lg border border-slate-200 text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {AVATAR_PRESETS.map((preset) => (
+                        <button
+                          key={preset.url}
+                          type="button"
+                          onClick={() => setNewAliasAvatar(preset.url)}
+                          className="px-2 py-1 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-medium cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <textarea
                     rows={2}
                     value={newAliasSig}
@@ -2391,56 +2739,135 @@ export function AdminMailWorkspace({
                     type="submit"
                     className="w-full py-2 rounded-lg bg-[#5B2E10] text-white text-xs font-semibold cursor-pointer"
                   >
-                    + Alias qo'shish
+                    + Pochta hisobi qo'shish
                   </button>
                 </form>
 
                 <div className="space-y-2">
-                  {aliases.map((al) => (
-                    <div
-                      key={al.id}
-                      className="p-3 border border-slate-200 rounded-xl flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                          {al.displayName}
-                          {al.isDefault && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-bold">
-                              Asosiy
-                            </span>
-                          )}
+                  {aliases.map((al) => {
+                    const editingThis = editingAliasAvatarId === al.id;
+                    return (
+                      <div
+                        key={al.id}
+                        className="p-3 border border-slate-200 rounded-xl space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {renderAliasAvatar(al, "md")}
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 flex items-center gap-1.5 truncate">
+                                {al.displayName}
+                                {al.isDefault && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-bold">
+                                    Asosiy
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-slate-500 text-[11px] truncate">{al.email}</div>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingThis) {
+                                  setEditingAliasAvatarId(null);
+                                  setEditingAliasAvatarUrl("");
+                                } else {
+                                  setEditingAliasAvatarId(al.id);
+                                  setEditingAliasAvatarUrl(al.avatarUrl || "");
+                                }
+                              }}
+                              className="px-2 py-1 rounded border border-slate-200 text-[10px] font-semibold hover:bg-slate-50 cursor-pointer"
+                            >
+                              {editingThis ? "Yopish" : "Logotip"}
+                            </button>
+                            {!al.isDefault && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiFetch(`/api/admin/mail/aliases/${al.id}`, {
+                                    method: "PATCH",
+                                    body: JSON.stringify({ isDefault: true }),
+                                  });
+                                  await loadStatus();
+                                }}
+                                className="px-2 py-1 rounded border border-slate-200 text-[10px] font-semibold cursor-pointer"
+                              >
+                                Asosiy qilish
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiFetch(`/api/admin/mail/aliases/${al.id}`, { method: "DELETE" });
+                                await loadStatus();
+                              }}
+                              className="p-1.5 rounded border border-rose-200 text-rose-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="text-slate-500 text-[11px] truncate">{al.email}</div>
-                      </div>
-                      <div className="flex gap-1.5 shrink-0">
-                        {!al.isDefault && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await apiFetch(`/api/admin/mail/aliases/${al.id}`, {
-                                method: "PATCH",
-                                body: JSON.stringify({ isDefault: true }),
-                              });
-                              await loadStatus();
-                            }}
-                            className="px-2 py-1 rounded border border-slate-200 text-[10px] font-semibold cursor-pointer"
-                          >
-                            Asosiy qilish
-                          </button>
+
+                        {editingThis && (
+                          <div className="pt-2 border-t border-slate-100 space-y-2">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={editingAliasAvatarUrl}
+                                onChange={(e) => setEditingAliasAvatarUrl(e.target.value)}
+                                placeholder="https://... yoki /assets/..."
+                                className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/api/admin/mail/aliases/${al.id}`, {
+                                      method: "PATCH",
+                                      body: JSON.stringify({
+                                        avatarUrl: editingAliasAvatarUrl.trim() || null,
+                                      }),
+                                    });
+                                    showToast("ok", `${al.email} logotipi saqlandi!`);
+                                    setEditingAliasAvatarId(null);
+                                    await loadStatus();
+                                  } catch (err: any) {
+                                    showToast("err", err?.message || "Logotip saqlanmadi.");
+                                  }
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-[#5B2E10] text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                Saqlash
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {AVATAR_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.url}
+                                  type="button"
+                                  onClick={() => setEditingAliasAvatarUrl(preset.url)}
+                                  className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] cursor-pointer"
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                              {editingAliasAvatarUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingAliasAvatarUrl("")}
+                                  className="px-2 py-0.5 rounded border border-rose-200 text-rose-700 text-[10px] cursor-pointer"
+                                >
+                                  Tozalash
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         )}
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiFetch(`/api/admin/mail/aliases/${al.id}`, { method: "DELETE" });
-                            await loadStatus();
-                          }}
-                          className="p-1.5 rounded border border-rose-200 text-rose-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2754,10 +3181,35 @@ export function AdminMailWorkspace({
               <div className="p-3 space-y-2 border-b border-slate-200 text-xs shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="w-14 text-slate-400 font-medium">Kimdan</span>
-                  {aliases.length > 0 ? (
+                  {composeSenderLocked ? (
+                    <div className="flex-1 px-2.5 py-1.5 rounded border border-[#5B2E10]/25 bg-[#5B2E10]/5 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {renderAliasAvatar(
+                          aliases.find((a) => `${a.displayName} <${a.email}>` === composeFrom) || activeAlias,
+                          "sm"
+                        )}
+                        <span className="font-semibold text-slate-900 truncate">{composeFrom}</span>
+                        <Lock className="w-3 h-3 text-[#5B2E10] shrink-0" />
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setComposeSenderLocked(false)}
+                        className="text-[10px] font-semibold text-[#5B2E10] hover:underline shrink-0 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Unlock className="w-3 h-3" />
+                        Almashtirish
+                      </button>
+                    </div>
+                  ) : aliases.length > 0 ? (
                     <select
                       value={composeFrom}
-                      onChange={(e) => setComposeFrom(e.target.value)}
+                      onChange={(e) => {
+                        setComposeFrom(e.target.value);
+                        const chosen = aliases.find(
+                          (a) => `${a.displayName} <${a.email}>` === e.target.value
+                        );
+                        setComposeIncludeLogo(Boolean(chosen?.avatarUrl));
+                      }}
                       className="flex-1 px-2 py-1 rounded border border-slate-200 bg-white text-xs"
                     >
                       {aliases.map((a) => {
@@ -2780,6 +3232,18 @@ export function AdminMailWorkspace({
                       className="flex-1 px-2 py-1 rounded border border-slate-200 text-xs"
                     />
                   )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pl-16">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={composeIncludeLogo}
+                      onChange={(e) => setComposeIncludeLogo(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Xat yuqorisiga hisob logotipini qo‘shish
+                  </label>
                 </div>
 
                 <div className="flex items-center gap-2">

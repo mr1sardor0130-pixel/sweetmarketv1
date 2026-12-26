@@ -7,6 +7,8 @@ import {
   cartItems,
   categories,
   favorites,
+  mailMessages,
+  mailSenderAliases,
   orders,
   products,
   restaurants,
@@ -15,6 +17,7 @@ import {
   supportThreads,
   users,
 } from "../db/schema.ts";
+import { deliverAdminMailReplyFromTelegram } from "../server/mailRoutes.ts";
 import {
   generateAiCakeAndSave,
   ImageProviderMissingError,
@@ -4095,6 +4098,90 @@ export async function handleBotCallbackQuery(params: {
     return { handled: true, action: "admin_close" };
   }
 
+  // Email Admin Callbacks (Mail Workspace <-> Telegram)
+  if (data.startsWith("mail_reply:")) {
+    if (!(await isTelegramUserAdmin(tgUser.id))) {
+      await answerCallbackQuerySafe(cq.id, "⛔ Faqat adminlar uchun", true);
+      return { handled: true, action: "mail_reply_forbidden" };
+    }
+    const mailId = Number(data.split(":")[1]);
+    if (!Number.isInteger(mailId) || mailId <= 0) {
+      await answerCallbackQuerySafe(cq.id, "Noto'g'ri xabar ID", true);
+      return { handled: true, action: "mail_reply_invalid" };
+    }
+    const db = getDb();
+    const [msgRows, aliases] = await Promise.all([
+      db.select().from(mailMessages).where(eq(mailMessages.id, mailId)).limit(1),
+      db.select().from(mailSenderAliases).where(eq(mailSenderAliases.isActive, true)).limit(20),
+    ]);
+    const orig = msgRows[0];
+    if (!orig) {
+      await answerCallbackQuerySafe(cq.id, "Email topilmadi", true);
+      return { handled: true, action: "mail_reply_not_found" };
+    }
+    const recips = [...(orig.toEmails || []), ...(orig.ccEmails || [])].map((e) => e.toLowerCase());
+    const matchedAlias =
+      aliases.find((a) => recips.includes(a.email.toLowerCase())) ||
+      aliases.find((a) => a.isDefault) ||
+      aliases[0];
+    const sendFromEmail = matchedAlias?.email || "hello@sweetmarket.uz";
+    const toTarget = orig.replyToEmails?.[0] || orig.fromEmail;
+
+    await setBotState(tgUser.id, "admin_reply_mail", { messageId: mailId });
+    await answerCallbackQuerySafe(cq.id);
+    await sendTelegramMessage(
+      chatId,
+      `✍️ <b>Email #MAIL-${mailId} ga javob yozing</b>\n` +
+        `📤 <b>Qaysi pochtadan:</b> <code>${escapeTelegramHtml(sendFromEmail)}</code>\n` +
+        `📥 <b>Kimga:</b> <code>${escapeTelegramHtml(toTarget)}</code>\n` +
+        `📌 <b>Mavzu:</b> ${escapeTelegramHtml(orig.subject)}\n\n` +
+        `<i>Javob matnini yuboring (bekor qilish uchun /cancel yozing).</i>`
+    );
+    return { handled: true, action: "mail_reply_prompt" };
+  }
+
+  if (data.startsWith("mail_read:")) {
+    if (!(await isTelegramUserAdmin(tgUser.id))) {
+      await answerCallbackQuerySafe(cq.id, "⛔ Faqat adminlar uchun", true);
+      return { handled: true, action: "mail_read_forbidden" };
+    }
+    const mailId = Number(data.split(":")[1]);
+    if (Number.isInteger(mailId) && mailId > 0) {
+      const db = getDb();
+      await db
+        .update(mailMessages)
+        .set({ isRead: true, updatedAt: new Date() })
+        .where(eq(mailMessages.id, mailId));
+    }
+    await answerCallbackQuerySafe(cq.id, "✅ O'qildi deb belgilandi");
+    return { handled: true, action: "mail_read" };
+  }
+
+  if (data.startsWith("mail_star:")) {
+    if (!(await isTelegramUserAdmin(tgUser.id))) {
+      await answerCallbackQuerySafe(cq.id, "⛔ Faqat adminlar uchun", true);
+      return { handled: true, action: "mail_star_forbidden" };
+    }
+    const mailId = Number(data.split(":")[1]);
+    if (Number.isInteger(mailId) && mailId > 0) {
+      const db = getDb();
+      const rows = await db
+        .select({ isStarred: mailMessages.isStarred })
+        .from(mailMessages)
+        .where(eq(mailMessages.id, mailId))
+        .limit(1);
+      const nextStar = !(rows[0]?.isStarred);
+      await db
+        .update(mailMessages)
+        .set({ isStarred: nextStar, updatedAt: new Date() })
+        .where(eq(mailMessages.id, mailId));
+      await answerCallbackQuerySafe(cq.id, nextStar ? "⭐ Yulduzcha qo'shildi" : "Yulduzcha olib tashlandi");
+      return { handled: true, action: "mail_star" };
+    }
+    await answerCallbackQuerySafe(cq.id);
+    return { handled: true, action: "mail_star_noop" };
+  }
+
   return { handled: false };
 }
 
@@ -4108,10 +4195,37 @@ export async function handleConversationalStateOrCommand(params: {
 }): Promise<{ handled: boolean; action?: string }> {
   const { chatId, message, user, tgUser, text, publicOrigin } = params;
 
-  // 1. Admin replying directly in Telegram via native swipe-reply to a relayed message
+  // 1. Admin replying directly in Telegram via native swipe-reply to a relayed message or email notification
   if (message.reply_to_message && (await isTelegramUserAdmin(tgUser.id))) {
     const replyTarget = message.reply_to_message;
     const replyBody = String(replyTarget.text || replyTarget.caption || "");
+
+    // 1A. Email swipe-reply (#MAIL-<id>)
+    const mailMatch = /#MAIL-(\d+)/.exec(replyBody);
+    if (mailMatch) {
+      const mailId = Number(mailMatch[1]);
+      const replyText = text || (typeof message.caption === "string" ? message.caption.trim() : "");
+      if (mailId > 0 && replyText) {
+        const res = await deliverAdminMailReplyFromTelegram({
+          messageId: mailId,
+          replyText,
+          adminLabel: tgUser.firstName || tgUser.username || tgUser.id,
+        });
+        if (res.ok) {
+          await sendTelegramMessage(
+            chatId,
+            `✅ <b>Email javob yuborildi!</b>\n` +
+              `📤 <b>Kimdan:</b> <code>${escapeTelegramHtml(res.fromEmail)}</code>\n` +
+              `📥 <b>Kimga:</b> <code>${escapeTelegramHtml(res.toEmail)}</code>\n` +
+              `📌 <b>Mavzu:</b> ${escapeTelegramHtml(res.subject)}`
+          );
+        } else {
+          await sendTelegramMessage(chatId, `⚠️ Email javob yuborilmadi: ${escapeTelegramHtml(res.error)}`);
+        }
+        return { handled: true, action: "admin_mail_swipe_reply" };
+      }
+    }
+
     const idMatch = /#CHAT-(\d+)/.exec(replyBody);
     let threadId = idMatch ? Number(idMatch[1]) : 0;
 
@@ -4233,6 +4347,55 @@ export async function handleConversationalStateOrCommand(params: {
         publicOrigin,
       });
       return { handled: true, action: "narx_quoted" };
+    }
+    if (cmd === "/mail" || cmd === "/pochta") {
+      await clearBotState(tgUser.id);
+      if (!(await isTelegramUserAdmin(tgUser.id))) {
+        await sendTelegramMessage(chatId, "⛔ Bu bo‘lim faqat adminlar uchun.");
+        return { handled: true, action: "cmd_mail_forbidden" };
+      }
+      const db = getDb();
+      const recent = await db
+        .select()
+        .from(mailMessages)
+        .where(eq(mailMessages.direction, "inbound"))
+        .orderBy(desc(mailMessages.createdAt))
+        .limit(5);
+      if (!recent.length) {
+        await sendTelegramMessage(
+          chatId,
+          "📭 Hozircha kiruvchi email xabarlari yo‘q.\n🌐 Mail Workspace: https://www.sweetmarket.uz/admin/mail"
+        );
+        return { handled: true, action: "cmd_mail_empty" };
+      }
+      const lines = recent.map(
+        (m, i) =>
+          `${i + 1}. ${m.isRead ? "📖" : "🆕"} <b>[#MAIL-${m.id}]</b> ${escapeTelegramHtml(m.fromEmail)} → <code>${escapeTelegramHtml((m.toEmails || [])[0] || "")}</code>\n   📌 ${escapeTelegramHtml(m.subject)}${m.snippet ? `\n   <i>${escapeTelegramHtml(m.snippet.slice(0, 90))}</i>` : ""}`
+      );
+      await sendTelegramMessage(
+        chatId,
+        `📬 <b>Oxirgi kiruvchi email xabarlar:</b>\n\n${lines.join("\n\n")}`,
+        {
+          parse_mode: "HTML",
+          reply_markup: {
+            inline_keyboard: [
+              ...recent.map((m) => [
+                {
+                  text: `✍️ Javob #MAIL-${m.id} (${(m.toEmails?.[0] || "mail").split("@")[0]})`,
+                  callback_data: `mail_reply:${m.id}`,
+                },
+              ]),
+              [{ text: "🌐 To‘liq Mail Sahifasini Ochish", url: "https://www.sweetmarket.uz/admin/mail" }],
+            ],
+          },
+        }
+      );
+      return { handled: true, action: "cmd_mail_list" };
+    }
+    if (cmd === "/cancel") {
+      await clearBotState(tgUser.id);
+      await sendTelegramMessage(chatId, "✅ Amal bekor qilindi.");
+      return { handled: true, action: "cmd_cancel" };
     }
   }
 
@@ -4448,6 +4611,31 @@ export async function handleConversationalStateOrCommand(params: {
         );
         return { handled: true, action: "admin_mode_reply" };
       }
+    }
+  }
+
+  if (state.mode === "admin_reply_mail" && (await isTelegramUserAdmin(tgUser.id))) {
+    const mailId = Number(state.draftJson?.messageId || 0);
+    const replyText = text || (typeof message.caption === "string" ? message.caption.trim() : "");
+    if (mailId > 0 && replyText) {
+      const res = await deliverAdminMailReplyFromTelegram({
+        messageId: mailId,
+        replyText,
+        adminLabel: tgUser.firstName || tgUser.username || tgUser.id,
+      });
+      await clearBotState(tgUser.id);
+      if (res.ok) {
+        await sendTelegramMessage(
+          chatId,
+          `✅ <b>Email javob yuborildi!</b>\n` +
+            `📤 <b>Kimdan:</b> <code>${escapeTelegramHtml(res.fromEmail)}</code>\n` +
+            `📥 <b>Kimga:</b> <code>${escapeTelegramHtml(res.toEmail)}</code>\n` +
+            `📌 <b>Mavzu:</b> ${escapeTelegramHtml(res.subject)}`
+        );
+      } else {
+        await sendTelegramMessage(chatId, `⚠️ Email javob yuborilmadi: ${escapeTelegramHtml(res.error)}`);
+      }
+      return { handled: true, action: "admin_mode_mail_reply" };
     }
   }
 

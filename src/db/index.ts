@@ -1388,6 +1388,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         id SERIAL PRIMARY KEY,
         display_name TEXT NOT NULL,
         email TEXT NOT NULL UNIQUE,
+        avatar_url TEXT,
         signature_html TEXT,
         is_default BOOLEAN NOT NULL DEFAULT FALSE,
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -1395,6 +1396,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
         updated_at TIMESTAMP NOT NULL DEFAULT NOW()
       )
     `;
+    await sql`ALTER TABLE mail_sender_aliases ADD COLUMN IF NOT EXISTS avatar_url TEXT`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS mail_templates (

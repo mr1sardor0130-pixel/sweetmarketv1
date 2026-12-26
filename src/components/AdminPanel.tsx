@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GIFT_RECIPIENT_OPTIONS, PRODUCT_GENDER_OPTIONS } from "../lib/cakeRules";
 import {
   Activity,
@@ -224,7 +224,34 @@ export default function AdminPanel({
   } | null>(null);
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
 
-  const [section, setSection] = useState<AdminSection>("overview");
+  const isMailStandalonePath =
+    typeof window !== "undefined" && window.location.pathname.startsWith("/admin/mail");
+  const [section, setSection] = useState<AdminSection>(isMailStandalonePath ? "mail" : "overview");
+  const [mailFullscreen, setMailFullscreen] = useState<boolean>(isMailStandalonePath);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const isMailUrl = window.location.pathname.startsWith("/admin/mail");
+      setMailFullscreen(isMailUrl);
+      if (isMailUrl) setSection("mail");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const toggleMailFullscreen = useCallback((nextFullscreen: boolean) => {
+    setMailFullscreen(nextFullscreen);
+    if (nextFullscreen) {
+      setSection("mail");
+    }
+    if (typeof window !== "undefined") {
+      const targetPath = nextFullscreen ? "/admin/mail" : "/admin";
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, "", targetPath);
+      }
+    }
+  }, []);
+
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -2151,6 +2178,25 @@ export default function AdminPanel({
   const series = dashboard?.revenueSeries || [];
   const maxRevenue = Math.max(1, ...series.map((d: any) => Number(d.revenue || 0)));
 
+  if (section === "mail" && mailFullscreen) {
+    return (
+      <div className="min-h-screen w-full bg-[#F1F5F9] text-slate-900 p-3 sm:p-5">
+        {toast && (
+          <div className="fixed top-5 right-5 z-50 bg-slate-900 border border-slate-700 text-white px-4 py-2.5 rounded-lg shadow-lg text-xs font-medium flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{toast}</span>
+          </div>
+        )}
+        <AdminMailWorkspace
+          apiFetch={apiFetch}
+          onUnreadCountChange={setMailUnreadCount}
+          isFullscreen={true}
+          onToggleFullscreen={() => toggleMailFullscreen(false)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="h-screen w-full overflow-hidden bg-[#F8FAFC] text-slate-900 flex">
       {/* Toast Notification */}
@@ -2340,6 +2386,9 @@ export default function AdminPanel({
                   key={item.id}
                   type="button"
                   onClick={() => {
+                    if (item.id !== "mail" && mailFullscreen) {
+                      toggleMailFullscreen(false);
+                    }
                     setSection(item.id as AdminSection);
                     setSidebarOpen(false);
                   }}
@@ -7853,6 +7902,8 @@ export default function AdminPanel({
             <AdminMailWorkspace
               apiFetch={apiFetch}
               onUnreadCountChange={setMailUnreadCount}
+              isFullscreen={false}
+              onToggleFullscreen={() => toggleMailFullscreen(true)}
             />
           )}
 

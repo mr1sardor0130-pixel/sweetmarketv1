@@ -7,6 +7,7 @@ import {
   mailMessages,
   mailSenderAliases,
   mailTemplates,
+  users,
   type MailAttachmentMeta,
   type MailTagItem,
 } from "../db/schema.ts";
@@ -108,6 +109,57 @@ function sanitizeLabels(raw: unknown): string[] {
   return out.slice(0, 12);
 }
 
+function sanitizeAvatarUrl(raw: unknown): string | null {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (s.startsWith("/assets/") && !s.includes("..")) return s.slice(0, 400);
+  try {
+    const u = new URL(s);
+    if (u.protocol === "https:") return u.toString().slice(0, 500);
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function toPublicEmailImageUrl(avatarUrl: string | null | undefined): string | null {
+  if (!avatarUrl) return null;
+  if (avatarUrl.startsWith("https://")) return avatarUrl;
+  if (avatarUrl.startsWith("/assets/")) return `https://www.sweetmarket.uz${avatarUrl}`;
+  return null;
+}
+
+function buildBrandLogoHtml(params: {
+  displayName: string;
+  email: string;
+  avatarUrl?: string | null;
+}): string {
+  const imgUrl = toPublicEmailImageUrl(params.avatarUrl);
+  if (!imgUrl) return "";
+  const safeName = escapeTgHtml(params.displayName || "SweetMarket");
+  const safeEmail = escapeTgHtml(params.email || "");
+  return `<div style="display:flex;align-items:center;gap:10px;padding-bottom:12px;margin-bottom:14px;border-bottom:1px solid #e5e7eb;"><img src="${imgUrl}" alt="${safeName}" width="36" height="36" style="width:36px;height:36px;border-radius:10px;object-fit:cover;display:block;border:1px solid #e5e7eb;"/><div><div style="font-weight:700;font-size:13px;color:#111827;line-height:1.2;">${safeName}</div><div style="font-size:11px;color:#6b7280;">${safeEmail}</div></div></div>`;
+}
+
+async function getAllAdminTelegramRecipients(): Promise<string[]> {
+  const set = new Set<string>(getEnvAdminTelegramIds());
+  try {
+    const db = getDb();
+    const adminUsers = await db
+      .select({ telegramId: users.telegramId })
+      .from(users)
+      .where(and(eq(users.isBlocked, false), inArray(users.role, ["admin", "manager"])))
+      .limit(50);
+    for (const u of adminUsers) {
+      const tid = String(u.telegramId || "").trim();
+      if (/^-?\d+$/.test(tid)) set.add(tid);
+    }
+  } catch {
+    // ignore DB lookup error, env IDs still apply
+  }
+  return Array.from(set);
+}
+
 async function seedDefaultMailDataIfEmpty(): Promise<void> {
   if (!isDatabaseConfigured()) return;
   const dbReady = await ensureDatabaseReady().catch(() => false);
@@ -124,6 +176,7 @@ async function seedDefaultMailDataIfEmpty(): Promise<void> {
         {
           displayName: "SweetMarket",
           email: `hello@${domainPart}`,
+          avatarUrl: "/assets/aistudio/sweetmarket_icon_trimmed.png",
           signatureHtml: `<p style="color:#6b7280;font-size:12px;margin-top:16px;border-top:1px solid #e5e7eb;padding-top:10px;"><strong>SweetMarket</strong> — AI Tortlar va Qandolat Marketpleysi<br/><a href="https://www.sweetmarket.uz" style="color:#5B2E10;">sweetmarket.uz</a></p>`,
           isDefault: true,
           isActive: true,
@@ -131,6 +184,7 @@ async function seedDefaultMailDataIfEmpty(): Promise<void> {
         {
           displayName: "Sardor Tuyginov — SweetMarket",
           email: `sardor@${domainPart}`,
+          avatarUrl: "https://mmomtizirkskl0sb.public.blob.vercel-storage.com/sweetmarket/avatar/5c537cf7-cd15-4e96-9f82-485bc95511f2.jpg",
           signatureHtml: `<p style="color:#6b7280;font-size:12px;margin-top:16px;border-top:1px solid #e5e7eb;padding-top:10px;"><strong>Sardor Tuyginov</strong><br/>Founder &amp; CEO, SweetMarket<br/><a href="https://www.sweetmarket.uz" style="color:#5B2E10;">www.sweetmarket.uz</a> · +998 95 009 71 29</p>`,
           isDefault: false,
           isActive: true,
@@ -138,6 +192,7 @@ async function seedDefaultMailDataIfEmpty(): Promise<void> {
         {
           displayName: "SweetMarket Support",
           email: `support@${domainPart}`,
+          avatarUrl: "/assets/aistudio/sweetmarket_icon_trimmed.png",
           signatureHtml: `<p style="color:#6b7280;font-size:12px;margin-top:16px;border-top:1px solid #e5e7eb;padding-top:10px;"><strong>SweetMarket Yordam Xizmati</strong><br/>Har kuni 08:00 – 23:00 · <a href="https://www.sweetmarket.uz" style="color:#5B2E10;">sweetmarket.uz</a></p>`,
           isDefault: false,
           isActive: true,
@@ -316,24 +371,187 @@ async function ingestInboundEmailFromResend(
   });
 
   if (notifyTelegram && msgId) {
-    const adminIds = getEnvAdminTelegramIds();
-    const preview = escapeTgHtml(buildEmailSnippet(bodyText, bodyHtml).slice(0, 180));
+    const adminIds = await getAllAdminTelegramRecipients();
+    const preview = escapeTgHtml(buildEmailSnippet(bodyText, bodyHtml).slice(0, 220));
     const tgText = [
-      `<b>📩 Yangi Email (Admin Mail Workspace)</b>`,
+      `<b>📩 Yangi Email [#MAIL-${msgId}]</b>`,
       `<b>Kimdan:</b> ${escapeTgHtml(fromParsed.name ? `${fromParsed.name} <${fromParsed.email}>` : fromParsed.email)}`,
-      toList.length ? `<b>Kimga:</b> ${escapeTgHtml(toList.join(", "))}` : "",
+      toList.length ? `<b>Qabul qilgan pochta:</b> <code>${escapeTgHtml(toList.join(", "))}</code>` : "",
       `<b>Mavzu:</b> ${escapeTgHtml(subject)}`,
       preview ? `\n<i>${preview}</i>` : "",
       attachments.length ? `\n📎 ${attachments.length} ta fayl biriktirilgan` : "",
+      `\n<i>💡 To‘g‘ridan-to‘g‘ri shu xabarga javob (swipe reply) yozishingiz yoki tugmani bosishingiz mumkin.</i>`,
     ]
       .filter(Boolean)
       .join("\n");
+
+    const replyMarkup = {
+      inline_keyboard: [
+        [
+          { text: "✍️ Javob Berish", callback_data: `mail_reply:${msgId}` },
+          { text: "✅ O'qildi", callback_data: `mail_read:${msgId}` },
+        ],
+        [
+          { text: "⭐ Yulduzcha", callback_data: `mail_star:${msgId}` },
+          { text: "🌐 Mail Sahifasi", url: "https://www.sweetmarket.uz/admin/mail" },
+        ],
+      ],
+    };
+
     for (const chatId of adminIds) {
-      void sendTelegramMessage(chatId, tgText, { parse_mode: "HTML" }).catch(() => {});
+      void sendTelegramMessage(chatId, tgText, {
+        parse_mode: "HTML",
+        reply_markup: replyMarkup,
+      }).catch(() => {});
     }
   }
 
   return { inserted: Boolean(inserted), messageId: msgId };
+}
+
+export async function deliverAdminMailReplyFromTelegram(params: {
+  messageId: number;
+  replyText: string;
+  adminLabel: string;
+}): Promise<
+  | { ok: true; fromEmail: string; toEmail: string; subject: string; resendId: string }
+  | { ok: false; error: string }
+> {
+  if (!isDatabaseConfigured()) {
+    return { ok: false, error: "Ma'lumotlar bazasi ulanmagan." };
+  }
+  const dbReady = await ensureDatabaseReady().catch(() => false);
+  if (!dbReady) {
+    return { ok: false, error: "Ma'lumotlar bazasi tayyor emas." };
+  }
+  if (!isResendConfigured()) {
+    return { ok: false, error: "RESEND_API_KEY serverda sozlanmagan." };
+  }
+
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(mailMessages)
+    .where(eq(mailMessages.id, params.messageId))
+    .limit(1);
+  if (!rows.length) {
+    return { ok: false, error: `#MAIL-${params.messageId} xabari topilmadi.` };
+  }
+  const orig = rows[0];
+
+  const aliases = await db
+    .select()
+    .from(mailSenderAliases)
+    .where(eq(mailSenderAliases.isActive, true))
+    .orderBy(desc(mailSenderAliases.isDefault), mailSenderAliases.id);
+
+  // Match the exact SweetMarket mailbox that received the message so replies never go from wrong account
+  const receivedAddrs = [...(orig.toEmails || []), ...(orig.ccEmails || [])].map((e) =>
+    e.toLowerCase().trim()
+  );
+  const matchedAlias =
+    aliases.find((a) => receivedAddrs.includes(a.email.toLowerCase().trim())) ||
+    aliases.find((a) => a.isDefault) ||
+    aliases[0];
+
+  const fallbackFrom = parseSenderIdentity(getResendDefaultFrom());
+  const fromEmail = matchedAlias?.email || fallbackFrom.email;
+  const fromName = matchedAlias?.displayName || fallbackFrom.name || "SweetMarket";
+  const fromHeader = formatFromHeader(fromName, fromEmail);
+
+  const toEmail =
+    orig.direction === "inbound"
+      ? (orig.replyToEmails && orig.replyToEmails[0]) || orig.fromEmail
+      : (orig.toEmails || []).find((e) => e && e !== "unknown@sweetmarket.uz") || "";
+
+  if (!toEmail || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(toEmail)) {
+    return { ok: false, error: "Qabul qiluvchi email manzili topilmadi." };
+  }
+
+  const cleanText = String(params.replyText || "").trim();
+  if (!cleanText) {
+    return { ok: false, error: "Javob matni bo'sh." };
+  }
+
+  const subject = orig.subject.toLowerCase().startsWith("re:")
+    ? orig.subject
+    : `Re: ${orig.subject}`;
+
+  const logoBlock = buildBrandLogoHtml({
+    displayName: fromName,
+    email: fromEmail,
+    avatarUrl: matchedAlias?.avatarUrl,
+  });
+  const escapedBodyHtml = cleanText
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\n/g, "<br/>");
+  const fullHtml = sanitizeEmailHtml(
+    `${logoBlock}<p>${escapedBodyHtml}</p>${matchedAlias?.signatureHtml || ""}`
+  );
+
+  const headers: Record<string, string> = {};
+  if (orig.messageIdHeader) headers["In-Reply-To"] = orig.messageIdHeader;
+  const refs = [orig.referencesHeader, orig.messageIdHeader].filter(Boolean).join(" ").trim();
+  if (refs) headers["References"] = refs;
+
+  const sendRes = await resendApi.sendEmail({
+    from: fromHeader,
+    to: [toEmail],
+    subject,
+    html: fullHtml,
+    text: cleanText,
+    headers: Object.keys(headers).length ? headers : undefined,
+  });
+
+  if (sendRes.error || !sendRes.data?.id) {
+    return {
+      ok: false,
+      error: sendRes.error?.message || "Resend orqali javob yuborib bo'lmadi.",
+    };
+  }
+
+  const resendId = sendRes.data.id;
+  const [saved] = await db
+    .insert(mailMessages)
+    .values({
+      resendEmailId: resendId,
+      direction: "outbound",
+      folder: "sent",
+      threadKey: orig.threadKey,
+      inReplyTo: orig.messageIdHeader || null,
+      referencesHeader: refs || null,
+      fromEmail: fromEmail.toLowerCase(),
+      fromName,
+      toEmails: [toEmail],
+      subject,
+      bodyText: cleanText,
+      bodyHtml: fullHtml,
+      snippet: buildEmailSnippet(cleanText, fullHtml),
+      status: "sent",
+      isRead: true,
+      lastEventAt: new Date(),
+      sentByAdmin: `Telegram (${params.adminLabel})`,
+    })
+    .returning();
+
+  await Promise.all([
+    db.insert(mailEvents).values({
+      messageId: saved?.id ?? orig.id,
+      resendEmailId: resendId,
+      eventType: "email.sent",
+      summary: `Telegramdan javob: ${fromEmail} → ${toEmail}`,
+      payloadJson: { to: [toEmail], from: fromEmail, subject, via: "telegram" },
+      occurredAt: new Date(),
+    }),
+    db
+      .update(mailMessages)
+      .set({ isRead: true, updatedAt: new Date() })
+      .where(eq(mailMessages.id, orig.id)),
+  ]);
+
+  return { ok: true, fromEmail, toEmail, subject, resendId };
 }
 
 // ================= PUBLIC WEBHOOK ENDPOINT (POST /api/webhooks/resend) =================
@@ -452,16 +670,21 @@ export function registerMailAdminRoutes(router: Router): void {
     return getDb();
   };
 
-  // 1. Workspace Status & Folder Counts
-  router.get("/mail/status", async (_req: AuthenticatedRequest, res: Response) => {
+  // 1. Workspace Status & Folder Counts (supports ?mailbox= account isolation + per-mailbox unread counters)
+  router.get("/mail/status", async (req: AuthenticatedRequest, res: Response) => {
     try {
       setNoStoreHeaders(res);
       const db = await ensureDb(res);
       if (!db) return;
 
+      const mailboxFilter = String(req.query.mailbox || "").trim().toLowerCase();
+
       const allMsgs = await db
         .select({
           folder: mailMessages.folder,
+          fromEmail: mailMessages.fromEmail,
+          toEmails: mailMessages.toEmails,
+          ccEmails: mailMessages.ccEmails,
           isRead: mailMessages.isRead,
           isStarred: mailMessages.isStarred,
           status: mailMessages.status,
@@ -469,6 +692,11 @@ export function registerMailAdminRoutes(router: Router): void {
         })
         .from(mailMessages)
         .limit(5000);
+
+      const [aliases, templates] = await Promise.all([
+        db.select().from(mailSenderAliases).orderBy(desc(mailSenderAliases.isDefault), mailSenderAliases.id),
+        db.select().from(mailTemplates).orderBy(mailTemplates.category, mailTemplates.id),
+      ]);
 
       const counts = {
         inbox: 0,
@@ -482,8 +710,40 @@ export function registerMailAdminRoutes(router: Router): void {
         bounced: 0,
       };
       const labelCounts: Record<string, number> = {};
+      const mailboxUnread: Record<string, number> = {};
+      const mailboxTotals: Record<string, number> = {};
+      for (const a of aliases) {
+        const em = a.email.toLowerCase();
+        mailboxUnread[em] = 0;
+        mailboxTotals[em] = 0;
+      }
+
+      const belongsToMailbox = (
+        m: { fromEmail: string; toEmails: string[]; ccEmails: string[] },
+        mb: string
+      ) =>
+        m.fromEmail.toLowerCase() === mb ||
+        (m.toEmails || []).some((e) => e.toLowerCase() === mb) ||
+        (m.ccEmails || []).some((e) => e.toLowerCase() === mb);
 
       for (const m of allMsgs) {
+        // Compute per-mailbox badges across all known aliases
+        for (const a of aliases) {
+          const em = a.email.toLowerCase();
+          if (belongsToMailbox(m, em)) {
+            if (m.folder !== "trash") {
+              mailboxTotals[em] = (mailboxTotals[em] || 0) + 1;
+            }
+            if (m.folder === "inbox" && !m.isRead) {
+              mailboxUnread[em] = (mailboxUnread[em] || 0) + 1;
+            }
+          }
+        }
+
+        if (mailboxFilter && !belongsToMailbox(m, mailboxFilter)) {
+          continue;
+        }
+
         if (m.folder === "inbox") {
           counts.inbox += 1;
           if (!m.isRead) counts.unread += 1;
@@ -503,16 +763,13 @@ export function registerMailAdminRoutes(router: Router): void {
         }
       }
 
-      const [aliases, templates] = await Promise.all([
-        db.select().from(mailSenderAliases).orderBy(desc(mailSenderAliases.isDefault), mailSenderAliases.id),
-        db.select().from(mailTemplates).orderBy(mailTemplates.category, mailTemplates.id),
-      ]);
-
       return res.json({
         configured: isResendConfigured(),
         webhookSecretConfigured: Boolean(getResendWebhookSecret()),
         defaultFrom: getResendDefaultFrom(),
         counts,
+        mailboxUnread,
+        mailboxTotals,
         labels: Object.entries(labelCounts).map(([name, count]) => ({ name, count })),
         aliases,
         templates,
@@ -577,7 +834,8 @@ export function registerMailAdminRoutes(router: Router): void {
         if (mailbox) {
           const inFrom = m.fromEmail.toLowerCase() === mailbox;
           const inTo = (m.toEmails || []).some((e) => e.toLowerCase() === mailbox);
-          if (!inFrom && !inTo) return false;
+          const inCc = (m.ccEmails || []).some((e) => e.toLowerCase() === mailbox);
+          if (!inFrom && !inTo && !inCc) return false;
         }
         if (search) {
           const hay = [
@@ -804,6 +1062,27 @@ export function registerMailAdminRoutes(router: Router): void {
         return res.status(400).json({ error: "Xabar matnini kiriting." });
       }
 
+      let finalHtml = safeHtml;
+      if (body.includeLogo === true && finalHtml) {
+        const [matchedAlias] = await db
+          .select({
+            displayName: mailSenderAliases.displayName,
+            email: mailSenderAliases.email,
+            avatarUrl: mailSenderAliases.avatarUrl,
+          })
+          .from(mailSenderAliases)
+          .where(eq(mailSenderAliases.email, fromParsed.email))
+          .limit(1);
+        const logoHeader = buildBrandLogoHtml({
+          displayName: matchedAlias?.displayName || fromParsed.name || "SweetMarket",
+          email: matchedAlias?.email || fromParsed.email,
+          avatarUrl: matchedAlias?.avatarUrl,
+        });
+        if (logoHeader) {
+          finalHtml = `${logoHeader}${finalHtml}`;
+        }
+      }
+
       const headers: Record<string, string> = {};
       if (inReplyTo) headers["In-Reply-To"] = inReplyTo;
       if (referencesHeader) headers["References"] = referencesHeader;
@@ -815,8 +1094,8 @@ export function registerMailAdminRoutes(router: Router): void {
         cc: ccList.length ? ccList : undefined,
         bcc: bccList.length ? bccList : undefined,
         reply_to: replyToList.length ? replyToList : undefined,
-        html: safeHtml || undefined,
-        text: rawText.trim() || buildEmailSnippet(rawText, safeHtml),
+        html: finalHtml || undefined,
+        text: rawText.trim() || buildEmailSnippet(rawText, finalHtml),
         headers: Object.keys(headers).length ? headers : undefined,
         scheduled_at: scheduledAtDate ? scheduledAtDate.toISOString() : undefined,
         tags: tags.length ? tags : undefined,
@@ -848,8 +1127,8 @@ export function registerMailAdminRoutes(router: Router): void {
         replyToEmails: replyToList,
         subject,
         bodyText: rawText.trim() || null,
-        bodyHtml: safeHtml || null,
-        snippet: buildEmailSnippet(rawText, safeHtml),
+        bodyHtml: finalHtml || null,
+        snippet: buildEmailSnippet(rawText, finalHtml),
         attachmentsJson: metaAttachments,
         tagsJson: tags,
         status: targetStatus,
@@ -1386,6 +1665,7 @@ export function registerMailAdminRoutes(router: Router): void {
 
       const email = String(req.body?.email || "").trim().toLowerCase();
       const displayName = String(req.body?.displayName || "").trim().slice(0, 120);
+      const avatarUrl = sanitizeAvatarUrl(req.body?.avatarUrl);
       const signatureHtml = req.body?.signatureHtml ? sanitizeEmailHtml(req.body.signatureHtml) : null;
       const isDefault = Boolean(req.body?.isDefault);
 
@@ -1397,7 +1677,7 @@ export function registerMailAdminRoutes(router: Router): void {
       }
       const [created] = await db
         .insert(mailSenderAliases)
-        .values({ displayName, email, signatureHtml, isDefault, isActive: true })
+        .values({ displayName, email, avatarUrl, signatureHtml, isDefault, isActive: true })
         .returning();
       return res.json({ alias: created });
     } catch (error: any) {
@@ -1419,6 +1699,9 @@ export function registerMailAdminRoutes(router: Router): void {
       const patch: Record<string, any> = { updatedAt: new Date() };
       if (typeof req.body?.displayName === "string" && req.body.displayName.trim()) {
         patch.displayName = req.body.displayName.trim().slice(0, 120);
+      }
+      if (req.body?.avatarUrl !== undefined) {
+        patch.avatarUrl = sanitizeAvatarUrl(req.body.avatarUrl);
       }
       if (req.body?.signatureHtml !== undefined) {
         patch.signatureHtml = req.body.signatureHtml ? sanitizeEmailHtml(req.body.signatureHtml) : null;
