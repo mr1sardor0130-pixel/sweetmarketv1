@@ -1065,3 +1065,55 @@ export const mailEvents = pgTable("mail_events", {
   occurredAt: timestamp("occurred_at").defaultNow().notNull(),
 });
 
+// ================= SWEETMAIL OAUTH 2.0 + MCP SERVER =================
+
+export const mailOauthClients = pgTable("mail_oauth_clients", {
+  id: serial("id").primaryKey(),
+  clientId: text("client_id").notNull().unique(),
+  clientSecretHash: text("client_secret_hash"),
+  clientName: text("client_name").notNull(),
+  redirectUris: jsonb("redirect_uris").$type<string[]>().notNull().default([]),
+  grantTypes: jsonb("grant_types")
+    .$type<string[]>()
+    .notNull()
+    .default(["authorization_code", "refresh_token"]),
+  tokenEndpointAuthMethod: text("token_endpoint_auth_method").notNull().default("none"),
+  scopes: text("scopes").notNull().default("mail:read mail:write contacts:read"),
+  createdByAdmin: text("created_by_admin"),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const mailOauthCodes = pgTable("mail_oauth_codes", {
+  id: serial("id").primaryKey(),
+  codeHash: text("code_hash").notNull().unique(),
+  clientId: text("client_id").notNull(),
+  userId: integer("user_id").notNull(),
+  redirectUri: text("redirect_uri").notNull(),
+  scope: text("scope").notNull(),
+  allowedMailboxes: jsonb("allowed_mailboxes").$type<string[]>().notNull().default([]),
+  codeChallenge: text("code_challenge").notNull(),
+  codeChallengeMethod: text("code_challenge_method").notNull().default("S256"),
+  expiresAt: timestamp("expires_at").notNull(),
+  usedAt: timestamp("used_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const mailOauthTokens = pgTable("mail_oauth_tokens", {
+  id: serial("id").primaryKey(),
+  clientId: text("client_id").notNull(),
+  clientName: text("client_name").notNull(),
+  userId: integer("user_id").notNull(),
+  scope: text("scope").notNull(),
+  allowedMailboxes: jsonb("allowed_mailboxes").$type<string[]>().notNull().default([]),
+  accessTokenHash: text("access_token_hash").notNull().unique(),
+  refreshTokenHash: text("refresh_token_hash").unique(),
+  accessExpiresAt: timestamp("access_expires_at").notNull(),
+  refreshExpiresAt: timestamp("refresh_expires_at").notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+  revokedAt: timestamp("revoked_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+

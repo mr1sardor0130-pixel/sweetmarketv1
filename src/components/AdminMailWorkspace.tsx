@@ -4,6 +4,7 @@ import {
   Archive,
   ArrowLeft,
   Bold,
+  Bot,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -18,6 +19,7 @@ import {
   Heading2,
   Inbox,
   Italic,
+  KeyRound,
   Layers,
   Link2,
   List,
@@ -61,7 +63,8 @@ type MailView =
   | "contacts"
   | "broadcasts"
   | "templates"
-  | "webhooks";
+  | "webhooks"
+  | "mcp";
 
 type MailFolder =
   | "inbox"
@@ -374,6 +377,22 @@ export function AdminMailWorkspace({
   );
   const [freshSigningSecret, setFreshSigningSecret] = useState<string | null>(null);
 
+  // ChatGPT MCP & OAuth 2.0 state
+  const [oauthClients, setOauthClients] = useState<any[]>([]);
+  const [oauthTokens, setOauthTokens] = useState<any[]>([]);
+  const [oauthLoading, setOauthLoading] = useState<boolean>(false);
+  const [newOauthClientName, setNewOauthClientName] = useState<string>("ChatGPT SweetMail App");
+  const [newOauthRedirectUri, setNewOauthRedirectUri] = useState<string>(
+    "https://chatgpt.com/connector_platform_oauth_redirect"
+  );
+  const [newOauthWithSecret, setNewOauthWithSecret] = useState<boolean>(true);
+  const [creatingOauthClient, setCreatingOauthClient] = useState<boolean>(false);
+  const [freshOauthCredentials, setFreshOauthCredentials] = useState<{
+    clientId: string;
+    clientSecret: string | null;
+    clientName: string;
+  } | null>(null);
+
   const showToast = useCallback((type: "ok" | "err", text: string) => {
     setToast({ type, text });
     window.setTimeout(() => {
@@ -607,11 +626,25 @@ export function AdminMailWorkspace({
     }
   }, [apiFetch, showToast]);
 
+  const loadMcpOauth = useCallback(async () => {
+    setOauthLoading(true);
+    try {
+      const data = await apiFetch("/api/admin/mail/oauth/clients");
+      setOauthClients(Array.isArray(data?.clients) ? data.clients : []);
+      setOauthTokens(Array.isArray(data?.tokens) ? data.tokens : []);
+    } catch (err: any) {
+      showToast("err", err?.message || "MCP OAuth ma'lumotlarini yuklab bo'lmadi.");
+    } finally {
+      setOauthLoading(false);
+    }
+  }, [apiFetch, showToast]);
+
   useEffect(() => {
     if (view === "domains") void loadDomains();
     if (view === "contacts") void loadContactsAndAudiences();
     if (view === "broadcasts") void loadBroadcasts();
     if (view === "webhooks") void loadWebhooksAndEvents();
+    if (view === "mcp") void loadMcpOauth();
   }, [view]);
 
   const handleSync = useCallback(
@@ -997,6 +1030,7 @@ export function AdminMailWorkspace({
     { id: "broadcasts", label: "Broadcast & Batch", icon: Layers },
     { id: "templates", label: "Shablonlar & Aliaslar", icon: Sparkles },
     { id: "webhooks", label: "Webhooks & Jurnal", icon: Webhook },
+    { id: "mcp", label: "ChatGPT & MCP", icon: Bot },
   ];
 
   return (
@@ -3129,6 +3163,352 @@ export function AdminMailWorkspace({
               </div>
             </div>
           )}
+
+          {/* ===== VIEW 7: CHATGPT MCP & OAUTH 2.0 ===== */}
+          {view === "mcp" && (() => {
+            const origin =
+              typeof window !== "undefined" ? window.location.origin : "https://www.sweetmarket.uz";
+            const mcpUrl = `${origin}/mcp`;
+            const apiMcpUrl = "https://api.sweetmarket.uz/mcp";
+            const oauthMetaUrl = `${origin}/.well-known/oauth-authorization-server`;
+            const resourceMetaUrl = `${origin}/.well-known/oauth-protected-resource`;
+
+            return (
+              <div className="p-5 space-y-5 overflow-y-auto">
+                {/* Header & Endpoints */}
+                <div className="border border-slate-200 rounded-xl p-4 space-y-4 bg-slate-50/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                      <Bot className="w-4 h-4 text-[#5B2E10]" />
+                      SweetMail MCP Server + OAuth 2.0 (ChatGPT & AI Apps)
+                    </div>
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
+                      PKCE S256 · OAuth 2.0 · MCP 2025-03-26
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    ChatGPT (<strong>Settings → Apps & Connectors → Developer Mode</strong>), Claude yoki boshqa MCP mijozlarini SweetMarket pochtasiga xavfsiz OAuth 2.0 orqali ulang. Har bir token faqat admin ruxsat bergan pochtalarga (yoki barcha pochtalarga) kira oladi.
+                  </p>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-700">
+                        Asosiy MCP Server URL (ChatGPT’ga kiritiladigan manzil)
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <code className="flex-1 text-xs font-mono bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200 truncate">
+                          {mcpUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => copyText("mcp-url", mcpUrl)}
+                          className="px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {copiedKey === "mcp-url" ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                          Nusxa
+                        </button>
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        Subdomen ulanganda: <code>{apiMcpUrl}</code>
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-700">
+                        OAuth 2.0 Discovery Metadata URL
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <code className="flex-1 text-xs font-mono bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200 truncate">
+                          {oauthMetaUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => copyText("oauth-meta", oauthMetaUrl)}
+                          className="px-2.5 py-1.5 rounded border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {copiedKey === "oauth-meta" ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                          Nusxa
+                        </button>
+                      </div>
+                      <div className="text-[10px] text-slate-500 truncate">
+                        Resource metadata: <code>{resourceMetaUrl}</code>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* ChatGPT Step-by-step & Plan Note */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
+                    <div className="text-xs font-bold text-slate-900">
+                      ChatGPT’ga ulash bo‘yicha qadamlar
+                    </div>
+                    <ol className="text-xs text-slate-600 space-y-1.5 list-decimal pl-5">
+                      <li>ChatGPT Web’ni oching va <strong>Settings → Apps & Connectors</strong> bo‘limiga kiring.</li>
+                      <li><strong>Advanced settings</strong> ichidan <strong>Developer Mode</strong> ni yoqing.</li>
+                      <li><strong>Create / Add MCP App</strong> bosib, Server URL ga <code>{mcpUrl}</code> manzilini kiriting.</li>
+                      <li>Autentifikatsiyani <strong>OAuth 2.0</strong> qilib tanlang (ChatGPT avtomatik ro‘yxatdan o‘tadi; zarur bo‘lsa quyidan Client ID/Secret yarating).</li>
+                      <li>Ochilgan SweetMarket tasdiqlash oynasida qaysi pochtalarga ruxsat berishni tanlab <strong>Tasdiqlash</strong> bosing.</li>
+                    </ol>
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
+                      <strong>Muhim tarif eslatmasi:</strong> OpenAI hujjatlariga ko‘ra Custom MCP ulanishlari hozircha ChatGPT <strong>Business, Enterprise va Edu</strong> tariflarida rasman qo‘llab-quvvatlanadi (Plus yoki Free hisoblarda bu bo‘lim ko‘rinmasligi mumkin).
+                    </div>
+                  </div>
+
+                  {/* REST API + MCP Tools Reference */}
+                  <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
+                    <div className="text-xs font-bold text-slate-900">
+                      SweetMail REST API & MCP Asboblar
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Bearer token bilan REST API (<code>/api/sweetmail/*</code> yoki <code>https://api.sweetmarket.uz/*</code>):
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] font-mono">
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">GET /emails</div>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">GET /emails/{"{id}"}</div>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">POST /emails/send</div>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">POST /emails/reply</div>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">GET /folders</div>
+                      <div className="px-2 py-1 rounded bg-slate-50 border border-slate-200">GET /contacts</div>
+                    </div>
+                    <div className="text-[11px] text-slate-500 pt-1">
+                      MCP Tools (<code>tools/call</code>):{" "}
+                      <span className="font-mono text-slate-700">
+                        list_mailboxes, list_folders, list_emails, search_emails, read_email, list_contacts, send_email, reply_email
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Manual OAuth Client Generator */}
+                <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-white">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                    <KeyRound className="w-4 h-4 text-[#5B2E10]" />
+                    Qo‘lda OAuth 2.0 Client yaratish (agar mijoz Dynamic Registration ishlatmasa)
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-[1fr_1.4fr_auto] gap-2.5 items-end">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Ilova nomi
+                      </label>
+                      <input
+                        type="text"
+                        value={newOauthClientName}
+                        onChange={(e) => setNewOauthClientName(e.target.value)}
+                        placeholder="ChatGPT SweetMail App"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Redirect URI (HTTPS)
+                      </label>
+                      <input
+                        type="text"
+                        value={newOauthRedirectUri}
+                        onChange={(e) => setNewOauthRedirectUri(e.target.value)}
+                        placeholder="https://chatgpt.com/connector_platform_oauth_redirect"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs font-mono"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={creatingOauthClient || !newOauthClientName.trim() || !newOauthRedirectUri.trim()}
+                      onClick={async () => {
+                        setCreatingOauthClient(true);
+                        try {
+                          const data = await apiFetch("/api/admin/mail/oauth/clients", {
+                            method: "POST",
+                            body: JSON.stringify({
+                              clientName: newOauthClientName.trim(),
+                              redirectUri: newOauthRedirectUri.trim(),
+                              withSecret: newOauthWithSecret,
+                            }),
+                          });
+                          if (data?.client?.clientId) {
+                            setFreshOauthCredentials({
+                              clientId: data.client.clientId,
+                              clientSecret: data.clientSecret || null,
+                              clientName: data.client.clientName,
+                            });
+                          }
+                          showToast("ok", "OAuth Client muvaffaqiyatli yaratildi!");
+                          await loadMcpOauth();
+                        } catch (err: any) {
+                          showToast("err", err?.message || "OAuth Client yaratib bo'lmadi.");
+                        } finally {
+                          setCreatingOauthClient(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-lg bg-[#5B2E10] text-white text-xs font-semibold hover:bg-[#4a240c] disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      {creatingOauthClient ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                      Client yaratish
+                    </button>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newOauthWithSecret}
+                      onChange={(e) => setNewOauthWithSecret(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Client Secret ham generatsiya qilish (Confidential OAuth app uchun)
+                  </label>
+
+                  {freshOauthCredentials && (
+                    <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2">
+                      <div className="font-bold">
+                        Yangi OAuth ma’lumotlari ({freshOauthCredentials.clientName}) — Client Secret faqat bir marta ko‘rsatiladi:
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">Client ID:</span>
+                        <code className="bg-white px-2 py-1 rounded border border-amber-200 font-mono">
+                          {freshOauthCredentials.clientId}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => copyText("fresh-cid", freshOauthCredentials.clientId)}
+                          className="px-2 py-1 rounded bg-amber-800 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          {copiedKey === "fresh-cid" ? "Nusxalandi" : "Nusxa"}
+                        </button>
+                      </div>
+                      {freshOauthCredentials.clientSecret && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold">Client Secret:</span>
+                          <code className="bg-white px-2 py-1 rounded border border-amber-200 font-mono break-all">
+                            {freshOauthCredentials.clientSecret}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => copyText("fresh-csec", freshOauthCredentials.clientSecret || "")}
+                            className="px-2 py-1 rounded bg-amber-800 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            {copiedKey === "fresh-csec" ? "Nusxalandi" : "Nusxa"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Connected OAuth Apps */}
+                <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-900">
+                      Ro‘yxatdan o‘tgan OAuth Ilovalar ({oauthClients.length})
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={loadMcpOauth}
+                      className="p-1.5 rounded border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${oauthLoading ? "animate-spin" : ""}`} />
+                    </button>
+                  </div>
+                  {oauthClients.length === 0 ? (
+                    <div className="text-xs text-slate-400 py-3">
+                      Hali ulangan OAuth ilova yo‘q. ChatGPT ulanganda avtomatik shu yerda paydo bo‘ladi.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {oauthClients.map((cl) => (
+                        <div
+                          key={cl.id}
+                          className="p-3 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-bold text-slate-900 flex flex-wrap items-center gap-2">
+                              <span>{cl.clientName}</span>
+                              <code className="text-[11px] font-normal px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                {cl.clientId}
+                              </code>
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              Redirect: {(cl.redirectUris || []).join(", ")} · Auth: {cl.tokenEndpointAuthMethod}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiFetch(`/api/admin/mail/oauth/clients/${cl.id}`, {
+                                  method: "DELETE",
+                                });
+                                showToast("ok", "OAuth ilova va uning tokenlari o'chirildi.");
+                                await loadMcpOauth();
+                              } catch (err: any) {
+                                showToast("err", err?.message || "O'chirib bo'lmadi.");
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            O‘chirish
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Active Issued Access Sessions */}
+                <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-800 flex items-center justify-between">
+                    <span>Faol Access/Refresh Token Sessiyalari ({oauthTokens.length})</span>
+                  </div>
+                  {oauthTokens.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-400">
+                      Hozircha faol OAuth token sessiyalari yo‘q.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {oauthTokens.map((tok) => (
+                        <div
+                          key={tok.id}
+                          className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-semibold text-slate-900">
+                              {tok.clientName}{" "}
+                              <span className="text-[11px] font-normal text-slate-500">
+                                ({Array.isArray(tok.allowedMailboxes) && tok.allowedMailboxes.length > 0
+                                  ? tok.allowedMailboxes.join(", ")
+                                  : "Barcha pochtalar"})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Scopes: <code>{tok.scope}</code> · Oxirgi faollik:{" "}
+                              {tok.lastUsedAt ? formatFullDateTime(tok.lastUsedAt) : "Hali ishlatilmagan"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiFetch(`/api/admin/mail/oauth/tokens/${tok.id}/revoke`, {
+                                  method: "POST",
+                                });
+                                showToast("ok", "Token sessiyasi bekor qilindi.");
+                                await loadMcpOauth();
+                              } catch (err: any) {
+                                showToast("err", err?.message || "Bekor qilib bo'lmadi.");
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Bekor qilish
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 

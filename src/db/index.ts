@@ -1424,6 +1424,58 @@ export async function ensureDatabaseReady(): Promise<boolean> {
     `;
     await sql`CREATE INDEX IF NOT EXISTS idx_mail_events_msg ON mail_events (message_id, occurred_at DESC)`;
 
+    // SweetMail OAuth 2.0 + MCP Server
+    await sql`
+      CREATE TABLE IF NOT EXISTS mail_oauth_clients (
+        id SERIAL PRIMARY KEY,
+        client_id TEXT NOT NULL UNIQUE,
+        client_secret_hash TEXT,
+        client_name TEXT NOT NULL,
+        redirect_uris JSONB NOT NULL DEFAULT '[]'::jsonb,
+        grant_types JSONB NOT NULL DEFAULT '["authorization_code","refresh_token"]'::jsonb,
+        token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+        scopes TEXT NOT NULL DEFAULT 'mail:read mail:write contacts:read',
+        created_by_admin TEXT,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`
+      CREATE TABLE IF NOT EXISTS mail_oauth_codes (
+        id SERIAL PRIMARY KEY,
+        code_hash TEXT NOT NULL UNIQUE,
+        client_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        allowed_mailboxes JSONB NOT NULL DEFAULT '[]'::jsonb,
+        code_challenge TEXT NOT NULL,
+        code_challenge_method TEXT NOT NULL DEFAULT 'S256',
+        expires_at TIMESTAMP NOT NULL,
+        used_at TIMESTAMP,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`
+      CREATE TABLE IF NOT EXISTS mail_oauth_tokens (
+        id SERIAL PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        client_name TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
+        scope TEXT NOT NULL,
+        allowed_mailboxes JSONB NOT NULL DEFAULT '[]'::jsonb,
+        access_token_hash TEXT NOT NULL UNIQUE,
+        refresh_token_hash TEXT UNIQUE,
+        access_expires_at TIMESTAMP NOT NULL,
+        refresh_expires_at TIMESTAMP NOT NULL,
+        last_used_at TIMESTAMP,
+        revoked_at TIMESTAMP,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      )
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_mail_oauth_tokens_client ON mail_oauth_tokens (client_id, revoked_at)`;
+
     schemaInitialized = true;
   })();
 

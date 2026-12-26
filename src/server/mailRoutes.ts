@@ -74,7 +74,7 @@ function escapeTgHtml(str: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function formatFromHeader(displayName: string | null | undefined, email: string): string {
+export function formatFromHeader(displayName: string | null | undefined, email: string): string {
   const cleanEmail = email.trim().toLowerCase();
   const cleanName = String(displayName || "").replace(/["<>\r\n]/g, "").trim();
   return cleanName ? `${cleanName} <${cleanEmail}>` : cleanEmail;
@@ -129,7 +129,7 @@ function toPublicEmailImageUrl(avatarUrl: string | null | undefined): string | n
   return null;
 }
 
-function buildBrandLogoHtml(params: {
+export function buildBrandLogoHtml(params: {
   displayName: string;
   email: string;
   avatarUrl?: string | null;
@@ -160,7 +160,7 @@ async function getAllAdminTelegramRecipients(): Promise<string[]> {
   return Array.from(set);
 }
 
-async function seedDefaultMailDataIfEmpty(): Promise<void> {
+export async function seedDefaultMailDataIfEmpty(): Promise<void> {
   if (!isDatabaseConfigured()) return;
   const dbReady = await ensureDatabaseReady().catch(() => false);
   if (!dbReady) return;

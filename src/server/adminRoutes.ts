@@ -5,6 +5,7 @@ import { normalizeTargetGender, normalizeTargetRecipients } from "../lib/cakeRul
 import { buildTotpUri, generateTotpSecret, verifyTotpToken } from "../lib/totp.ts";
 import { registerPitchDeckAdminRoutes } from "./pitchDeckRoutes.ts";
 import { registerMailAdminRoutes } from "./mailRoutes.ts";
+import { registerMailOAuthAdminRoutes } from "./sweetmailOAuth.ts";
 import QRCode from "qrcode";
 import {
   ensureAdminCredentialSchema,
@@ -6813,6 +6814,7 @@ export function createAdminRouter() {
 
   registerPitchDeckAdminRoutes(router);
   registerMailAdminRoutes(router);
+  registerMailOAuthAdminRoutes(router);
 
   return router;
 }

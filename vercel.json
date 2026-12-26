@@ -42,6 +42,15 @@
     { "source": "/partner/(.*)", "destination": "/api/index" },
     { "source": "/kabinet", "destination": "/api/index" },
     { "source": "/login", "destination": "/api/index" },
+    { "source": "/.well-known/(.*)", "destination": "/api/index" },
+    { "source": "/oauth/(.*)", "destination": "/api/index" },
+    { "source": "/mcp", "destination": "/api/index" },
+    { "source": "/mcp/(.*)", "destination": "/api/index" },
+    { "source": "/emails", "destination": "/api/index" },
+    { "source": "/emails/(.*)", "destination": "/api/index" },
+    { "source": "/folders", "destination": "/api/index" },
+    { "source": "/contacts", "destination": "/api/index" },
+    { "source": "/mailboxes", "destination": "/api/index" },
     { "source": "/((?!api/|assets/|src/assets/|index\\.html|manifest\\.json|favicon\\.ico).*)", "destination": "/index.html" }
   ]
 }

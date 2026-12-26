@@ -581,6 +581,15 @@ export default function AdminPanel({
 
   const isAuthenticated = Boolean(adminToken || cookieAuthenticated);
 
+  const safeOAuthReturnUrl = (() => {
+    if (typeof window === "undefined") return null;
+    const raw = new URLSearchParams(window.location.search).get("oauth_return");
+    if (!raw) return null;
+    if (!raw.startsWith("/oauth/authorize?")) return null;
+    if (raw.startsWith("//") || raw.includes("\\") || /[\r\n]/.test(raw)) return null;
+    return raw;
+  })();
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 2800);
@@ -589,6 +598,12 @@ export default function AdminPanel({
   useEffect(() => {
     adminTokenRef.current = adminToken;
   }, [adminToken]);
+
+  useEffect(() => {
+    if (isAuthenticated && safeOAuthReturnUrl && typeof window !== "undefined") {
+      window.location.replace(safeOAuthReturnUrl);
+    }
+  }, [isAuthenticated, safeOAuthReturnUrl]);
 
   const refreshAuthStatus = async (opts?: { skipSessionCheck?: boolean }) => {
     const reqEpoch = authEpochRef.current;
@@ -1793,6 +1808,12 @@ export default function AdminPanel({
               </p>
             </div>
           </div>
+
+          {safeOAuthReturnUrl && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <strong>SweetMail OAuth ulanishi:</strong> ChatGPT yoki tashqi ilovaga pochta ruxsatini tasdiqlash uchun avval Admin CRM hisobingizga kiring.
+            </div>
+          )}
 
           {!authStatus.loading && (
             <div className="flex flex-wrap gap-1.5 text-[11px]">
