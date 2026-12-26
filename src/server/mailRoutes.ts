@@ -13,6 +13,8 @@ import {
 import { type AuthenticatedRequest, getEnvAdminTelegramIds } from "../lib/auth.ts";
 import { parseStrictInt, setNoStoreHeaders } from "../lib/security.ts";
 import { sendTelegramMessage } from "../lib/telegramHelpers.ts";
+import { resolvePublicHttpsOrigin } from "../lib/telegram.ts";
+import { buildMailThreadDocx, buildMailWorkspaceGuideDocx } from "../lib/mailDocsDocx.ts";
 import {
   buildEmailSnippet,
   computeThreadKey,
@@ -36,6 +38,16 @@ const MAX_TOTAL_ATTACHMENT_BASE64_BYTES = 7 * 1024 * 1024; // ~5MB raw
 function parseId(raw: unknown): number | null {
   const parsed = parseStrictInt(raw, { min: 1, max: 1000000000 });
   return parsed.ok ? parsed.value : null;
+}
+
+function recIdsFromList(items: Array<{ id?: unknown }>): string[] {
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item?.id === "string" && item.id.trim()) {
+      out.push(item.id.trim());
+    }
+  }
+  return out;
 }
 
 const STATUS_PRIORITY: Record<string, number> = {
@@ -1109,8 +1121,8 @@ export function registerMailAdminRoutes(router: Router): void {
     }
   });
 
-  // 10. Manual Sync from Resend API (inbound + outbound)
-  router.post("/mail/sync", async (_req: AuthenticatedRequest, res: Response) => {
+  // 10. Manual / Auto Sync from Resend API (inbound + outbound + diagnostics)
+  router.post("/mail/sync", async (req: AuthenticatedRequest, res: Response) => {
     try {
       setNoStoreHeaders(res);
       const db = await ensureDb(res);
@@ -1123,85 +1135,190 @@ export function registerMailAdminRoutes(router: Router): void {
       let outboundImported = 0;
       const warnings: string[] = [];
 
-      // Sync received (inbound) emails
-      const recRes = await resendApi.listReceivedEmails({ limit: 40 });
+      const [recRes, sentRes, domainsRes, webhooksRes] = await Promise.all([
+        resendApi.listReceivedEmails({ limit: 30 }),
+        resendApi.listEmails({ limit: 30 }),
+        resendApi.listDomains(),
+        resendApi.listWebhooks(),
+      ]);
+
+      // 1) Inspect domain receiving capability & webhook registration
+      const domainList = domainsRes.data?.data || [];
+      const receivingDomains = domainList.filter(
+        (d) => (d.capabilities?.receiving || "").toLowerCase() === "enabled"
+      );
+      const webhookList = webhooksRes.data?.data || [];
+      const currentOrigin = resolvePublicHttpsOrigin(
+        req.get("x-forwarded-host") || req.get("host"),
+        req.protocol
+      );
+      const hasReceivingWebhook = webhookList.some(
+        (w) =>
+          w.status !== "disabled" &&
+          Array.isArray(w.events) &&
+          w.events.includes("email.received") &&
+          (!currentOrigin || String(w.endpoint || "").includes("/api/webhooks/resend"))
+      );
+      const webhookSecretConfigured = Boolean(getResendWebhookSecret());
+
+      let restrictedApiKey = false;
       if (recRes.error) {
-        warnings.push(`Kiruvchi sinxronizatsiya: ${recRes.error.message}`);
+        const msg = recRes.error.message || "";
+        if (
+          recRes.error.statusCode === 401 ||
+          recRes.error.statusCode === 403 ||
+          /restrict|permission|authorized|sending only/i.test(msg)
+        ) {
+          restrictedApiKey = true;
+          warnings.push(
+            "RESEND_API_KEY faqat yuborish (Sending access) ruxsatiga ega. Kiruvchi xatlarni o‘qish uchun Resend’da 'Full access' API kalit yarating va Vercel’da yangilang."
+          );
+        } else {
+          warnings.push(`Kiruvchi sinxronizatsiya: ${msg}`);
+        }
       } else if (recRes.data?.data?.length) {
-        for (const item of recRes.data.data) {
-          const result = await ingestInboundEmailFromResend(item.id, item, false);
-          if (result.inserted) inboundImported += 1;
+        const recItems = recRes.data.data;
+        const recIds = recIdsFromList(recItems);
+        const existingRows = recIds.length
+          ? await db
+              .select({ resendEmailId: mailMessages.resendEmailId })
+              .from(mailMessages)
+              .where(inArray(mailMessages.resendEmailId, recIds))
+          : [];
+        const existingSet = new Set(
+          existingRows.map((r) => r.resendEmailId).filter((v): v is string => Boolean(v))
+        );
+        const newInbound = recItems.filter((item) => item.id && !existingSet.has(item.id));
+
+        for (let i = 0; i < newInbound.length; i += 5) {
+          const chunk = newInbound.slice(i, i + 5);
+          const results = await Promise.all(
+            chunk.map((item) => ingestInboundEmailFromResend(item.id, item, false))
+          );
+          for (const r of results) {
+            if (r.inserted) inboundImported += 1;
+          }
         }
       }
 
+      if (domainList.length > 0 && receivingDomains.length === 0) {
+        warnings.push(
+          "Resend’da domeningiz uchun 'Receiving' (kiruvchi pochta) yoqilmagan. Resend Dashboard → Domains bo‘limida Receiving’ni yoqing."
+        );
+      }
+
       // Sync sent (outbound) emails
-      const sentRes = await resendApi.listEmails({ limit: 40 });
       if (sentRes.error) {
         warnings.push(`Yuborilgan sinxronizatsiya: ${sentRes.error.message}`);
       } else if (sentRes.data?.data?.length) {
-        for (const item of sentRes.data.data) {
-          const exists = await db
-            .select({ id: mailMessages.id, status: mailMessages.status })
-            .from(mailMessages)
-            .where(eq(mailMessages.resendEmailId, item.id))
-            .limit(1);
+        const sentItems = sentRes.data.data;
+        const sentIds = recIdsFromList(sentItems);
+        const existingSent = sentIds.length
+          ? await db
+              .select({
+                id: mailMessages.id,
+                resendEmailId: mailMessages.resendEmailId,
+                status: mailMessages.status,
+              })
+              .from(mailMessages)
+              .where(inArray(mailMessages.resendEmailId, sentIds))
+          : [];
+        const existingMap = new Map(
+          existingSent
+            .filter((r) => r.resendEmailId)
+            .map((r) => [r.resendEmailId as string, r])
+        );
 
+        const toInsert: typeof sentItems = [];
+        for (const item of sentItems) {
           const mappedStatus = item.last_event
             ? mapResendEventToStatus(`email.${item.last_event}`)
             : item.scheduled_at
               ? "scheduled"
               : "sent";
-
-          if (exists.length > 0) {
-            const cur = STATUS_PRIORITY[exists[0].status] ?? 0;
+          const found = existingMap.get(item.id);
+          if (found) {
+            const cur = STATUS_PRIORITY[found.status] ?? 0;
             const nxt = STATUS_PRIORITY[mappedStatus] ?? 0;
             if (nxt > cur) {
               await db
                 .update(mailMessages)
                 .set({ status: mappedStatus, lastEventAt: new Date(), updatedAt: new Date() })
-                .where(eq(mailMessages.id, exists[0].id));
+                .where(eq(mailMessages.id, found.id));
             }
-            continue;
+          } else {
+            toInsert.push(item);
           }
+        }
 
-          const detailRes = await resendApi.getEmail(item.id);
-          const d = detailRes.data || item;
-          const fromParsed = parseSenderIdentity(d.from);
-          const html = (d as any).html ? sanitizeEmailHtml((d as any).html) : null;
-          const text = (d as any).text || null;
-          const createdAt = d.created_at && !Number.isNaN(Date.parse(d.created_at)) ? new Date(d.created_at) : new Date();
-          const scheduledAt = d.scheduled_at && !Number.isNaN(Date.parse(d.scheduled_at)) ? new Date(d.scheduled_at) : null;
+        for (let i = 0; i < toInsert.length; i += 5) {
+          const chunk = toInsert.slice(i, i + 5);
+          await Promise.all(
+            chunk.map(async (item) => {
+              const mappedStatus = item.last_event
+                ? mapResendEventToStatus(`email.${item.last_event}`)
+                : item.scheduled_at
+                  ? "scheduled"
+                  : "sent";
+              const detailRes = await resendApi.getEmail(item.id);
+              const d = detailRes.data || item;
+              const fromParsed = parseSenderIdentity(d.from || getResendDefaultFrom());
+              const html = (d as any).html ? sanitizeEmailHtml((d as any).html) : null;
+              const text = (d as any).text || null;
+              const createdAt =
+                d.created_at && !Number.isNaN(Date.parse(d.created_at))
+                  ? new Date(d.created_at)
+                  : new Date();
+              const scheduledAt =
+                d.scheduled_at && !Number.isNaN(Date.parse(d.scheduled_at))
+                  ? new Date(d.scheduled_at)
+                  : null;
 
-          await db
-            .insert(mailMessages)
-            .values({
-              resendEmailId: item.id,
-              direction: "outbound",
-              folder: scheduledAt && mappedStatus === "scheduled" ? "scheduled" : "sent",
-              threadKey: computeThreadKey({ subject: d.subject }),
-              fromEmail: fromParsed.email,
-              fromName: fromParsed.name,
-              toEmails: normalizeEmailList(d.to),
-              ccEmails: normalizeEmailList(d.cc),
-              bccEmails: normalizeEmailList(d.bcc),
-              replyToEmails: normalizeEmailList(d.reply_to),
-              subject: String(d.subject || "(Mavzusiz)").slice(0, 500),
-              bodyText: text,
-              bodyHtml: html,
-              snippet: buildEmailSnippet(text, html),
-              status: mappedStatus,
-              scheduledAt,
-              isRead: true,
-              lastEventAt: createdAt,
-              createdAt,
-              updatedAt: new Date(),
+              const [ins] = await db
+                .insert(mailMessages)
+                .values({
+                  resendEmailId: item.id,
+                  direction: "outbound",
+                  folder: scheduledAt && mappedStatus === "scheduled" ? "scheduled" : "sent",
+                  threadKey: computeThreadKey({ subject: d.subject }),
+                  fromEmail: fromParsed.email,
+                  fromName: fromParsed.name,
+                  toEmails: normalizeEmailList(d.to),
+                  ccEmails: normalizeEmailList(d.cc),
+                  bccEmails: normalizeEmailList(d.bcc),
+                  replyToEmails: normalizeEmailList(d.reply_to),
+                  subject: String(d.subject || "(Mavzusiz)").slice(0, 500),
+                  bodyText: text,
+                  bodyHtml: html,
+                  snippet: buildEmailSnippet(text, html),
+                  status: mappedStatus,
+                  scheduledAt,
+                  isRead: true,
+                  lastEventAt: createdAt,
+                  createdAt,
+                  updatedAt: new Date(),
+                })
+                .onConflictDoNothing()
+                .returning({ id: mailMessages.id });
+              if (ins?.id) outboundImported += 1;
             })
-            .onConflictDoNothing();
-          outboundImported += 1;
+          );
         }
       }
 
-      return res.json({ inboundImported, outboundImported, warnings });
+      return res.json({
+        inboundImported,
+        outboundImported,
+        warnings,
+        diagnostics: {
+          restrictedApiKey,
+          receivingEnabled: receivingDomains.length > 0,
+          receivingDomainCount: receivingDomains.length,
+          webhookSecretConfigured,
+          hasReceivingWebhook,
+          totalReceivedOnResend: recRes.data?.data?.length ?? 0,
+        },
+      });
     } catch (error) {
       console.error("Mail sync error:", error);
       return res.status(500).json({ error: "Resend sinxronizatsiyasida xatolik." });
@@ -1469,6 +1586,30 @@ export function registerMailAdminRoutes(router: Router): void {
     }
   });
 
+  router.post("/mail/audiences", async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const name = String(req.body?.name || "").trim().slice(0, 120);
+      if (!name) return res.status(400).json({ error: "Auditoriya nomini kiriting." });
+      const r = await resendApi.createAudience({ name });
+      if (r.error) return res.status(r.error.statusCode || 502).json({ error: r.error.message });
+      return res.json({ audience: r.data });
+    } catch (error) {
+      return res.status(500).json({ error: "Auditoriya yaratib bo'lmadi." });
+    }
+  });
+
+  router.delete("/mail/audiences/:id", async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const r = await resendApi.deleteAudience(String(req.params.id));
+      if (r.error) return res.status(r.error.statusCode || 502).json({ error: r.error.message });
+      return res.json({ ok: true });
+    } catch (error) {
+      return res.status(500).json({ error: "Auditoriyani o'chirib bo'lmadi." });
+    }
+  });
+
   router.get("/mail/contacts", async (req: AuthenticatedRequest, res: Response) => {
     try {
       setNoStoreHeaders(res);
@@ -1670,6 +1811,103 @@ export function registerMailAdminRoutes(router: Router): void {
       return res.json({ events });
     } catch (error) {
       return res.status(500).json({ error: "Hodisalar jurnalini yuklab bo'lmadi." });
+    }
+  });
+
+  // 18. Export Mail Workspace Guide & Individual Threads as Word (.docx)
+  router.get("/mail/guide/docx", async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const origin =
+        resolvePublicHttpsOrigin(req.get("x-forwarded-host") || req.get("host"), req.protocol) ||
+        "https://www.sweetmarket.uz";
+      const buffer = await buildMailWorkspaceGuideDocx({
+        baseUrl: origin,
+        webhookUrl: `${origin}/api/webhooks/resend`,
+        defaultFrom: getResendDefaultFrom(),
+      });
+      const filename = "SweetMarket_Mail_Workspace_Resend_Guide.docx";
+      const contentType =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+      if (String(req.query.format || "").toLowerCase() === "json") {
+        return res.json({
+          filename,
+          contentType,
+          base64: buffer.toString("base64"),
+        });
+      }
+
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      return res.send(buffer);
+    } catch (error) {
+      console.error("Mail guide docx error:", error);
+      return res.status(500).json({ error: "DOCX qo'llanmani yaratib bo'lmadi." });
+    }
+  });
+
+  router.get("/mail/messages/:id/docx", async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const db = await ensureDb(res);
+      if (!db) return;
+
+      const id = parseId(req.params.id);
+      if (!id) return res.status(400).json({ error: "Noto'g'ri xabar ID." });
+
+      const found = await db.select().from(mailMessages).where(eq(mailMessages.id, id)).limit(1);
+      if (!found.length) return res.status(404).json({ error: "Xabar topilmadi." });
+      const msg = found[0];
+
+      const thread = await db
+        .select()
+        .from(mailMessages)
+        .where(eq(mailMessages.threadKey, msg.threadKey))
+        .orderBy(mailMessages.createdAt);
+
+      const events = await db
+        .select()
+        .from(mailEvents)
+        .where(
+          msg.resendEmailId
+            ? or(
+                eq(mailEvents.messageId, msg.id),
+                eq(mailEvents.resendEmailId, msg.resendEmailId)
+              )
+            : eq(mailEvents.messageId, msg.id)
+        )
+        .orderBy(desc(mailEvents.occurredAt))
+        .limit(50);
+
+      const buffer = await buildMailThreadDocx({
+        subject: msg.subject,
+        thread,
+        events,
+      });
+
+      const safeSlug = String(msg.subject || "email")
+        .replace(/[^a-zA-Z0-9_-]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 48);
+      const filename = `SweetMarket_Mail_${msg.id}_${safeSlug || "thread"}.docx`;
+      const contentType =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+      if (String(req.query.format || "").toLowerCase() === "json") {
+        return res.json({
+          filename,
+          contentType,
+          base64: buffer.toString("base64"),
+        });
+      }
+
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      return res.send(buffer);
+    } catch (error) {
+      console.error("Mail thread docx error:", error);
+      return res.status(500).json({ error: "Suhbatni DOCX formatiga eksport qilib bo'lmadi." });
     }
   });
 }

@@ -293,6 +293,14 @@ export const resendApi = {
       data: Array<{ id: string; name: string; created_at: string }>;
     }>("/audiences"),
 
+  createAudience: (body: { name: string }) =>
+    resendRequest<{ id: string; name: string }>("/audiences", { method: "POST", body }),
+
+  deleteAudience: (id: string) =>
+    resendRequest<{ deleted: boolean }>(`/audiences/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
   listContacts: (audienceId?: string) =>
     resendRequest<{
       data: Array<{
@@ -464,7 +472,7 @@ export function parseSenderIdentity(raw: string | null | undefined): {
   name: string | null;
 } {
   const input = String(raw || "").trim();
-  if (!input) return { email: "unknown@sweetmarket.uz", name: null };
+  if (!input) return { email: "", name: null };
   const angle = input.match(/^(.*?)<([^>]+)>$/);
   if (angle) {
     const name = angle[1].replace(/^["'\s]+|["'\s]+$/g, "").trim() || null;
@@ -476,9 +484,9 @@ export function parseSenderIdentity(raw: string | null | undefined): {
 
 export function normalizeEmailList(input: unknown): string[] {
   const items: string[] = Array.isArray(input)
-    ? input.map((v) => String(v || "").trim())
+    ? input.map((v) => String(v || "").trim()).filter(Boolean)
     : typeof input === "string"
-      ? input.split(/[,;\n]+/).map((v) => v.trim())
+      ? input.split(/[,;\n]+/).map((v) => v.trim()).filter(Boolean)
       : [];
   const valid: string[] = [];
   const seen = new Set<string>();

@@ -266,8 +266,19 @@ export function AdminMailWorkspace({
 
   // Sync & Toast feedback
   const [syncing, setSyncing] = useState<boolean>(false);
+  const [syncWarnings, setSyncWarnings] = useState<string[]>([]);
+  const [syncDiagnostics, setSyncDiagnostics] = useState<{
+    restrictedApiKey?: boolean;
+    receivingEnabled?: boolean;
+    receivingDomainCount?: number;
+    webhookSecretConfigured?: boolean;
+    hasReceivingWebhook?: boolean;
+    totalReceivedOnResend?: number;
+  } | null>(null);
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const autoSyncedRef = useRef<boolean>(false);
+  const syncingRef = useRef<boolean>(false);
 
   // Composer state
   const [composeOpen, setComposeOpen] = useState<boolean>(false);
@@ -307,6 +318,7 @@ export function AdminMailWorkspace({
   const [newContactEmail, setNewContactEmail] = useState<string>("");
   const [newContactFirst, setNewContactFirst] = useState<string>("");
   const [newContactLast, setNewContactLast] = useState<string>("");
+  const [docxDownloading, setDocxDownloading] = useState<boolean>(false);
 
   // Broadcast & Batch state
   const [broadcasts, setBroadcasts] = useState<any[]>([]);
@@ -428,12 +440,16 @@ export function AdminMailWorkspace({
 
   useEffect(() => {
     if (view === "messages") {
+      if (!searchQuery.trim()) {
+        void loadMessages();
+        return;
+      }
       const t = window.setTimeout(() => {
         void loadMessages();
-      }, 180);
+      }, 220);
       return () => window.clearTimeout(t);
     }
-  }, [view, loadMessages]);
+  }, [view, searchQuery, loadMessages]);
 
   // Load sub-view data lazily
   const loadDomains = useCallback(async () => {
@@ -514,24 +530,62 @@ export function AdminMailWorkspace({
     if (view === "webhooks") void loadWebhooksAndEvents();
   }, [view]);
 
-  const handleSync = async () => {
-    setSyncing(true);
-    try {
-      const data = await apiFetch("/api/admin/mail/sync", { method: "POST" });
-      showToast(
-        "ok",
-        `Sinxronizatsiya tugadi: +${data?.inboundImported || 0} kiruvchi, +${data?.outboundImported || 0} yuborilgan.`
-      );
-      if (Array.isArray(data?.warnings) && data.warnings.length > 0) {
-        showToast("err", data.warnings[0]);
+  const handleSync = useCallback(
+    async (silent = false) => {
+      if (syncingRef.current) return;
+      syncingRef.current = true;
+      if (!silent) setSyncing(true);
+      try {
+        const data = await apiFetch("/api/admin/mail/sync", { method: "POST" });
+        const warns = Array.isArray(data?.warnings) ? data.warnings : [];
+        setSyncWarnings(warns);
+        if (data?.diagnostics) setSyncDiagnostics(data.diagnostics);
+
+        const inCount = Number(data?.inboundImported || 0);
+        const outCount = Number(data?.outboundImported || 0);
+
+        if (!silent) {
+          showToast(
+            "ok",
+            `Sinxronizatsiya tugadi: +${inCount} kiruvchi, +${outCount} yuborilgan.`
+          );
+          if (warns.length > 0) {
+            showToast("err", warns[0]);
+          }
+        } else if (inCount > 0) {
+          showToast("ok", `+${inCount} ta yangi kiruvchi xabar keldi!`);
+        }
+
+        if (!silent || inCount > 0 || outCount > 0) {
+          await Promise.all([loadStatus(), loadMessages()]);
+        }
+      } catch (err: any) {
+        if (!silent) {
+          showToast("err", err?.message || "Sinxronizatsiyada xatolik.");
+        }
+      } finally {
+        syncingRef.current = false;
+        if (!silent) setSyncing(false);
       }
-      await Promise.all([loadStatus(), loadMessages()]);
-    } catch (err: any) {
-      showToast("err", err?.message || "Sinxronizatsiyada xatolik.");
-    } finally {
-      setSyncing(false);
+    },
+    [apiFetch, loadMessages, loadStatus, showToast]
+  );
+
+  // Auto-sync once on mount when Resend API is configured, and poll every 25s if webhook isn't active yet
+  useEffect(() => {
+    if (!resendConfigured) return;
+    if (!autoSyncedRef.current) {
+      autoSyncedRef.current = true;
+      void handleSync(true);
     }
-  };
+    if (webhookConfigured || view !== "messages") return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void handleSync(true);
+      }
+    }, 25000);
+    return () => window.clearInterval(timer);
+  }, [resendConfigured, webhookConfigured, view, handleSync]);
 
   const openComposeNew = (prefill?: {
     to?: string;
@@ -677,7 +731,7 @@ export function AdminMailWorkspace({
       const targetEmail =
         activeMessage.direction === "inbound"
           ? activeMessage.replyToEmails?.[0] || activeMessage.fromEmail
-          : activeMessage.toEmails?.[0] || "";
+          : (activeMessage.toEmails || []).find((e) => e && e !== "unknown@sweetmarket.uz") || "";
       const defAlias = aliases.find((a) => a.isDefault && a.isActive) || aliases[0];
       const fromVal = defAlias ? `${defAlias.displayName} <${defAlias.email}>` : defaultFrom;
       const htmlBody = `<p>${replyText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br/>")}</p>${defAlias?.signatureHtml || ""}`;
@@ -761,6 +815,36 @@ export function AdminMailWorkspace({
     }
   };
 
+  const handleDownloadDocx = async (endpoint: string, fallbackName: string) => {
+    setDocxDownloading(true);
+    try {
+      const data = await apiFetch(`${endpoint}?format=json`);
+      const base64 = String(data?.base64 || "");
+      if (!base64) throw new Error("DOCX fayl bo'sh qaytdi.");
+      const binStr = atob(base64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      const blob = new Blob([bytes], {
+        type:
+          data?.contentType ||
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = String(data?.filename || fallbackName);
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast("ok", "DOCX hujjat yuklab olindi!");
+    } catch (err: any) {
+      showToast("err", err?.message || "DOCX yuklab bo'lmadi.");
+    } finally {
+      setDocxDownloading(false);
+    }
+  };
+
   const folderItems: Array<{ id: MailFolder; label: string; icon: any; badge?: number }> = [
     { id: "inbox", label: "Kiruvchi", icon: Inbox, badge: counts.unread },
     { id: "starred", label: "Yulduzchali", icon: Star, badge: counts.starred },
@@ -816,7 +900,21 @@ export function AdminMailWorkspace({
           </span>
           <button
             type="button"
-            onClick={handleSync}
+            onClick={() =>
+              handleDownloadDocx(
+                "/api/admin/mail/guide/docx",
+                "SweetMarket_Mail_Workspace_Resend_Guide.docx"
+              )
+            }
+            disabled={docxDownloading}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            DOCX Qo'llanma
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSync(false)}
             disabled={syncing || !resendConfigured}
             className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
           >
@@ -825,6 +923,62 @@ export function AdminMailWorkspace({
           </button>
         </div>
       </div>
+
+      {/* Inbound / Webhook Diagnostic Notice */}
+      {resendConfigured &&
+        (syncWarnings.length > 0 ||
+          !webhookConfigured ||
+          syncDiagnostics?.receivingEnabled === false ||
+          syncDiagnostics?.hasReceivingWebhook === false) && (
+          <div className="bg-amber-50/90 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-950 flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1 flex-1 min-w-[260px]">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                Kiruvchi xatlar (Inbound) holati
+              </div>
+              {syncWarnings.map((w, idx) => (
+                <p key={idx} className="text-[11px] text-rose-800 font-medium">
+                  • {w}
+                </p>
+              ))}
+              {!webhookConfigured && (
+                <p className="text-[11px] text-amber-900">
+                  • <strong>RESEND_WEBHOOK_SECRET</strong> kiritilmagan — real-vaqt webhook o‘rniga hozircha har 25 soniyada avtomatik sinxronizatsiya ishlayapti. Darhol kelishi uchun{" "}
+                  <strong>Webhooks &amp; Jurnal</strong> bo‘limida webhook qo‘shib secret’ni Vercel’ga kiriting.
+                </p>
+              )}
+              {syncDiagnostics && !syncDiagnostics.restrictedApiKey && syncDiagnostics.totalReceivedOnResend === 0 && (
+                <p className="text-[11px] text-amber-800">
+                  • Hozircha Resend Inbound bazasida kiruvchi xat ko‘rinmadi — Resend Dashboard → Domains → <strong>sweetmarket.uz</strong> ichida <strong>Enable Receiving</strong> yoqilganini va MX yozuvi tasdiqlanganini tekshiring.
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSync(false)}
+                disabled={syncing}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-900 text-white text-[11px] font-semibold hover:bg-amber-800 cursor-pointer"
+              >
+                Tekshirish (Sync)
+              </button>
+              <button
+                type="button"
+                onClick={() => setView("domains")}
+                className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+              >
+                Domenlar &amp; DNS
+              </button>
+              <button
+                type="button"
+                onClick={() => setView("webhooks")}
+                className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 text-[11px] font-semibold hover:bg-amber-100 cursor-pointer"
+              >
+                Webhooks sozlash →
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Inline Toast */}
       {toast && (
@@ -1293,6 +1447,21 @@ export function AdminMailWorkspace({
                         >
                           <Code2 className="w-3.5 h-3.5" />
                           {renderMode === "html" ? "Matn" : "HTML"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDownloadDocx(
+                              `/api/admin/mail/messages/${activeMessage.id}/docx`,
+                              `SweetMarket_Mail_${activeMessage.id}.docx`
+                            )
+                          }
+                          disabled={docxDownloading}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-[11px] font-semibold hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
+                          title="Suhbatni Word (.docx) ga yuklash"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          DOCX
                         </button>
                         <button
                           type="button"
