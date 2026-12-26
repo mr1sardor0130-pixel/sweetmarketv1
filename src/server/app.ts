@@ -101,6 +101,7 @@ import {
   clearAuthAttemptCounter,
   enforceAuthIpLockdown,
   recordFailedAuthAttempt,
+  reportTamperingAttempt,
 } from "../lib/intrusionDefense.ts";
 import { extractCoordsFromAddress, isValidLatLng, reverseGeocodeUzbekCoords } from "../lib/locationGeo.ts";
 import { getAllValidAuthPayloads } from "../lib/auth.ts";
@@ -167,6 +168,9 @@ function sanitizeUser(user: any) {
     totpSecret: _totpSecret,
     authCode: _authCode,
     staffPasswordHash: _staffPasswordHash,
+    staffUsername: _staffUsername,
+    isTotpEnabled: _isTotpEnabled,
+    notes: _notes,
     ...safe
   } = user;
   return safe;
@@ -2663,6 +2667,48 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       const db = getDb();
       const userId = req.auth!.userId;
 
+      if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+        const forbiddenAlways = [
+          "role",
+          "isMasterAdmin",
+          "isBlocked",
+          "bonusCoins",
+          "balance",
+          "welcomeBonusClaimed",
+          "staffUsername",
+          "staffPasswordHash",
+          "totpSecret",
+          "isTotpEnabled",
+          "notes",
+          "telegramId",
+          "wentricId",
+          "wentricCode",
+        ];
+        const attemptedFields = forbiddenAlways.filter((key) =>
+          Object.prototype.hasOwnProperty.call(req.body, key)
+        );
+        if (
+          Object.prototype.hasOwnProperty.call(req.body, "userId") &&
+          Number(req.body.userId) !== userId
+        ) {
+          attemptedFields.push("userId");
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(req.body, "id") &&
+          Number(req.body.id) !== userId
+        ) {
+          attemptedFields.push("id");
+        }
+        if (attemptedFields.length > 0) {
+          void reportTamperingAttempt(req, {
+            userId,
+            targetEndpoint: "/api/profile",
+            attemptedFields,
+            reason: "Profil yangilash so'rovida taqiqlangan (huquq/balans/IDOR) maydonlar yuborildi",
+          }).catch(() => {});
+        }
+      }
+
       const patchData: Record<string, unknown> = { updatedAt: new Date() };
       if (isValidLatLng(req.body?.latitude, req.body?.longitude)) {
         patchData.latitude = Number(req.body.latitude);
@@ -2721,6 +2767,14 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
       }
       if (typeof req.body?.onboardingCompleted === "boolean") {
         patchData.onboardingCompleted = req.body.onboardingCompleted;
+      }
+
+      if (Object.keys(patchData).length === 1) {
+        const current = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+        if (!current.length) {
+          return res.status(404).json({ error: "Foydalanuvchi profili topilmadi." });
+        }
+        return res.json({ user: sanitizeUser(current[0]) });
       }
 
       const updated = await db

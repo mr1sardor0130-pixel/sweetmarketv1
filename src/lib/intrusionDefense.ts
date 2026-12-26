@@ -746,3 +746,162 @@ export async function deleteSecurityIncident(id: number): Promise<boolean> {
   }
   return Boolean(mem);
 }
+
+const tamperAlertCooldownMap = new Map<string, number>();
+const TAMPER_ALERT_COOLDOWN_MS = 2 * 60 * 1000;
+
+export async function reportTamperingAttempt(
+  req: Request,
+  opts: {
+    userId: number;
+    targetEndpoint: string;
+    attemptedFields: string[];
+    reason: string;
+  }
+): Promise<void> {
+  const safeFields = Array.from(
+    new Set(
+      (opts.attemptedFields || [])
+        .map((f) => String(f || "").replace(/[^a-zA-Z0-9_]/g, "").slice(0, 40))
+        .filter(Boolean)
+    )
+  ).slice(0, 12);
+  if (!safeFields.length) return;
+
+  const ip = normalizeClientIp(req);
+  const now = Date.now();
+  const cooldownKey = `${ip}:${opts.userId}:${opts.targetEndpoint}`;
+  if (tamperAlertCooldownMap.size > 3000) {
+    for (const [k, exp] of tamperAlertCooldownMap.entries()) {
+      if (exp <= now) tamperAlertCooldownMap.delete(k);
+    }
+  }
+  const existingCooldown = tamperAlertCooldownMap.get(cooldownKey);
+  if (existingCooldown && existingCooldown > now) {
+    return;
+  }
+  tamperAlertCooldownMap.set(cooldownKey, now + TAMPER_ALERT_COOLDOWN_MS);
+
+  const userAgent = safeHeaderStr(req.get("user-agent"), 240) || "Noma'lum qurilma";
+  const geo = await resolveRequestGeoTelemetry(req, ip).catch(() => ({
+    country: "O'zbekiston",
+    region: "Aniqlanmagan",
+    city: "Aniqlanmagan",
+    isp: "Aniqlanmagan",
+    timezone: "Asia/Tashkent",
+    coordinates: null,
+  }));
+
+  const incidentCode = `SM-TAM-${String(now).slice(-5)}-${crypto
+    .randomBytes(2)
+    .toString("hex")
+    .toUpperCase()}`;
+  const forensicHash = crypto
+    .createHash("sha256")
+    .update(`${incidentCode}|${ip}|${opts.userId}|${safeFields.join(",")}|${now}`)
+    .digest("hex")
+    .slice(0, 24);
+  const identifier = `user#${opts.userId} (${safeFields.join(", ")})`;
+  const evidenceJson = {
+    coordinates: geo.coordinates,
+    watchlistStatus: "monitored_tamper",
+    actionsTaken: [
+      "Ruxsat etilmagan maydonlar serverda rad etildi / e'tiborsiz qoldirildi",
+      `Urinilgan maydonlar: ${safeFields.join(", ")}`,
+      "Administratorga Telegram va Admin CRM orqali ogohlantirish yuborildi",
+    ],
+    forensicHash,
+    reason: opts.reason,
+    method: req.method,
+  };
+
+  let savedPayload: PublicIncidentPayload | null = null;
+  if (isDatabaseConfigured()) {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const inserted = await db
+        .insert(securityIncidents)
+        .values({
+          incidentCode,
+          ipAddress: ip,
+          country: geo.country,
+          region: geo.region,
+          city: geo.city,
+          isp: geo.isp,
+          timezone: geo.timezone,
+          userAgent,
+          targetSurface: "store_auth",
+          targetEndpoint: opts.targetEndpoint,
+          attemptedIdentifier: identifier,
+          attemptsCount: 1,
+          severity: "high",
+          status: "detected",
+          isReadByAdmin: false,
+          evidenceJson,
+          blockedUntil: new Date(now),
+        })
+        .returning();
+
+      if (inserted[0]) {
+        savedPayload = toPublicIncident(inserted[0]);
+      }
+
+      await db.insert(auditLogs).values({
+        actor: `IDS Himoya (user#${opts.userId})`,
+        action: "security_tamper_attempt",
+        entityType: "security_incidents",
+        entityId: savedPayload ? String(savedPayload.id) : incidentCode,
+        details: `${incidentCode}: ${ip} (${geo.city}) — ${opts.targetEndpoint} da taqiqlangan maydonlar urinishi: ${safeFields.join(", ")}`,
+      });
+    } catch (err) {
+      console.error("Failed to persist tamper security incident:", err);
+    }
+  }
+
+  if (!savedPayload) {
+    memorySeqId += 1;
+    savedPayload = {
+      id: memorySeqId,
+      incidentCode,
+      ipAddress: ip,
+      country: geo.country,
+      region: geo.region,
+      city: geo.city,
+      isp: geo.isp,
+      timezone: geo.timezone,
+      userAgent,
+      targetSurface: "store_auth",
+      targetEndpoint: opts.targetEndpoint,
+      attemptedIdentifier: identifier,
+      attemptsCount: 1,
+      severity: "high",
+      status: "detected",
+      isReadByAdmin: false,
+      blockedUntil: new Date(now).toISOString(),
+      createdAt: new Date(now).toISOString(),
+      evidenceJson,
+    };
+  }
+  memoryIncidents.set(savedPayload.id, savedPayload);
+
+  if (isTelegramConfigured()) {
+    const adminIds = getEnvAdminTelegramIds();
+    const timeText = new Date(now).toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" });
+    const msg =
+      `⚠️ <b>XAVFSIZLIK OGOHLANTIRISHI — SHUBHALI SO'ROV!</b>\n\n` +
+      `📄 Kod: <code>${escapeTelegramHtml(incidentCode)}</code>\n` +
+      `👤 Foydalanuvchi: <code>#${opts.userId}</code>\n` +
+      `🎯 Manzil: <code>${escapeTelegramHtml(req.method)} ${escapeTelegramHtml(opts.targetEndpoint)}</code>\n` +
+      `🚫 Taqiqlangan maydonlar: <code>${escapeTelegramHtml(safeFields.join(", "))}</code>\n` +
+      `🌐 IP manzil: <code>${escapeTelegramHtml(ip)}</code>\n` +
+      `📍 Hudud: <b>${escapeTelegramHtml(`${geo.country}, ${geo.city}`)}</b>\n` +
+      `🕒 Vaqt: ${escapeTelegramHtml(timeText)}\n\n` +
+      `✅ Server barcha taqiqlangan maydonlarni rad etdi — hech qanday huquq yoki balans o'zgarmadi.`;
+
+    for (const adminId of adminIds) {
+      sendTelegramMessage(adminId, msg).catch(() => {});
+    }
+  }
+}
+

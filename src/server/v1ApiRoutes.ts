@@ -86,6 +86,9 @@ function sanitizeUser(user: any) {
     totpSecret: _totpSecret,
     authCode: _authCode,
     staffPasswordHash: _staffPasswordHash,
+    staffUsername: _staffUsername,
+    isTotpEnabled: _isTotpEnabled,
+    notes: _notes,
     ...safe
   } = user;
   return safe;

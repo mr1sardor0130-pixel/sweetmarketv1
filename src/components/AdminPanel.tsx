@@ -10935,6 +10935,8 @@ export default function AdminPanel({
                                   </span>
                                 ) : inc.status === "unblocked" ? (
                                   <span className="text-emerald-700 font-semibold">Blok yechilgan</span>
+                                ) : inc.status === "detected" ? (
+                                  <span className="text-amber-700 font-semibold">Shubhali so&apos;rov</span>
                                 ) : (
                                   <span className="text-slate-500 font-medium">Muddati tugagan</span>
                                 )}
