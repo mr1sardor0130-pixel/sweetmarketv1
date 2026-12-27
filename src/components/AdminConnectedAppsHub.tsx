@@ -110,8 +110,8 @@ const SCOPE_DEFINITIONS: ScopeDefinition[] = [
   {
     id: "store:catalog:write",
     group: "store",
-    label: "Mahsulot qoldig'i va narxini tahrirlash",
-    description: "Stock sonini, faollikni va narxlarni yangilash",
+    label: "Katalog, narx va mahsulot rasmlarini boshqarish",
+    description: "Yangi mahsulot qo'shish, rasm yuklash, stock sonini, faollikni va narxlarni yangilash",
   },
   {
     id: "store:security:read",

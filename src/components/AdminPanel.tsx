@@ -10952,7 +10952,7 @@ export default function AdminPanel({
                       <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                         <div className="flex items-center gap-1.5 font-bold text-slate-900">
                           <Activity className="w-3.5 h-3.5 text-[#5B2E10]" />
-                          <span>9 ta Mavjud AI Nazorat Instrumenti (Tools)</span>
+                          <span>11 ta Mavjud AI Nazorat Instrumenti (Tools)</span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
                           {[
@@ -10964,6 +10964,8 @@ export default function AdminPanel({
                             { name: "get_security_and_audit_report", mode: "O'qish" },
                             { name: "update_order_status", mode: "Yozish" },
                             { name: "update_product_availability", mode: "Yozish" },
+                            { name: "upload_product_image", mode: "Yozish" },
+                            { name: "create_product", mode: "Yozish" },
                             { name: "set_store_pause_status", mode: "Master" },
                           ].map((tool) => (
                             <div
