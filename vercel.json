@@ -46,6 +46,8 @@
     { "source": "/oauth/(.*)", "destination": "/api/index" },
     { "source": "/mcp", "destination": "/api/index" },
     { "source": "/mcp/(.*)", "destination": "/api/index" },
+    { "source": "/store-mcp", "destination": "/api/index" },
+    { "source": "/store-mcp/(.*)", "destination": "/api/index" },
     { "source": "/emails", "destination": "/api/index" },
     { "source": "/emails/(.*)", "destination": "/api/index" },
     { "source": "/folders", "destination": "/api/index" },

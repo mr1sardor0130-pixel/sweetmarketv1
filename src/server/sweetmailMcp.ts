@@ -1093,15 +1093,25 @@ export function registerSweetMailMcpAndApiRoutes(app: express.Express): void {
         };
       };
 
+      const sendMcpJson = (status: number, payload: unknown) => {
+        const raw = JSON.stringify(payload);
+        res
+          .status(status)
+          .setHeader("Content-Type", "application/json; charset=utf-8")
+          .setHeader("Cache-Control", "no-store, no-cache, no-transform")
+          .setHeader("Content-Length", String(Buffer.byteLength(raw, "utf8")))
+          .send(raw);
+      };
+
       try {
         if (Array.isArray(body)) {
           const replies = (await Promise.all(body.map(handleSingleRpc))).filter(Boolean);
           if (replies.length === 0) return res.status(202).end();
-          return res.json(replies);
+          return sendMcpJson(200, replies);
         }
         const reply = await handleSingleRpc(body);
         if (!reply) return res.status(202).end();
-        return res.json(reply);
+        return sendMcpJson(200, reply);
       } catch (err: any) {
         console.error("MCP execution error:", err);
         return res.status(500).json({

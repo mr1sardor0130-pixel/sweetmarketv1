@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request, type Response, type Router } 
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
 import {
+  auditLogs,
   mailOauthClients,
   mailOauthCodes,
   mailOauthTokens,
@@ -30,6 +31,15 @@ import { resolveOriginFromSeoRequest } from "../lib/serverSeo.ts";
 import { seedDefaultMailDataIfEmpty } from "./mailRoutes.ts";
 
 export const SWEETMAIL_SCOPES = ["mail:read", "mail:write", "contacts:read"] as const;
+export const STORE_MCP_SCOPES = [
+  "store:read",
+  "store:orders:write",
+  "store:catalog:write",
+  "store:security:read",
+  "store:settings:write",
+] as const;
+export const ALL_OAUTH_SCOPES = [...SWEETMAIL_SCOPES, ...STORE_MCP_SCOPES] as const;
+
 const CONSENT_CSRF_COOKIE = "sm_oauth_consent_csrf";
 const CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const ACCESS_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -38,6 +48,7 @@ const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export interface SweetMailAuthContext {
   tokenId: number;
   userId: number;
+  isMasterAdmin: boolean;
   clientId: string;
   clientName: string;
   scopes: string[];
@@ -73,9 +84,17 @@ function getRequestOrigin(req: Request): string {
   return resolveOriginFromSeoRequest(req).replace(/\/+$/, "");
 }
 
+const ALLOWED_NATIVE_REDIRECT_URIS = new Set([
+  "cursor://anysphere.cursor-mcp/oauth/callback",
+  "vscode://anysphere.cursor-mcp/oauth/callback",
+]);
+
 function isValidOAuthRedirectUri(rawUri: string): boolean {
   const trimmed = String(rawUri || "").trim();
   if (!trimmed || trimmed.length > 1000 || /\*/.test(trimmed)) return false;
+  if (ALLOWED_NATIVE_REDIRECT_URIS.has(trimmed)) {
+    return true;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.username || parsed.password || parsed.hash) return false;
@@ -94,17 +113,22 @@ function isValidOAuthRedirectUri(rawUri: string): boolean {
   }
 }
 
-function normalizeScopes(rawScope: unknown): string[] {
-  const allowed = new Set<string>(SWEETMAIL_SCOPES);
+function parseValidScopes(rawScope: unknown, allowedList: readonly string[] = ALL_OAUTH_SCOPES): string[] {
+  const allowed = new Set<string>(allowedList);
   const parts = String(rawScope || "")
     .trim()
     .split(/\s+/)
     .map((s) => s.trim())
     .filter((s) => allowed.has(s));
-  if (parts.length === 0) {
-    return [...SWEETMAIL_SCOPES];
-  }
   return Array.from(new Set(parts));
+}
+
+function normalizeScopes(rawScope: unknown, defaultList: readonly string[] = SWEETMAIL_SCOPES): string[] {
+  const parsed = parseValidScopes(rawScope, ALL_OAUTH_SCOPES);
+  if (parsed.length === 0) {
+    return [...defaultList];
+  }
+  return parsed;
 }
 
 export function setSweetMailCorsHeaders(req: Request, res: Response, methods = "GET, POST, DELETE, OPTIONS"): void {
@@ -258,20 +282,26 @@ function renderOAuthPageHtml(title: string, bodyHtml: string): string {
 </html>`;
 }
 
-export async function verifySweetMailBearer(
+async function verifyOAuthBearerWithPolicy(
   req: SweetMailAuthenticatedRequest,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
+  opts: {
+    resourceMetadataPath: string;
+    challengeScope: string;
+    requiredAnyScopes: readonly string[];
+    missingScopeDescription: string;
+  }
 ) {
   const origin = getRequestOrigin(req);
-  const challengeHeader = `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="mail:read mail:write contacts:read"`;
+  const challengeHeader = `Bearer resource_metadata="${origin}${opts.resourceMetadataPath}", scope="${opts.challengeScope}"`;
 
   const authHeader = String(req.headers.authorization || "");
   if (!authHeader.startsWith("Bearer ")) {
     res.setHeader("WWW-Authenticate", challengeHeader);
     return res.status(401).json({
       error: "invalid_token",
-      error_description: "SweetMail OAuth Bearer token talab qilinadi.",
+      error_description: "SweetMarket OAuth Bearer token talab qilinadi.",
     });
   }
 
@@ -317,10 +347,15 @@ export async function verifySweetMailBearer(
     });
   }
 
-  // Re-verify owning admin user & active client
   const [userRows, clientRows] = await Promise.all([
     db
-      .select({ id: users.id, role: users.role, isBlocked: users.isBlocked, telegramId: users.telegramId })
+      .select({
+        id: users.id,
+        role: users.role,
+        isBlocked: users.isBlocked,
+        isMasterAdmin: users.isMasterAdmin,
+        telegramId: users.telegramId,
+      })
       .from(users)
       .where(eq(users.id, tok.userId))
       .limit(1),
@@ -342,7 +377,16 @@ export async function verifySweetMailBearer(
     return res.status(401).json({ error: "OAuth ilova faol emas yoki o'chirilgan." });
   }
 
-  // Update lastUsedAt throttled (> 60s old)
+  const tokenScopes = tok.scope.split(/\s+/).filter(Boolean);
+  const hasRequiredAny = opts.requiredAnyScopes.some((s) => tokenScopes.includes(s));
+  if (!hasRequiredAny) {
+    res.setHeader("WWW-Authenticate", challengeHeader);
+    return res.status(403).json({
+      error: "insufficient_scope",
+      error_description: opts.missingScopeDescription,
+    });
+  }
+
   const lastUsedMs = tok.lastUsedAt ? new Date(tok.lastUsedAt).getTime() : 0;
   if (Date.now() - lastUsedMs > 60_000) {
     void db
@@ -355,13 +399,40 @@ export async function verifySweetMailBearer(
   req.sweetMailAuth = {
     tokenId: tok.id,
     userId: tok.userId,
+    isMasterAdmin: Boolean(owner.isMasterAdmin || envAdmin),
     clientId: tok.clientId,
     clientName: tok.clientName,
-    scopes: tok.scope.split(/\s+/).filter(Boolean),
+    scopes: tokenScopes,
     allowedMailboxes: Array.isArray(tok.allowedMailboxes) ? tok.allowedMailboxes : [],
   };
 
   next();
+}
+
+export async function verifySweetMailBearer(
+  req: SweetMailAuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) {
+  return verifyOAuthBearerWithPolicy(req, res, next, {
+    resourceMetadataPath: "/.well-known/oauth-protected-resource",
+    challengeScope: "mail:read mail:write contacts:read",
+    requiredAnyScopes: SWEETMAIL_SCOPES,
+    missingScopeDescription: "Bu token faqat do'kon boshqaruvi uchun berilgan; SweetMail ruxsati yo'q.",
+  });
+}
+
+export async function verifyStoreMcpBearer(
+  req: SweetMailAuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) {
+  return verifyOAuthBearerWithPolicy(req, res, next, {
+    resourceMetadataPath: "/.well-known/oauth-protected-resource/store-mcp",
+    challengeScope: "store:read store:orders:write store:catalog:write store:security:read",
+    requiredAnyScopes: STORE_MCP_SCOPES,
+    missingScopeDescription: "Bu token SweetMail uchun berilgan; Do'kon boshqaruvi (store:*) ruxsati yo'q.",
+  });
 }
 
 export function registerSweetMailOAuthRoutes(app: express.Express): void {
@@ -382,7 +453,7 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
   // Ensure form-urlencoded works on OAuth token & consent endpoints
   app.use("/oauth", express.urlencoded({ extended: false }));
 
-  // 1. RFC 9728 OAuth 2.0 Protected Resource Metadata (required for ChatGPT & Claude MCP auto-discovery)
+  // 1a. RFC 9728 Protected Resource Metadata — SweetMail (/mcp)
   const sendProtectedResourceMeta = (req: Request, res: Response) => {
     setSweetMailCorsHeaders(req, res, "GET, OPTIONS");
     const origin = getRequestOrigin(req);
@@ -417,6 +488,37 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
     sendProtectedResourceMeta
   );
 
+  // 1b. RFC 9728 Protected Resource Metadata — SweetMarket Store Control (/store-mcp)
+  const sendStoreProtectedResourceMeta = (req: Request, res: Response) => {
+    setSweetMailCorsHeaders(req, res, "GET, OPTIONS");
+    const origin = getRequestOrigin(req);
+    res.json({
+      resource: `${origin}/store-mcp`,
+      authorization_servers: [origin],
+      scopes_supported: [...STORE_MCP_SCOPES],
+      bearer_methods_supported: ["header"],
+      resource_name: "SweetMarket Store Control MCP",
+      resource_documentation: `${origin}/admin`,
+    });
+  };
+  app.options(
+    [
+      "/.well-known/oauth-protected-resource/store-mcp",
+      "/.well-known/oauth-protected-resource/api/store-mcp",
+    ],
+    (req, res) => {
+      setSweetMailCorsHeaders(req, res, "GET, OPTIONS");
+      res.status(204).end();
+    }
+  );
+  app.get(
+    [
+      "/.well-known/oauth-protected-resource/store-mcp",
+      "/.well-known/oauth-protected-resource/api/store-mcp",
+    ],
+    sendStoreProtectedResourceMeta
+  );
+
   // 2. RFC 8414 OAuth 2.0 Authorization Server Metadata
   const sendAuthServerMeta = (req: Request, res: Response) => {
     setSweetMailCorsHeaders(req, res, "GET, OPTIONS");
@@ -432,7 +534,7 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
       grant_types_supported: ["authorization_code", "refresh_token"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
       code_challenge_methods_supported: ["S256"],
-      scopes_supported: [...SWEETMAIL_SCOPES],
+      scopes_supported: [...ALL_OAUTH_SCOPES],
       service_documentation: `${origin}/admin/mail`,
     });
   };
@@ -506,7 +608,7 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
       const rawSecret =
         authMethod === "none" ? null : `sm_sec_${crypto.randomBytes(24).toString("hex")}`;
       const secretHash = rawSecret ? sha256Hex(rawSecret) : null;
-      const scopes = normalizeScopes(body.scope).join(" ");
+      const scopes = normalizeScopes(body.scope, ALL_OAUTH_SCOPES).join(" ");
 
       const db = getDb();
       await db.insert(mailOauthClients).values({
@@ -538,7 +640,7 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
     }
   });
 
-  // 4. OAuth 2.0 Authorization Endpoint (Admin Consent Screen)
+  // 4. OAuth 2.0 Authorization Endpoint (Admin Consent Screen — Mail or Store Control)
   app.get("/oauth/authorize", async (req, res) => {
     setNoStoreHeaders(res);
     try {
@@ -548,7 +650,8 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
       const state = String(req.query.state || "").trim().slice(0, 512);
       const codeChallenge = String(req.query.code_challenge || "").trim();
       const codeChallengeMethod = String(req.query.code_challenge_method || "").trim();
-      const requestedScopes = normalizeScopes(req.query.scope);
+      const resourceParam = String(req.query.resource || "").trim().toLowerCase();
+      const explicitQueryScopes = parseValidScopes(req.query.scope, ALL_OAUTH_SCOPES);
 
       if (responseType !== "code") {
         return res
@@ -606,29 +709,47 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
           );
       }
 
+      const clientSavedScopes = parseValidScopes(client.scopes, ALL_OAUTH_SCOPES);
+      const isStoreMode =
+        resourceParam.includes("/store-mcp") ||
+        explicitQueryScopes.some((s) => s.startsWith("store:")) ||
+        (explicitQueryScopes.length === 0 &&
+          clientSavedScopes.length > 0 &&
+          clientSavedScopes.every((s) => s.startsWith("store:")));
+
+      const requestedScopes = isStoreMode
+        ? parseValidScopes(
+            explicitQueryScopes.filter((s) => s.startsWith("store:")).join(" ") ||
+              clientSavedScopes.filter((s) => s.startsWith("store:")).join(" ") ||
+              "store:read store:orders:write store:catalog:write store:security:read",
+            STORE_MCP_SCOPES
+          )
+        : normalizeScopes(
+            explicitQueryScopes.filter((s) => !s.startsWith("store:")).join(" "),
+            SWEETMAIL_SCOPES
+          );
+
       const adminUser = await resolveAuthenticatedAdminFromCookie(req);
       if (!adminUser) {
         const returnTarget = encodeURIComponent(req.originalUrl);
         return res.status(200).type("html").send(
           renderOAuthPageHtml(
-            "Admin Kirishi Talab Qilinadi — SweetMail",
+            isStoreMode ? "Admin Kirishi Talab Qilinadi — SweetMarket Store" : "Admin Kirishi Talab Qilinadi — SweetMail",
             `
               <span class="badge">${escapeHtml(client.clientName)}</span>
-              <h2 style="margin:12px 0 8px;font-size:18px;">SweetMail hisobingizni ulash uchun Admin panelga kiring</h2>
+              <h2 style="margin:12px 0 8px;font-size:18px;">
+                ${isStoreMode ? "Do'kon boshqaruvini ulash uchun Admin panelga kiring" : "SweetMail hisobingizni ulash uchun Admin panelga kiring"}
+              </h2>
               <p style="font-size:13px;color:#475569;line-height:1.55;">
-                <strong>${escapeHtml(client.clientName)}</strong> ilovasi SweetMarket pochtangizga OAuth 2.0 orqali kirish so'ramoqda. Davom etish uchun avval SweetMarket Administrator sifatida tizimga kiring.
+                <strong>${escapeHtml(client.clientName)}</strong> ilovasi ${
+              isStoreMode ? "SweetMarket Do'kon CRM & MCP tizimiga" : "SweetMarket pochtangizga"
+            } OAuth 2.0 orqali kirish so'ramoqda. Davom etish uchun avval SweetMarket Administrator sifatida tizimga kiring.
               </p>
               <a class="btn-primary" href="/admin?oauth_return=${returnTarget}">Admin sifatida kirish &rarr;</a>
             `
           )
         );
       }
-
-      const aliases = await db
-        .select()
-        .from(mailSenderAliases)
-        .where(eq(mailSenderAliases.isActive, true))
-        .orderBy(desc(mailSenderAliases.isDefault), mailSenderAliases.id);
 
       const csrfToken = crypto.randomBytes(24).toString("hex");
       const https = isHttpsRequest(req);
@@ -643,13 +764,18 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
         ].join("; ")
       );
 
+      const effectiveScopes = isStoreMode
+        ? requestedScopes.filter((s) => s !== "store:settings:write" || adminUser.isMasterAdmin)
+        : requestedScopes;
+
       const paramsPayload = Buffer.from(
         JSON.stringify({
+          mode: isStoreMode ? "store" : "mail",
           clientId,
           redirectUri,
           state,
           codeChallenge,
-          scope: requestedScopes.join(" "),
+          scope: effectiveScopes.join(" "),
           exp: Date.now() + 10 * 60 * 1000,
         })
       ).toString("base64url");
@@ -661,6 +787,104 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
       } catch {
         // keep raw
       }
+
+      if (isStoreMode) {
+        const storeScopeDescriptions: Array<{
+          scope: string;
+          title: string;
+          desc: string;
+          checkedByDefault: boolean;
+          masterOnly?: boolean;
+        }> = [
+          {
+            scope: "store:read",
+            title: "Do'kon tahlili va o'qish (tavsiya etiladi)",
+            desc: "Buyurtmalar, mahsulotlar, hamkorlar va savdo ko'rsatkichlarini ko'rish",
+            checkedByDefault: true,
+          },
+          {
+            scope: "store:orders:write",
+            title: "Buyurtma holatini boshqarish",
+            desc: "Buyurtma statusini yangilash, kuryer belgilash va mijozga xabar yuborish",
+            checkedByDefault: effectiveScopes.includes("store:orders:write"),
+          },
+          {
+            scope: "store:catalog:write",
+            title: "Mahsulot va zaxira tahrirlash",
+            desc: "Mahsulotni faollashtirish/yopish, qoldiq va narxini yangilash",
+            checkedByDefault: false,
+          },
+          {
+            scope: "store:security:read",
+            title: "Xavfsizlik patentlari va audit jurnali",
+            desc: "Bloklangan IP urinishlari va admin amallari tarixini ko'rish",
+            checkedByDefault: effectiveScopes.includes("store:security:read"),
+          },
+          {
+            scope: "store:settings:write",
+            title: "Do'konni texnik tanaffusga qo'yish (Master Admin)",
+            desc: "Platformani vaqtincha pauza qilish yoki qayta ochish",
+            checkedByDefault: false,
+            masterOnly: true,
+          },
+        ];
+
+        const scopeCheckboxes = storeScopeDescriptions
+          .filter((item) => !item.masterOnly || adminUser.isMasterAdmin)
+          .map(
+            (item) => `
+              <label class="mb-row">
+                <input type="checkbox" name="storeScope" value="${escapeHtml(item.scope)}" ${item.checkedByDefault ? "checked" : ""} />
+                <span>
+                  <strong>${escapeHtml(item.title)}</strong><br/>
+                  <span style="color:#64748B;font-size:11.5px;">${escapeHtml(item.desc)}</span>
+                </span>
+              </label>`
+          )
+          .join("");
+
+        return res.status(200).type("html").send(
+          renderOAuthPageHtml(
+            "Ruxsat berish — SweetMarket Store Control MCP",
+            `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="badge">${escapeHtml(client.clientName)} · STORE MCP</span>
+                <span style="font-size:11.5px;color:#64748B;">Admin: <strong>${escapeHtml(adminUser.firstName)}</strong></span>
+              </div>
+              <h2 style="margin:12px 0 6px;font-size:18px;">Ilovaga Do'kon boshqaruv ruxsatini berasizmi?</h2>
+              <p style="margin:0;font-size:12.5px;color:#475569;">
+                Qaytish manzili: <code>${escapeHtml(redirectHost)}</code>
+              </p>
+
+              <div class="box" style="background:#FFFBEB;border-color:#FDE68A;color:#78350F;font-size:12px;">
+                <strong>Xavfsizlik kafolati:</strong> To'lov holatini soxtalashtirish, buyurtma o'chirish, bank/STIR ma'lumotlari va parollar AI'ga ochilmaydi. Barcha amallar Audit jurnalida yoziladi.
+              </div>
+
+              <form method="POST" action="/oauth/authorize/decision">
+                <input type="hidden" name="csrfToken" value="${escapeHtml(csrfToken)}" />
+                <input type="hidden" name="paramsPayload" value="${escapeHtml(paramsPayload)}" />
+                <input type="hidden" name="paramsSig" value="${escapeHtml(paramsSig)}" />
+
+                <div style="margin:14px 0;">
+                  <div style="font-size:12px;font-weight:700;margin-bottom:8px;">Ruxsat beriladigan vakolatlar:</div>
+                  ${scopeCheckboxes}
+                </div>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px;">
+                  <button type="submit" name="decision" value="deny" class="btn-secondary">Bekor qilish</button>
+                  <button type="submit" name="decision" value="approve" class="btn-primary">Ruxsat berish</button>
+                </div>
+              </form>
+            `
+          )
+        );
+      }
+
+      const aliases = await db
+        .select()
+        .from(mailSenderAliases)
+        .where(eq(mailSenderAliases.isActive, true))
+        .orderBy(desc(mailSenderAliases.isDefault), mailSenderAliases.id);
 
       const mailboxCheckboxes = aliases
         .map(
@@ -754,6 +978,7 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
       }
 
       const parsed = JSON.parse(Buffer.from(paramsPayload, "base64url").toString("utf8")) as {
+        mode?: "mail" | "store";
         clientId: string;
         redirectUri: string;
         state: string;
@@ -782,13 +1007,34 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
         return res.redirect(302, redirectUrl.toString());
       }
 
-      const allChecked = req.body?.allMailboxes === "1";
-      const rawSelected = req.body?.mailbox;
-      const selectedList: string[] = allChecked
-        ? []
-        : (Array.isArray(rawSelected) ? rawSelected : rawSelected ? [rawSelected] : [])
-            .map((e: unknown) => String(e || "").trim().toLowerCase())
-            .filter(Boolean);
+      let grantedScope = parsed.scope;
+      let selectedList: string[] = [];
+
+      if (parsed.mode === "store") {
+        const allowedStoreSet = new Set<string>(STORE_MCP_SCOPES);
+        const rawStore = req.body?.storeScope;
+        const chosen = (Array.isArray(rawStore) ? rawStore : rawStore ? [rawStore] : [])
+          .map((s: unknown) => String(s || "").trim())
+          .filter((s: string) => allowedStoreSet.has(s) && (s !== "store:settings:write" || adminUser.isMasterAdmin));
+        const finalStoreScopes = chosen.length > 0 ? Array.from(new Set(chosen)) : ["store:read"];
+        grantedScope = finalStoreScopes.join(" ");
+
+        await db.insert(auditLogs).values({
+          actor: adminUser.isMasterAdmin ? "Master Admin" : adminUser.firstName,
+          action: "store_mcp_oauth_authorized",
+          entityType: "oauth",
+          entityId: parsed.clientId,
+          details: `${clientRows[0].clientName}: scopes=[${grantedScope}]`,
+        }).catch(() => {});
+      } else {
+        const allChecked = req.body?.allMailboxes === "1";
+        const rawSelected = req.body?.mailbox;
+        selectedList = allChecked
+          ? []
+          : (Array.isArray(rawSelected) ? rawSelected : rawSelected ? [rawSelected] : [])
+              .map((e: unknown) => String(e || "").trim().toLowerCase())
+              .filter(Boolean);
+      }
 
       const rawCode = `sm_code_${crypto.randomBytes(24).toString("hex")}`;
       await db.insert(mailOauthCodes).values({
@@ -796,7 +1042,7 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
         clientId: parsed.clientId,
         userId: adminUser.id,
         redirectUri: parsed.redirectUri,
-        scope: parsed.scope,
+        scope: grantedScope,
         allowedMailboxes: selectedList,
         codeChallenge: parsed.codeChallenge,
         codeChallengeMethod: "S256",
@@ -1087,8 +1333,13 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
       }
 
       const withSecret = req.body?.withSecret !== false;
+      const resourceType = req.body?.resourceType === "store" ? "store" : "mail";
       const clientId = `sm_client_${crypto.randomBytes(12).toString("hex")}`;
       const clientSecret = withSecret ? `sm_sec_${crypto.randomBytes(24).toString("hex")}` : null;
+      const defaultScopes =
+        resourceType === "store"
+          ? "store:read store:orders:write store:catalog:write store:security:read"
+          : SWEETMAIL_SCOPES.join(" ");
 
       const db = getDb();
       const [created] = await db
@@ -1100,7 +1351,7 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
           redirectUris: [rawRedirect],
           grantTypes: ["authorization_code", "refresh_token"],
           tokenEndpointAuthMethod: withSecret ? "client_secret_post" : "none",
-          scopes: SWEETMAIL_SCOPES.join(" "),
+          scopes: defaultScopes,
           createdByAdmin: req.auth?.isMasterAdmin ? "Master Admin" : req.auth?.role || "Admin",
           isActive: true,
         })

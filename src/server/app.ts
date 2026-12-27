@@ -146,6 +146,7 @@ import { createV1ApiRouter } from "./v1ApiRoutes.ts";
 import { registerResendWebhookRoute } from "./mailRoutes.ts";
 import { registerSweetMailOAuthRoutes } from "./sweetmailOAuth.ts";
 import { registerSweetMailMcpAndApiRoutes } from "./sweetmailMcp.ts";
+import { registerStoreMcpRoutes } from "./storeMcp.ts";
 import { registerWentricOAuthRoutes } from "./wentricOAuth.ts";
 
 function getAdminAccessFlags(user: any): {
@@ -352,9 +353,10 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
   // Mount Resend Inbound & Event Webhook (Svix HMAC-SHA256 verified)
   registerResendWebhookRoute(app);
 
-  // Mount SweetMail OAuth 2.0 Authorization Server & SweetMail MCP / REST API
+  // Mount SweetMail OAuth 2.0 Authorization Server & SweetMail / Store Control MCP APIs
   registerSweetMailOAuthRoutes(app);
   registerSweetMailMcpAndApiRoutes(app);
+  registerStoreMcpRoutes(app);
 
   // Public Security Lockdown Status check for current caller IP
   app.get("/api/security/lockdown-status", async (req, res) => {
@@ -4492,6 +4494,8 @@ MUHIM QOIDALAR:
         lowerPath.startsWith("/oauth/") ||
         lowerPath === "/mcp" ||
         lowerPath.startsWith("/mcp/") ||
+        lowerPath === "/store-mcp" ||
+        lowerPath.startsWith("/store-mcp/") ||
         lowerPath === "/index.html" ||
         req.get("x-internal-ssr-fetch") === "1"
       ) {

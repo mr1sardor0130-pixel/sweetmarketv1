@@ -569,6 +569,22 @@ export default function AdminPanel({
   const [apiTestLoading, setApiTestLoading] = useState(false);
   const [apiTestResult, setApiTestResult] = useState<{ status: number; body: any } | null>(null);
 
+  // Store Control MCP + OAuth 2.0 State
+  const [storeMcpClients, setStoreMcpClients] = useState<any[]>([]);
+  const [storeMcpTokens, setStoreMcpTokens] = useState<any[]>([]);
+  const [storeMcpLoading, setStoreMcpLoading] = useState(false);
+  const [storeMcpClientName, setStoreMcpClientName] = useState("ChatGPT Store Control");
+  const [storeMcpRedirectUri, setStoreMcpRedirectUri] = useState(
+    "https://chatgpt.com/connector_platform_oauth_redirect"
+  );
+  const [storeMcpWithSecret, setStoreMcpWithSecret] = useState(true);
+  const [creatingStoreMcpClient, setCreatingStoreMcpClient] = useState(false);
+  const [freshStoreMcpCredentials, setFreshStoreMcpCredentials] = useState<{
+    clientId: string;
+    clientSecret: string | null;
+    clientName: string;
+  } | null>(null);
+
   // TolovGo Gateway & Webhook Security Admin Inputs
   const [tolovgoApiKeyInput, setTolovgoApiKeyInput] = useState("");
   const [tolovgoSecretKeyInput, setTolovgoSecretKeyInput] = useState("");
@@ -828,9 +844,14 @@ export default function AdminPanel({
         const data = await apiFetch("/api/admin/media");
         setMediaFiles(data.files || []);
       } else if (targetSection === "api_system") {
-        const data = await apiFetch("/api/admin/api-keys");
+        const [data, oauthData] = await Promise.all([
+          apiFetch("/api/admin/api-keys"),
+          apiFetch("/api/admin/mail/oauth/clients").catch(() => ({ clients: [], tokens: [] })),
+        ]);
         const keys = data.apiKeys || [];
         setApiKeysList(keys);
+        setStoreMcpClients(oauthData?.clients || []);
+        setStoreMcpTokens(oauthData?.tokens || []);
         if (data.securityConfig) {
           setApiSecurityConfig({
             androidApiEnabled: Boolean(data.securityConfig.androidApiEnabled ?? true),
@@ -10794,6 +10815,409 @@ export default function AdminPanel({
                   </div>
                 </div>
               </div>
+
+              {/* SweetMarket Store Control MCP + OAuth 2.0 Panel */}
+              {(() => {
+                const origin =
+                  typeof window !== "undefined" ? window.location.origin : "https://www.sweetmarket.uz";
+                const storeMcpUrl = `${origin}/store-mcp`;
+                const storeMetaUrl = `${origin}/.well-known/oauth-protected-resource/store-mcp`;
+                const storeClients = storeMcpClients.filter((cl) =>
+                  String(cl.scopes || "").includes("store:")
+                );
+                const storeTokens = storeMcpTokens.filter((tok) =>
+                  String(tok.scope || "").includes("store:")
+                );
+                const reloadStoreMcp = async () => {
+                  setStoreMcpLoading(true);
+                  try {
+                    const res = await apiFetch("/api/admin/mail/oauth/clients");
+                    setStoreMcpClients(res?.clients || []);
+                    setStoreMcpTokens(res?.tokens || []);
+                  } catch (err: any) {
+                    showToast(err?.message || "Store MCP ma'lumotlari yuklanmadi.");
+                  } finally {
+                    setStoreMcpLoading(false);
+                  }
+                };
+
+                return (
+                  <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+                    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <Bot className="w-4 h-4 text-[#5B2E10]" />
+                          <h3 className="text-sm font-bold text-slate-900">
+                            SweetMarket Do&apos;kon Boshqaruvi — ChatGPT &amp; AI MCP Server (OAuth 2.0)
+                          </h3>
+                          <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            SweetMail&apos;dan Izolyatsiyalangan
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          ChatGPT, Claude yoki Cursor AI orqali do&apos;kon statistikasini kuzatish, buyurtma holatini
+                          yangilash, mahsulot qoldiq/narxini boshqarish va xavfsizlik hisobotini ko&apos;rish uchun
+                          alohida himoyalangan MCP server.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={reloadStoreMcp}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${storeMcpLoading ? "animate-spin" : ""}`} />
+                        <span>Yangilash</span>
+                      </button>
+                    </div>
+
+                    {/* Endpoint URLs */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
+                        <div className="font-semibold text-slate-700">
+                          Store Control MCP URL (ChatGPT / Claude / Cursor uchun):
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-[11px] text-slate-900 truncate select-all">
+                            {storeMcpUrl}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(storeMcpUrl);
+                              showToast("Store MCP URL nusxalandi");
+                            }}
+                            className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Nusxa</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
+                        <div className="font-semibold text-slate-700">
+                          OAuth 2.0 Protected Resource Metadata (RFC 9728):
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 px-2.5 py-1.5 bg-white border border-slate-200 rounded font-mono text-[11px] text-slate-900 truncate select-all">
+                            {storeMetaUrl}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(storeMetaUrl);
+                              showToast("Store OAuth Metadata URL nusxalandi");
+                            }}
+                            className="px-2.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 rounded font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Nusxa</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Built-in Security Guarantees & Tool Capabilities */}
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 text-xs">
+                      <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2">
+                        <div className="flex items-center gap-1.5 font-bold text-amber-950">
+                          <Lock className="w-3.5 h-3.5 text-amber-800" />
+                          <span>Do&apos;kon Xavfsizlik Qoidalari (Avtomatik Himoya)</span>
+                        </div>
+                        <ul className="space-y-1.5 text-[11px] text-amber-900 list-disc pl-4">
+                          <li>
+                            <strong>SweetMail bilan qat&apos;iy ajratilgan:</strong> Pochta tokenlari do&apos;konga,
+                            do&apos;kon tokenlari esa pochtaga (<code className="font-mono">/mcp</code>) kira olmaydi.
+                          </li>
+                          <li>
+                            <strong>To&apos;lov va maxfiy kalitlar yopiq:</strong> AI <code className="font-mono">paymentStatus</code> ni
+                            o&apos;zgartira olmaydi, buyurtma/mahsulot o&apos;chira olmaydi, STIR/Bank/TolovGo kalitlarini ko&apos;ra olmaydi.
+                          </li>
+                          <li>
+                            <strong>Shaxsiy raqamlar yashirilgan &amp; Audit:</strong> Mijoz telefoni niqoblanadi,
+                            har bir o&apos;zgartirish <code className="font-mono">auditLogs</code> ga yoziladi va
+                            10 daqiqada max 20 ta o&apos;zgartirish bilan cheklanadi.
+                          </li>
+                          <li>
+                            <strong>Do&apos;konni pauza qilish:</strong> Faqat <strong>Master Admin</strong> tasdiqlagan
+                            <code className="font-mono">store:settings:write</code> ruxsati bilan ishlaydi.
+                          </li>
+                        </ul>
+                      </div>
+
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                        <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                          <Activity className="w-3.5 h-3.5 text-[#5B2E10]" />
+                          <span>9 ta Mavjud AI Nazorat Instrumenti (Tools)</span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                          {[
+                            { name: "get_store_overview", mode: "O'qish" },
+                            { name: "list_orders", mode: "O'qish" },
+                            { name: "get_order_detail", mode: "O'qish" },
+                            { name: "list_products", mode: "O'qish" },
+                            { name: "list_partners_and_requests", mode: "O'qish" },
+                            { name: "get_security_and_audit_report", mode: "O'qish" },
+                            { name: "update_order_status", mode: "Yozish" },
+                            { name: "update_product_availability", mode: "Yozish" },
+                            { name: "set_store_pause_status", mode: "Master" },
+                          ].map((tool) => (
+                            <div
+                              key={tool.name}
+                              className="px-2.5 py-1.5 rounded bg-white border border-slate-200 flex items-center justify-between gap-2"
+                            >
+                              <code className="font-mono text-slate-800 truncate">{tool.name}</code>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                  tool.mode === "O'qish"
+                                    ? "bg-slate-100 text-slate-700"
+                                    : tool.mode === "Yozish"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-rose-100 text-rose-700"
+                                }`}
+                              >
+                                {tool.mode}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Manual Store OAuth Client Generator */}
+                    <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-white">
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                        <KeyRound className="w-4 h-4 text-[#5B2E10]" />
+                        <span>Qo&apos;lda Store OAuth 2.0 Client yaratish (ChatGPT / Custom Connector uchun)</span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-[1fr_1.4fr_auto] gap-2.5 items-end text-xs">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Ilova nomi
+                          </label>
+                          <input
+                            type="text"
+                            value={storeMcpClientName}
+                            onChange={(e) => setStoreMcpClientName(e.target.value)}
+                            placeholder="ChatGPT Store Control"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Redirect URI (HTTPS)
+                          </label>
+                          <input
+                            type="text"
+                            value={storeMcpRedirectUri}
+                            onChange={(e) => setStoreMcpRedirectUri(e.target.value)}
+                            placeholder="https://chatgpt.com/connector_platform_oauth_redirect"
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={
+                            creatingStoreMcpClient ||
+                            !storeMcpClientName.trim() ||
+                            !storeMcpRedirectUri.trim()
+                          }
+                          onClick={async () => {
+                            setCreatingStoreMcpClient(true);
+                            try {
+                              const data = await apiFetch("/api/admin/mail/oauth/clients", {
+                                method: "POST",
+                                body: JSON.stringify({
+                                  clientName: storeMcpClientName.trim(),
+                                  redirectUri: storeMcpRedirectUri.trim(),
+                                  withSecret: storeMcpWithSecret,
+                                  resourceType: "store",
+                                }),
+                              });
+                              if (data?.client?.clientId) {
+                                setFreshStoreMcpCredentials({
+                                  clientId: data.client.clientId,
+                                  clientSecret: data.clientSecret || null,
+                                  clientName: data.client.clientName,
+                                });
+                              }
+                              showToast("Store Control OAuth Client yaratildi!");
+                              await reloadStoreMcp();
+                            } catch (err: any) {
+                              showToast(err?.message || "Store OAuth Client yaratib bo'lmadi.");
+                            } finally {
+                              setCreatingStoreMcpClient(false);
+                            }
+                          }}
+                          className="px-4 py-2 rounded-lg bg-[#5B2E10] text-white font-semibold hover:bg-[#4a240c] disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          {creatingStoreMcpClient ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Plus className="w-3.5 h-3.5" />
+                          )}
+                          <span>Store Client yaratish</span>
+                        </button>
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={storeMcpWithSecret}
+                          onChange={(e) => setStoreMcpWithSecret(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        <span>Client Secret ham generatsiya qilish (Confidential OAuth app uchun)</span>
+                      </label>
+
+                      {freshStoreMcpCredentials && (
+                        <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2">
+                          <div className="font-bold">
+                            Yangi Store OAuth ma&apos;lumotlari ({freshStoreMcpCredentials.clientName}) — Client Secret faqat bir marta ko&apos;rsatiladi:
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold">Client ID:</span>
+                            <code className="bg-white px-2 py-1 rounded border border-amber-200 font-mono">
+                              {freshStoreMcpCredentials.clientId}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(freshStoreMcpCredentials.clientId);
+                                showToast("Client ID nusxalandi");
+                              }}
+                              className="px-2 py-1 rounded bg-amber-800 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Nusxa
+                            </button>
+                          </div>
+                          {freshStoreMcpCredentials.clientSecret && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold">Client Secret:</span>
+                              <code className="bg-white px-2 py-1 rounded border border-amber-200 font-mono break-all">
+                                {freshStoreMcpCredentials.clientSecret}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(
+                                    freshStoreMcpCredentials.clientSecret || ""
+                                  );
+                                  showToast("Client Secret nusxalandi");
+                                }}
+                                className="px-2 py-1 rounded bg-amber-800 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                Nusxa
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Connected Store OAuth Clients & Active Store Tokens */}
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                      <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
+                        <h4 className="text-xs font-bold text-slate-900">
+                          Ro&apos;yxatdan o&apos;tgan Store OAuth Ilovalar ({storeClients.length})
+                        </h4>
+                        {storeClients.length === 0 ? (
+                          <div className="text-xs text-slate-400 py-3">
+                            Hali Store OAuth ilovasi ulanmagan. ChatGPT ulanganda avtomatik qo&apos;shiladi.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {storeClients.map((cl) => (
+                              <div
+                                key={cl.id}
+                                className="p-3 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
+                                    <span>{cl.clientName}</span>
+                                    <code className="text-[11px] font-normal px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                      {cl.clientId}
+                                    </code>
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 truncate">
+                                    Scopes: {cl.scopes}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiFetch(`/api/admin/mail/oauth/clients/${cl.id}`, {
+                                        method: "DELETE",
+                                      });
+                                      showToast("Store OAuth ilova va tokenlari o'chirildi.");
+                                      await reloadStoreMcp();
+                                    } catch (err: any) {
+                                      showToast(err?.message || "O'chirib bo'lmadi.");
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>O&apos;chirish</span>
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
+                        <h4 className="text-xs font-bold text-slate-900">
+                          Faol Store MCP Token Sessiyalari ({storeTokens.length})
+                        </h4>
+                        {storeTokens.length === 0 ? (
+                          <div className="text-xs text-slate-400 py-3">
+                            Hozircha faol Store MCP token sessiyalari yo&apos;q.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {storeTokens.map((tok) => (
+                              <div
+                                key={tok.id}
+                                className="p-3 border border-slate-200 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="font-semibold text-slate-900">
+                                    {tok.clientName}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    Scopes: <code>{tok.scope}</code>
+                                    {tok.lastUsedAt
+                                      ? ` · Oxirgi faollik: ${new Date(tok.lastUsedAt).toLocaleString("uz-UZ")}`
+                                      : ""}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiFetch(`/api/admin/mail/oauth/tokens/${tok.id}/revoke`, {
+                                        method: "POST",
+                                      });
+                                      showToast("Store MCP token sessiyasi bekor qilindi.");
+                                      await reloadStoreMcp();
+                                    } catch (err: any) {
+                                      showToast(err?.message || "Bekor qilib bo'lmadi.");
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Bekor qilish
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
