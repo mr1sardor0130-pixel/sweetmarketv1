@@ -1,8 +1,14 @@
 import crypto from "node:crypto";
 import express, { type NextFunction, type Request, type Response, type Router } from "express";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
-import { ensureDatabaseReady, getDb, isDatabaseConfigured } from "../db/index.ts";
+import { and, desc, eq, isNull, like, or, sql } from "drizzle-orm";
 import {
+  ensureDatabaseReady,
+  getCanonicalStoreSettings,
+  getDb,
+  isDatabaseConfigured,
+} from "../db/index.ts";
+import {
+  apiKeys,
   auditLogs,
   mailOauthClients,
   mailOauthCodes,
@@ -28,6 +34,9 @@ import {
   setNoStoreHeaders,
 } from "../lib/security.ts";
 import { resolveOriginFromSeoRequest } from "../lib/serverSeo.ts";
+import { isBlobConfigured } from "../lib/blob.ts";
+import { isResendConfigured } from "../lib/resendClient.ts";
+import { getTelegramBotUsername, isTelegramConfigured } from "../lib/telegramHelpers.ts";
 import { seedDefaultMailDataIfEmpty } from "./mailRoutes.ts";
 
 export const SWEETMAIL_SCOPES = ["mail:read", "mail:write", "contacts:read"] as const;
@@ -1400,20 +1409,319 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
       const db = getDb();
 
       const rows = await db
-        .update(mailOauthClients)
-        .set({ isActive: false, updatedAt: new Date() })
+        .select({ clientId: mailOauthClients.clientId, clientName: mailOauthClients.clientName })
+        .from(mailOauthClients)
         .where(eq(mailOauthClients.id, parsed.value))
-        .returning({ clientId: mailOauthClients.clientId });
+        .limit(1);
 
-      if (rows[0]?.clientId) {
-        await db
-          .update(mailOauthTokens)
-          .set({ revokedAt: new Date() })
-          .where(eq(mailOauthTokens.clientId, rows[0].clientId));
+      if (!rows.length) {
+        return res.status(404).json({ error: "OAuth ilova topilmadi." });
       }
+
+      const target = rows[0];
+      await db
+        .update(mailOauthTokens)
+        .set({ revokedAt: new Date() })
+        .where(eq(mailOauthTokens.clientId, target.clientId));
+
+      await db.delete(mailOauthClients).where(eq(mailOauthClients.id, parsed.value));
+
+      await db.insert(auditLogs).values({
+        actor: req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+        action: "oauth_client_deleted",
+        entityType: "oauth",
+        entityId: target.clientId,
+        details: `${target.clientName} ilovasi va uning barcha tokenlari o'chirildi`,
+      }).catch(() => {});
+
       return res.json({ ok: true });
     } catch (error) {
       return res.status(500).json({ error: "OAuth ilovani o'chirib bo'lmadi." });
+    }
+  });
+
+  router.patch("/mail/oauth/clients/:id", async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const parsed = parseStrictInt(req.params.id, { min: 1, max: 1_000_000_000 });
+      if (!parsed.ok) return res.status(400).json({ error: "Noto'g'ri client ID." });
+      if (!isDatabaseConfigured()) return res.status(503).json({ error: "Database unavailable." });
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const existingRows = await db
+        .select()
+        .from(mailOauthClients)
+        .where(eq(mailOauthClients.id, parsed.value))
+        .limit(1);
+      if (!existingRows.length) {
+        return res.status(404).json({ error: "OAuth ilova topilmadi." });
+      }
+      const existing = existingRows[0];
+
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      const changes: string[] = [];
+
+      if (typeof req.body?.clientName === "string") {
+        const cleanName = req.body.clientName.replace(/[\r\n<>]/g, "").trim().slice(0, 80);
+        if (!cleanName) {
+          return res.status(400).json({ error: "Ilova nomi bo'sh bo'lmasligi kerak." });
+        }
+        patch.clientName = cleanName;
+        if (cleanName !== existing.clientName) changes.push(`nom=${cleanName}`);
+      }
+
+      if (typeof req.body?.isActive === "boolean") {
+        patch.isActive = req.body.isActive;
+        changes.push(req.body.isActive ? "faollashtirildi" : "pauza qilindi");
+      }
+
+      let updatedScopesList: string[] | null = null;
+      if (req.body?.scopes !== undefined) {
+        const rawList: string[] = Array.isArray(req.body.scopes)
+          ? (req.body.scopes as unknown[]).map((s) => String(s || "").trim())
+          : String(req.body.scopes || "")
+              .split(/\s+/)
+              .map((s) => s.trim());
+        const allowedAllSet = new Set<string>(ALL_OAUTH_SCOPES);
+        const filtered: string[] = Array.from(
+          new Set<string>(rawList.filter((s: string) => allowedAllSet.has(s)))
+        );
+        if (!filtered.length) {
+          return res.status(400).json({ error: "Kamida bitta ruxsat (scope) tanlanishi shart." });
+        }
+        if (
+          filtered.includes("store:settings:write") &&
+          !existing.scopes.split(/\s+/).includes("store:settings:write") &&
+          !req.auth?.isMasterAdmin
+        ) {
+          return res.status(403).json({
+            error: "store:settings:write huquqini faqat Master Admin bera oladi.",
+          });
+        }
+        updatedScopesList = filtered;
+        patch.scopes = filtered.join(" ");
+        changes.push(`scopes=[${patch.scopes}]`);
+      }
+
+      if (Array.isArray(req.body?.redirectUris)) {
+        const cleanUris = req.body.redirectUris
+          .map((u: unknown) => String(u || "").trim())
+          .filter((u: string) => isValidOAuthRedirectUri(u))
+          .slice(0, 10);
+        if (!cleanUris.length) {
+          return res.status(400).json({ error: "Kamida bitta yaroqli Redirect URI kerak." });
+        }
+        patch.redirectUris = cleanUris;
+      }
+
+      const [updated] = await db
+        .update(mailOauthClients)
+        .set(patch)
+        .where(eq(mailOauthClients.id, parsed.value))
+        .returning({
+          id: mailOauthClients.id,
+          clientId: mailOauthClients.clientId,
+          clientName: mailOauthClients.clientName,
+          redirectUris: mailOauthClients.redirectUris,
+          tokenEndpointAuthMethod: mailOauthClients.tokenEndpointAuthMethod,
+          scopes: mailOauthClients.scopes,
+          isActive: mailOauthClients.isActive,
+          createdAt: mailOauthClients.createdAt,
+          updatedAt: mailOauthClients.updatedAt,
+        });
+
+      // Immediately propagate scope updates or client name updates to active tokens
+      if (updatedScopesList || patch.clientName) {
+        const activeTokens = await db
+          .select()
+          .from(mailOauthTokens)
+          .where(and(eq(mailOauthTokens.clientId, existing.clientId), isNull(mailOauthTokens.revokedAt)));
+        for (const tok of activeTokens) {
+          const tokPatch: Record<string, unknown> = {};
+          if (patch.clientName) tokPatch.clientName = patch.clientName;
+          if (updatedScopesList) {
+            const existingTokScopes = tok.scope.split(/\s+/).filter(Boolean);
+            const nextTokScopes = existingTokScopes.filter((s) => updatedScopesList!.includes(s));
+            // Also grant newly enabled scopes for the same product domain if admin toggled them on
+            const hasStoreNow = updatedScopesList.some((s) => s.startsWith("store:"));
+            const hadStoreBefore = existingTokScopes.some((s) => s.startsWith("store:"));
+            const finalTokScopes =
+              hasStoreNow && hadStoreBefore
+                ? updatedScopesList.filter((s) => s.startsWith("store:"))
+                : nextTokScopes.length > 0
+                ? nextTokScopes
+                : updatedScopesList;
+            tokPatch.scope = finalTokScopes.join(" ");
+          }
+          if (Object.keys(tokPatch).length > 0) {
+            await db.update(mailOauthTokens).set(tokPatch).where(eq(mailOauthTokens.id, tok.id));
+          }
+        }
+      }
+
+      if (changes.length > 0) {
+        await db.insert(auditLogs).values({
+          actor: req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+          action: "oauth_client_updated",
+          entityType: "oauth",
+          entityId: existing.clientId,
+          details: `${updated.clientName}: ${changes.join(", ")}`,
+        }).catch(() => {});
+      }
+
+      return res.json({ client: updated });
+    } catch (error) {
+      console.error("Admin oauth client patch error:", error);
+      return res.status(500).json({ error: "OAuth ilova sozlamalarini saqlab bo'lmadi." });
+    }
+  });
+
+  router.post("/mail/oauth/clients/:id/revoke-tokens", async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const parsed = parseStrictInt(req.params.id, { min: 1, max: 1_000_000_000 });
+      if (!parsed.ok) return res.status(400).json({ error: "Noto'g'ri client ID." });
+      if (!isDatabaseConfigured()) return res.status(503).json({ error: "Database unavailable." });
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const rows = await db
+        .select({ clientId: mailOauthClients.clientId, clientName: mailOauthClients.clientName })
+        .from(mailOauthClients)
+        .where(eq(mailOauthClients.id, parsed.value))
+        .limit(1);
+      if (!rows.length) return res.status(404).json({ error: "OAuth ilova topilmadi." });
+
+      const revoked = await db
+        .update(mailOauthTokens)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(mailOauthTokens.clientId, rows[0].clientId), isNull(mailOauthTokens.revokedAt)))
+        .returning({ id: mailOauthTokens.id });
+
+      await db.insert(auditLogs).values({
+        actor: req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+        action: "oauth_tokens_revoked",
+        entityType: "oauth",
+        entityId: rows[0].clientId,
+        details: `${rows[0].clientName}: ${revoked.length} ta faol token uzildi`,
+      }).catch(() => {});
+
+      return res.json({ ok: true, revokedCount: revoked.length });
+    } catch (error) {
+      return res.status(500).json({ error: "Tokenlarni bekor qilib bo'lmadi." });
+    }
+  });
+
+  router.get("/integrations/hub", async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      if (!isDatabaseConfigured()) return res.status(503).json({ error: "Database unavailable." });
+      await ensureDatabaseReady();
+      const db = getDb();
+
+      const [clients, tokens, aliases, keys, settings, recentLogs] = await Promise.all([
+        db
+          .select({
+            id: mailOauthClients.id,
+            clientId: mailOauthClients.clientId,
+            clientName: mailOauthClients.clientName,
+            redirectUris: mailOauthClients.redirectUris,
+            tokenEndpointAuthMethod: mailOauthClients.tokenEndpointAuthMethod,
+            scopes: mailOauthClients.scopes,
+            createdByAdmin: mailOauthClients.createdByAdmin,
+            isActive: mailOauthClients.isActive,
+            createdAt: mailOauthClients.createdAt,
+            updatedAt: mailOauthClients.updatedAt,
+          })
+          .from(mailOauthClients)
+          .orderBy(desc(mailOauthClients.createdAt))
+          .limit(100),
+        db
+          .select({
+            id: mailOauthTokens.id,
+            clientId: mailOauthTokens.clientId,
+            clientName: mailOauthTokens.clientName,
+            scope: mailOauthTokens.scope,
+            allowedMailboxes: mailOauthTokens.allowedMailboxes,
+            accessExpiresAt: mailOauthTokens.accessExpiresAt,
+            refreshExpiresAt: mailOauthTokens.refreshExpiresAt,
+            lastUsedAt: mailOauthTokens.lastUsedAt,
+            createdAt: mailOauthTokens.createdAt,
+          })
+          .from(mailOauthTokens)
+          .where(isNull(mailOauthTokens.revokedAt))
+          .orderBy(desc(mailOauthTokens.createdAt))
+          .limit(100),
+        db
+          .select({ id: mailSenderAliases.id, email: mailSenderAliases.email, isActive: mailSenderAliases.isActive })
+          .from(mailSenderAliases)
+          .where(eq(mailSenderAliases.isActive, true)),
+        db
+          .select({ id: apiKeys.id, isActive: apiKeys.isActive, requestCount: apiKeys.requestCount })
+          .from(apiKeys),
+        getCanonicalStoreSettings(db),
+        db
+          .select({
+            id: auditLogs.id,
+            actor: auditLogs.actor,
+            action: auditLogs.action,
+            entityType: auditLogs.entityType,
+            entityId: auditLogs.entityId,
+            details: auditLogs.details,
+            createdAt: auditLogs.createdAt,
+          })
+          .from(auditLogs)
+          .where(
+            or(
+              like(auditLogs.action, "store_mcp_%"),
+              like(auditLogs.action, "sweetmail_%"),
+              like(auditLogs.action, "%oauth%")
+            )
+          )
+          .orderBy(desc(auditLogs.createdAt))
+          .limit(40),
+      ]);
+
+      return res.json({
+        clients,
+        tokens,
+        auditLogs: recentLogs,
+        services: {
+          telegram: {
+            configured: isTelegramConfigured(),
+            botUsername: getTelegramBotUsername() || null,
+          },
+          resend: {
+            configured: isResendConfigured(),
+            activeAliasesCount: aliases.length,
+            aliases: aliases.map((a) => a.email),
+          },
+          tolovgo: {
+            enabled: Boolean(settings?.tolovgoEnabled),
+            merchantConfigured: Boolean(settings?.tolovgoMerchantId),
+            webhookDomain: settings?.tolovgoWebhookDomain || "tolovgo.uz",
+          },
+          androidApi: {
+            enabled: Boolean(settings?.androidApiEnabled ?? true),
+            minVersionCode: Number(settings?.androidMinVersionCode ?? 1),
+            activeKeysCount: keys.filter((k) => k.isActive).length,
+            totalKeysCount: keys.length,
+            totalRequests: keys.reduce((acc, k) => acc + Number(k.requestCount || 0), 0),
+          },
+          blob: {
+            configured: isBlobConfigured(),
+          },
+          storefront: {
+            paused: Boolean(settings?.platformPaused),
+            pauseMessage: settings?.platformPauseMessage || "",
+            storeName: settings?.storeName || "SweetMarket",
+          },
+        },
+      });
+    } catch (error) {
+      console.error("Admin integrations hub error:", error);
+      return res.status(500).json({ error: "Integratsiyalar markazini yuklab bo'lmadi." });
     }
   });
 }

@@ -70,6 +70,7 @@ import {
 import { AdminBatchImporterPanel, AdminQuickAddBar } from "./AdminProductSpeedTools";
 import AdminPresentationStudio from "./AdminPresentationStudio";
 import { AdminMailWorkspace } from "./AdminMailWorkspace";
+import { AdminConnectedAppsHub } from "./AdminConnectedAppsHub";
 import {
   MARKUP_TYPE_OPTIONS,
   ProductMarkupType,
@@ -114,6 +115,7 @@ type AdminSection =
   | "marketing"
   | "media"
   | "api_system"
+  | "connected_apps"
   | "security_alerts"
   | "settings";
 
@@ -151,6 +153,7 @@ const SECTION_TITLES: Record<AdminSection, string> = {
   marketing: "Promokodlar, Bonuslar va Bannerlar",
   media: "Vercel Blob Media",
   api_system: "Android & API Tizimi (Kalitlar, Himoya & DOCX)",
+  connected_apps: "Ulangan Ilovalar & Mega Boshqaruv",
   security_alerts: "Xavfsizlik Patentlari va Hujumlar",
   settings: "Tariflar, Xavfsizlik & Diagnostika",
 };
@@ -2411,6 +2414,7 @@ export default function AdminPanel({
               { id: "marketing", label: "Marketing & Promolar", icon: Tag, badge: 0 },
               { id: "media", label: "Blob Media Kutubxona", icon: FolderOpen, badge: 0 },
               { id: "api_system", label: "Android & API Tizimi", icon: Smartphone, badge: 0 },
+              { id: "connected_apps", label: "Ulangan Ilovalar", icon: Bot, badge: 0 },
               {
                 id: "security_alerts",
                 label: "Xavfsizlik & Patentlar",
@@ -11219,6 +11223,16 @@ export default function AdminPanel({
                 );
               })()}
             </div>
+          )}
+
+          {/* 12A-2. CONNECTED APPS & INTEGRATIONS MEGA CONTROL HUB */}
+          {section === "connected_apps" && (
+            <AdminConnectedAppsHub
+              apiFetch={apiFetch}
+              showToast={showToast}
+              isMasterAdmin={isMasterAdmin}
+              onNavigateSection={(next) => setSection(next)}
+            />
           )}
 
           {/* 12B. SECURITY PATENTS & INTRUSION INCIDENTS SECTION */}
