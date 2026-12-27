@@ -110,8 +110,20 @@ const SCOPE_DEFINITIONS: ScopeDefinition[] = [
   {
     id: "store:catalog:write",
     group: "store",
-    label: "Katalog, narx va mahsulot rasmlarini boshqarish",
-    description: "Yangi mahsulot qo'shish, rasm yuklash, stock sonini, faollikni va narxlarni yangilash",
+    label: "Mavjud mahsulotlarni tahrirlash (narx, ustama, zaxira)",
+    description: "Qoldiq, faollik, hamkor tannarxi va ustamani yangilash",
+  },
+  {
+    id: "store:catalog:create",
+    group: "store",
+    label: "Yangi mahsulot qo'shish va do'konga biriktirish",
+    description: "Yangi mahsulot yaratish, hamkor sex/restoranga ulash, tannarx + ustama (% yoki so'm) belgilash",
+  },
+  {
+    id: "store:media:write",
+    group: "store",
+    label: "Mahsulot rasmini yuklash va yaratish (Upload)",
+    description: "Rasmni do'kon CDN xotirasiga yuklash yoki yaratish",
   },
   {
     id: "store:security:read",

@@ -44,6 +44,8 @@ export const STORE_MCP_SCOPES = [
   "store:read",
   "store:orders:write",
   "store:catalog:write",
+  "store:catalog:create",
+  "store:media:write",
   "store:security:read",
   "store:settings:write",
 ] as const;
@@ -438,7 +440,8 @@ export async function verifyStoreMcpBearer(
 ) {
   return verifyOAuthBearerWithPolicy(req, res, next, {
     resourceMetadataPath: "/.well-known/oauth-protected-resource/store-mcp",
-    challengeScope: "store:read store:orders:write store:catalog:write store:security:read",
+    challengeScope:
+      "store:read store:orders:write store:catalog:write store:catalog:create store:media:write store:security:read",
     requiredAnyScopes: STORE_MCP_SCOPES,
     missingScopeDescription: "Bu token SweetMail uchun berilgan; Do'kon boshqaruvi (store:*) ruxsati yo'q.",
   });
@@ -730,7 +733,7 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
         ? parseValidScopes(
             explicitQueryScopes.filter((s) => s.startsWith("store:")).join(" ") ||
               clientSavedScopes.filter((s) => s.startsWith("store:")).join(" ") ||
-              "store:read store:orders:write store:catalog:write store:security:read",
+              "store:read store:orders:write store:catalog:write store:catalog:create store:media:write store:security:read",
             STORE_MCP_SCOPES
           )
         : normalizeScopes(
@@ -819,9 +822,25 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
           },
           {
             scope: "store:catalog:write",
-            title: "Mahsulot va zaxira tahrirlash",
-            desc: "Mahsulotni faollashtirish/yopish, qoldiq va narxini yangilash",
-            checkedByDefault: false,
+            title: "Mavjud mahsulotlarni tahrirlash (narx, ustama, zaxira)",
+            desc: "Mahsulotni faollashtirish/yopish, qoldiq, do'kon narxi va ustamasini yangilash",
+            checkedByDefault: effectiveScopes.includes("store:catalog:write"),
+          },
+          {
+            scope: "store:catalog:create",
+            title: "Yangi mahsulot qo'shish va do'konga biriktirish",
+            desc: "Yangi mahsulot yaratish, hamkor restoran/sexga ulash, do'kon narxi va ustama (% yoki so'm) belgilash",
+            checkedByDefault:
+              effectiveScopes.includes("store:catalog:create") ||
+              effectiveScopes.includes("store:catalog:write"),
+          },
+          {
+            scope: "store:media:write",
+            title: "Mahsulot rasmini yaratish va yuklash (Upload)",
+            desc: "Yangi mahsulot rasmlarini yaratish yoki do'kon CDN xotirasiga yuklash",
+            checkedByDefault:
+              effectiveScopes.includes("store:media:write") ||
+              effectiveScopes.includes("store:catalog:write"),
           },
           {
             scope: "store:security:read",
@@ -1347,7 +1366,7 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
       const clientSecret = withSecret ? `sm_sec_${crypto.randomBytes(24).toString("hex")}` : null;
       const defaultScopes =
         resourceType === "store"
-          ? "store:read store:orders:write store:catalog:write store:security:read"
+          ? "store:read store:orders:write store:catalog:write store:catalog:create store:media:write store:security:read"
           : SWEETMAIL_SCOPES.join(" ");
 
       const db = getDb();
