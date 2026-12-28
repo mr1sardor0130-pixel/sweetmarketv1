@@ -1747,6 +1747,7 @@ export default function AdminPanel({
   const handleAdminLogout = async () => {
     authEpochRef.current += 1;
     adminTokenRef.current = null;
+    setAuthStatus((prev) => ({ ...prev, loading: true, decoyActive: false }));
     await fetch("/api/admin/auth/logout", {
       method: "POST",
       headers: { "X-Requested-With": "XMLHttpRequest" },
@@ -1758,7 +1759,7 @@ export default function AdminPanel({
     setIsMasterAdmin(false);
     setAdminOtpChallenge(null);
     setOtpConnectPromptDismissed(false);
-    void refreshAuthStatus({ skipSessionCheck: true });
+    await refreshAuthStatus({ skipSessionCheck: true });
   };
 
   const uploadBlobFile = async (
@@ -2186,11 +2187,23 @@ export default function AdminPanel({
           await fetch("/api/admin/decoy/exit", {
             method: "POST",
             credentials: "include",
+            keepalive: true,
             headers: { "X-Requested-With": "XMLHttpRequest" },
           }).catch(() => {});
-          await refreshAuthStatus({ skipSessionCheck: true });
+          onExitAdmin();
         }}
       />
+    );
+  }
+
+  if (!isAuthenticated && authStatus.loading) {
+    return (
+      <div className="min-h-screen w-full bg-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-slate-600">
+          <Loader2 className="w-6 h-6 animate-spin text-[#5B2E10]" />
+          <span className="text-xs font-semibold">SweetMarket CRM yuklanmoqda...</span>
+        </div>
+      </div>
     );
   }
 
@@ -2212,7 +2225,17 @@ export default function AdminPanel({
           </div>
           <button
             type="button"
-            onClick={onExitAdmin}
+            onClick={async () => {
+              if (authStatus.decoyMode === "always_decoy") {
+                await fetch("/api/admin/decoy/exit", {
+                  method: "POST",
+                  credentials: "include",
+                  keepalive: true,
+                  headers: { "X-Requested-With": "XMLHttpRequest" },
+                }).catch(() => {});
+              }
+              onExitAdmin();
+            }}
             className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition cursor-pointer inline-flex items-center gap-2 whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -2961,7 +2984,11 @@ export default function AdminPanel({
             className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Mijozlar Do'koniga O'tish</span>
+            <span>
+              {(securityPolicyData?.decoyMode || authStatus.decoyMode) === "always_decoy"
+                ? "Do'konga O'tish (Sessiya Saqlanadi)"
+                : "Mijozlar Do'koniga O'tish"}
+            </span>
           </button>
           <button
             type="button"
@@ -2969,7 +2996,11 @@ export default function AdminPanel({
             className="w-full px-3 py-2 rounded-lg text-rose-600 hover:bg-rose-50 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Admin Chiqish</span>
+            <span>
+              {(securityPolicyData?.decoyMode || authStatus.decoyMode) === "always_decoy"
+                ? "Qulflash va Chiqish"
+                : "Admin Chiqish"}
+            </span>
           </button>
         </div>
       </aside>
@@ -10119,15 +10150,34 @@ export default function AdminPanel({
                         </div>
                       </div>
 
+                      <p className="text-[11px] text-amber-900 bg-amber-100/70 border border-amber-200 rounded-lg px-3 py-2">
+                        <strong>Eslatma:</strong> &ldquo;Doimiy Niqob&rdquo; faqat sessiyangiz yopilganda ko&apos;rinadi. Oddiy{" "}
+                        <b>Do&apos;konga O&apos;tish</b> tugmasini bossangiz sessiya saqlanib qoladi — qayta kirishda soxta panelni ko&apos;rish uchun{" "}
+                        <b>Qulflash va Chiqish</b> tugmasidan foydalaning.
+                      </p>
+
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewDecoyMode(true)}
-                          className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Soxta Panelda Sinash</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDecoyMode(true)}
+                            className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Soxta Panelda Sinash</span>
+                          </button>
+                          {securityPolicyData?.decoyMode === "always_decoy" &&
+                            securityPolicyData?.decoyPuzzleConfigured && (
+                              <button
+                                type="button"
+                                onClick={handleAdminLogout}
+                                className="px-3.5 py-2 bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>Hozir Qulflash</span>
+                              </button>
+                            )}
+                        </div>
 
                         <button
                           type="button"

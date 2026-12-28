@@ -411,6 +411,9 @@ export function createAdminRouter() {
       setSessionCookie(res, USER_COOKIE_NAME, userCookieToken, 60 * 60 * 24 * 14, req);
     }
 
+    clearSessionCookie(res, DECOY_COOKIE_NAME, req);
+    clearSessionCookie(res, DECOY_GATE_COOKIE_NAME, req);
+
     return token;
   }
 
@@ -659,9 +662,11 @@ export function createAdminRouter() {
     });
   });
 
-  // Logout & clear HttpOnly admin cookie
+  // Logout & clear HttpOnly admin + decoy cookies
   router.post("/auth/logout", (req, res) => {
     clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+    clearSessionCookie(res, DECOY_COOKIE_NAME, req);
+    clearSessionCookie(res, DECOY_GATE_COOKIE_NAME, req);
     res.json({ ok: true });
   });
 
@@ -806,6 +811,43 @@ export function createAdminRouter() {
       let effectiveTelegramId: string | null = caller.verified ? caller.telegramId : req.auth?.telegramId || null;
       let isMasterAdmin = caller.verified ? caller.isMasterAdmin : false;
 
+      // Load canonical credential early so Panic Lock, IP Allowlist, and Duress/Trap password apply even without Telegram ID
+      const canonicalCred = db ? await getCanonicalAdminCredential(db) : null;
+      if (canonicalCred?.panicLocked) {
+        return res.status(423).json({
+          error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+          panicLocked: true,
+        });
+      }
+      const clientFp = getClientSecurityFingerprint(req);
+      if (!isIpAllowedByList(clientFp.ip, canonicalCred?.allowedAdminIps)) {
+        return res.status(403).json({
+          error: `Sizning IP manzilingiz (${clientFp.ip}) admin ruxsatlar ro'yxatida (Allowlist) emas.`,
+        });
+      }
+
+      // Check Duress / Trap password before ADMIN_TELEGRAM_ID / real password verification
+      if (
+        canonicalCred &&
+        canonicalCred.decoyMode !== "off" &&
+        canonicalCred.decoyPasswordHash &&
+        verifyPassword(secretInput, canonicalCred.decoyPasswordHash)
+      ) {
+        clearSessionCookie(res, DECOY_GATE_COOKIE_NAME, req);
+        const decoyToken = createDecoySessionToken(req, "duress_login");
+        setSessionCookie(res, DECOY_COOKIE_NAME, decoyToken, 60 * 60 * 8, req);
+        reportDecoyTrapActivity(req, {
+          trigger: "duress_login",
+          detail: "Qopqon (Duress) parol orqali admin panelga kirish aniqlandi — soxta panel ochildi",
+          targetAction: inputAdminId || "duress_login",
+          alertTelegram: canonicalCred.decoyAlertEnabled !== false,
+        }).catch(() => {});
+        return res.json({
+          decoyMode: true,
+          role: "decoy_admin",
+        });
+      }
+
       // 1. Verify Admin Telegram ID / DB Admin identity when ADMIN_TELEGRAM_ID is configured
       if (envAdminIds.length > 0) {
         const inputIsEnvMaster = isEnvAdminTelegramId(inputAdminId);
@@ -850,42 +892,8 @@ export function createAdminRouter() {
         }
       }
 
-      // 2. Verify Passcode (env) or Password (DB) and enforce Panic Lock + IP Allowlist
-      const canonicalCred = db ? await getCanonicalAdminCredential(db) : null;
-      if (canonicalCred?.panicLocked) {
-        return res.status(423).json({
-          error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
-          panicLocked: true,
-        });
-      }
-      const clientFp = getClientSecurityFingerprint(req);
-      if (!isIpAllowedByList(clientFp.ip, canonicalCred?.allowedAdminIps)) {
-        return res.status(403).json({
-          error: `Sizning IP manzilingiz (${clientFp.ip}) admin ruxsatlar ro'yxatida (Allowlist) emas.`,
-        });
-      }
+      // 2. Verify Passcode (env) or Password (DB)
       const creds = canonicalCred ? [canonicalCred] : [];
-
-      // Check Duress / Trap password before validating real admin password
-      if (
-        canonicalCred &&
-        canonicalCred.decoyMode !== "off" &&
-        canonicalCred.decoyPasswordHash &&
-        verifyPassword(secretInput, canonicalCred.decoyPasswordHash)
-      ) {
-        const decoyToken = createDecoySessionToken(req, "duress_login");
-        setSessionCookie(res, DECOY_COOKIE_NAME, decoyToken, 60 * 60 * 8, req);
-        reportDecoyTrapActivity(req, {
-          trigger: "duress_login",
-          detail: "Qopqon (Duress) parol orqali admin panelga kirish aniqlandi — soxta panel ochildi",
-          targetAction: inputAdminId || "duress_login",
-          alertTelegram: canonicalCred.decoyAlertEnabled !== false,
-        }).catch(() => {});
-        return res.json({
-          decoyMode: true,
-          role: "decoy_admin",
-        });
-      }
 
       if (envPasscode) {
         if (!timingSafeStringMatch(secretInput, envPasscode)) {
@@ -1955,24 +1963,30 @@ export function createAdminRouter() {
         }
 
         await clearAuthAttemptCounter(req, "admin_login");
-        clearSessionCookie(res, DECOY_COOKIE_NAME, req);
         const sv = Number(cred.sessionVersion || 1);
-        const gateToken = createDecoyGateToken(req, sv);
-        setSessionCookie(res, DECOY_GATE_COOKIE_NAME, gateToken, 180, req);
+        const isRealAdminPreview = hasValidRealAdminCookie(req, sv);
+        if (!isRealAdminPreview) {
+          clearSessionCookie(res, DECOY_COOKIE_NAME, req);
+          const gateToken = createDecoyGateToken(req, sv);
+          setSessionCookie(res, DECOY_GATE_COOKIE_NAME, gateToken, 90, req);
+        }
 
         await logAudit(
           "Master Admin Gate",
           "decoy_puzzle_unlocked",
           "admin_security",
           cred.id,
-          "Yashirin jumboq to'g'ri terildi — haqiqiy kirish oynasi ochildi",
+          isRealAdminPreview
+            ? "Soxta panel sinov rejimida jumboq tekshirildi"
+            : "Yashirin jumboq to'g'ri terildi — haqiqiy kirish oynasi ochildi",
           fp.ip,
-          true
+          !isRealAdminPreview
         );
 
         return res.json({
           ok: true,
           unlocked: true,
+          previewOnly: isRealAdminPreview,
         });
       } catch (error) {
         console.error("Decoy unlock error:", error);
