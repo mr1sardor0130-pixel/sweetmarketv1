@@ -125,6 +125,12 @@ export async function ensureAdminCredentialSchema(): Promise<void> {
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS allowed_admin_ips TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS immutable_audit_chat_id TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS trusted_devices_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS decoy_mode TEXT NOT NULL DEFAULT 'off'`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS decoy_password_hash TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS decoy_puzzle_hash TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS decoy_puzzle_length INTEGER NOT NULL DEFAULT 4`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS decoy_has_pin BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS decoy_alert_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT TRUE`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT NOW()`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
@@ -143,6 +149,10 @@ export async function ensureAdminCredentialSchema(): Promise<void> {
   await sql`UPDATE admin_credentials SET bind_session_to_device = TRUE WHERE bind_session_to_device IS NULL`.catch(() => {});
   await sql`UPDATE admin_credentials SET bind_session_to_ip = 'subnet' WHERE bind_session_to_ip IS NULL OR bind_session_to_ip = ''`.catch(() => {});
   await sql`UPDATE admin_credentials SET trusted_devices_json = '[]'::jsonb WHERE trusted_devices_json IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET decoy_mode = 'off' WHERE decoy_mode IS NULL OR decoy_mode = ''`.catch(() => {});
+  await sql`UPDATE admin_credentials SET decoy_puzzle_length = 4 WHERE decoy_puzzle_length IS NULL OR decoy_puzzle_length < 3`.catch(() => {});
+  await sql`UPDATE admin_credentials SET decoy_has_pin = FALSE WHERE decoy_has_pin IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET decoy_alert_enabled = TRUE WHERE decoy_alert_enabled IS NULL`.catch(() => {});
   await sql`UPDATE admin_credentials SET is_master_admin = TRUE WHERE is_master_admin IS NULL`.catch(() => {});
   await sql`UPDATE admin_credentials SET label = 'Primary Admin' WHERE label IS NULL OR label = ''`.catch(() => {});
   await sql`UPDATE admin_credentials SET updated_at = NOW() WHERE updated_at IS NULL`.catch(() => {});

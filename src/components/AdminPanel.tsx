@@ -76,6 +76,7 @@ import { AdminBatchImporterPanel, AdminQuickAddBar } from "./AdminProductSpeedTo
 import AdminPresentationStudio from "./AdminPresentationStudio";
 import { AdminMailWorkspace } from "./AdminMailWorkspace";
 import { AdminConnectedAppsHub } from "./AdminConnectedAppsHub";
+import { AdminDecoyWorkspace } from "./AdminDecoyWorkspace";
 import {
   MARKUP_TYPE_OPTIONS,
   ProductMarkupType,
@@ -197,6 +198,11 @@ export default function AdminPanel({
     loginAlertEnabled: boolean;
     bindSessionToDevice: boolean;
     bindSessionToIp: "off" | "subnet" | "strict";
+    decoyActive: boolean;
+    decoyMode: "off" | "duress_only" | "always_decoy";
+    decoyPuzzleConfigured: boolean;
+    decoyPuzzleLength: number;
+    decoyHasPin: boolean;
   }>({
     loading: true,
     needsSetup: false,
@@ -216,6 +222,11 @@ export default function AdminPanel({
     loginAlertEnabled: true,
     bindSessionToDevice: true,
     bindSessionToIp: "subnet",
+    decoyActive: false,
+    decoyMode: "off",
+    decoyPuzzleConfigured: false,
+    decoyPuzzleLength: 4,
+    decoyHasPin: false,
   });
   const [adminIdInput, setAdminIdInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
@@ -568,6 +579,16 @@ export default function AdminPanel({
   const [isTriggeringPanic, setIsTriggeringPanic] = useState(false);
   const [revokingDeviceFp, setRevokingDeviceFp] = useState<string | null>(null);
 
+  // Honeypot / Decoy Admin Panel & Secret Puzzle Configuration
+  const [previewDecoyMode, setPreviewDecoyMode] = useState(false);
+  const [decoyDraftMode, setDecoyDraftMode] = useState<"off" | "duress_only" | "always_decoy">("off");
+  const [decoyPatternDraft, setDecoyPatternDraft] = useState<number[]>([]);
+  const [decoyPinDraft, setDecoyPinDraft] = useState("");
+  const [decoyClearPin, setDecoyClearPin] = useState(false);
+  const [decoyPasswordDraft, setDecoyPasswordDraft] = useState("");
+  const [decoyAlertDraft, setDecoyAlertDraft] = useState(true);
+  const [isSavingDecoyPolicy, setIsSavingDecoyPolicy] = useState(false);
+
   // Platform Pause / Kill-Switch (OTP-protected) State
   const DEFAULT_PAUSE_MSG =
     "Platformada texnik tanaffus (YaTT ga o'tish ishlari olib borilmoqda). Tez orada qaytamiz!";
@@ -751,6 +772,14 @@ export default function AdminPanel({
             data.bindSessionToIp === "off" || data.bindSessionToIp === "strict"
               ? data.bindSessionToIp
               : "subnet",
+          decoyActive: Boolean(data.decoyActive),
+          decoyMode:
+            data.decoyMode === "duress_only" || data.decoyMode === "always_decoy"
+              ? data.decoyMode
+              : "off",
+          decoyPuzzleConfigured: Boolean(data.decoyPuzzleConfigured),
+          decoyPuzzleLength: Number(data.decoyPuzzleLength || 4),
+          decoyHasPin: Boolean(data.decoyHasPin),
         });
       } else {
         setAuthStatus((prev) => ({ ...prev, loading: false }));
@@ -1011,6 +1040,13 @@ export default function AdminPanel({
             allowedAdminIps: secPolicyRes.policy.allowedAdminIps || "",
             immutableAuditChatId: secPolicyRes.policy.immutableAuditChatId || "",
           });
+          setDecoyDraftMode(
+            secPolicyRes.policy.decoyMode === "duress_only" ||
+              secPolicyRes.policy.decoyMode === "always_decoy"
+              ? secPolicyRes.policy.decoyMode
+              : "off"
+          );
+          setDecoyAlertDraft(secPolicyRes.policy.decoyAlertEnabled !== false);
         }
       }
     } catch (err: any) {
@@ -1191,6 +1227,17 @@ export default function AdminPanel({
           setAuthStatus((prev) => ({ ...prev, callerVerifiedAsAdmin: false }));
         }
         setAuthError(data.error || "Kirish rad etildi.");
+        return;
+      }
+      if (data.decoyMode) {
+        setAuthStatus((prev) => ({
+          ...prev,
+          decoyActive: true,
+        }));
+        setPasswordInput("");
+        setConfirmPasswordInput("");
+        setTotpCodeInput("");
+        setAuthError(null);
         return;
       }
       if (data.requiresOtp && data.challengeToken) {
@@ -1482,6 +1529,13 @@ export default function AdminPanel({
           allowedAdminIps: secPolicyRes.policy.allowedAdminIps || "",
           immutableAuditChatId: secPolicyRes.policy.immutableAuditChatId || "",
         });
+        setDecoyDraftMode(
+          secPolicyRes.policy.decoyMode === "duress_only" ||
+            secPolicyRes.policy.decoyMode === "always_decoy"
+            ? secPolicyRes.policy.decoyMode
+            : "off"
+        );
+        setDecoyAlertDraft(secPolicyRes.policy.decoyAlertEnabled !== false);
       }
     } catch {
       // ignore silent refresh errors
@@ -2111,6 +2165,34 @@ export default function AdminPanel({
       );
     });
   }, [customers, customerSearch, customerAuthFilter]);
+
+  if (previewDecoyMode || (!isAuthenticated && authStatus.decoyActive)) {
+    return (
+      <AdminDecoyWorkspace
+        isPreview={previewDecoyMode}
+        onUnlockedRealGate={async () => {
+          if (previewDecoyMode) {
+            setPreviewDecoyMode(false);
+            showToast("Jumboq muvaffaqiyatli tasdiqlandi! Haqiqiy panelga qaytdingiz.");
+            return;
+          }
+          await refreshAuthStatus({ skipSessionCheck: true });
+        }}
+        onExitDecoy={async () => {
+          if (previewDecoyMode) {
+            setPreviewDecoyMode(false);
+            return;
+          }
+          await fetch("/api/admin/decoy/exit", {
+            method: "POST",
+            credentials: "include",
+            headers: { "X-Requested-With": "XMLHttpRequest" },
+          }).catch(() => {});
+          await refreshAuthStatus({ skipSessionCheck: true });
+        }}
+      />
+    );
+  }
 
   // Auth Gate Screen (Admin Telegram ID + Env Passcode / Password + optional TOTP 2FA)
   if (!isAuthenticated) {
@@ -9810,6 +9892,306 @@ export default function AdminPanel({
                         >
                           {isSavingSecurityPolicy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                           <span>Xavfsizlik Siyosatini Saqlash</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Honeypot / Soxta Panel & Yashirin Jumboq (Master Admin) */}
+                    <div className="p-4 rounded-xl bg-amber-50/50 border border-amber-200 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <EyeOff className="w-4 h-4 text-[#5B2E10]" />
+                          <div>
+                            <div className="font-bold text-slate-900">
+                              Soxta Panel &amp; Yashirin Jumboq Qulfi (Honeypot)
+                            </div>
+                            <p className="text-[11px] text-slate-600">
+                              Begona yoki bosim ostida kiruvchi soxta CRM ma&apos;lumotlarini ko&apos;radi. Faqat{" "}
+                              <b>3×3 jumboq kataklarini</b> terish (logotipni 5 marta bosish yoki{" "}
+                              <code>Alt+Shift+S</code>) orqali haqiqiy kirish oynasi ochiladi.
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                            securityPolicyData?.decoyMode === "always_decoy"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : securityPolicyData?.decoyMode === "duress_only"
+                              ? "bg-amber-100 text-amber-800 border-amber-300"
+                              : "bg-slate-100 text-slate-600 border-slate-200"
+                          }`}
+                        >
+                          {securityPolicyData?.decoyMode === "always_decoy"
+                            ? "Doimiy Niqob Faol"
+                            : securityPolicyData?.decoyMode === "duress_only"
+                            ? "Qopqon Parol Faol"
+                            : "O'chirilgan"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* Mode + Duress Password + Alert */}
+                        <div className="space-y-3 bg-white border border-slate-200 rounded-xl p-3.5">
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Kirish Rejimi
+                            </label>
+                            <select
+                              value={decoyDraftMode}
+                              onChange={(e) =>
+                                setDecoyDraftMode(
+                                  e.target.value as "off" | "duress_only" | "always_decoy"
+                                )
+                              }
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium cursor-pointer"
+                            >
+                              <option value="off">O&apos;chirilgan — oddiy admin kirish oynasi</option>
+                              <option value="duress_only">
+                                Qopqon Parol (Duress) — maxsus soxta parol kiritilganda ochiladi
+                              </option>
+                              <option value="always_decoy">
+                                Doimiy Niqob — har qanday kiruvchiga darhol Soxta Panel ko&apos;rsatiladi
+                              </option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <label className="font-semibold text-slate-700">
+                                Qopqon (Duress) Paroli
+                              </label>
+                              {securityPolicyData?.decoyPasswordConfigured && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setIsSavingDecoyPolicy(true);
+                                    try {
+                                      const res = await apiFetch(
+                                        "/api/admin/security-policy/decoy/configure",
+                                        {
+                                          method: "POST",
+                                          body: JSON.stringify({
+                                            decoyMode: decoyDraftMode,
+                                            clearDecoyPassword: true,
+                                          }),
+                                        }
+                                      );
+                                      if (res.policy) setSecurityPolicyData(res.policy);
+                                      showToast("Qopqon parol o'chirildi");
+                                    } catch (err: any) {
+                                      showToast(err?.message || "Qopqon parolni o'chirib bo'lmadi");
+                                    } finally {
+                                      setIsSavingDecoyPolicy(false);
+                                    }
+                                  }}
+                                  className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                                >
+                                  Parolni o&apos;chirish
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              type="password"
+                              value={decoyPasswordDraft}
+                              onChange={(e) => setDecoyPasswordDraft(e.target.value)}
+                              placeholder={
+                                securityPolicyData?.decoyPasswordConfigured
+                                  ? "O'rnatilgan (yangilash uchun kiriting)"
+                                  : "Masalan: soxta parol (min 6 belgi)"
+                              }
+                              autoComplete="new-password"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                            />
+                            <p className="text-[10px] text-slate-500 mt-1">
+                              Kimdir parolingizni so&apos;rasa shu parolni bering — tizim xato chiqarmasdan
+                              soxta CRM ga kirgazib, sizga Telegramdan ogohlantirish yuboradi.
+                            </p>
+                          </div>
+
+                          <label className="flex items-center gap-2 text-slate-700 cursor-pointer pt-1">
+                            <input
+                              type="checkbox"
+                              checked={decoyAlertDraft}
+                              onChange={(e) => setDecoyAlertDraft(e.target.checked)}
+                              className="rounded border-slate-300"
+                            />
+                            <span>
+                              Soxta panelga kirilganda Telegramga zudlik bilan ogohlantirish yuborish
+                            </span>
+                          </label>
+                        </div>
+
+                        {/* 3x3 Puzzle Builder */}
+                        <div className="space-y-3 bg-white border border-slate-200 rounded-xl p-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-700">
+                              3×3 Yashirin Jumboq Tartibi (4–9 katak)
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              {securityPolicyData?.decoyPuzzleConfigured
+                                ? `Saqlangan (${securityPolicyData.decoyPuzzleLength} katak${
+                                    securityPolicyData.decoyHasPin ? " + PIN" : ""
+                                  })`
+                                : "Hali sozlanmagan"}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2 max-w-[230px]">
+                            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => {
+                              const idx = decoyPatternDraft.indexOf(num);
+                              const active = idx !== -1;
+                              return (
+                                <button
+                                  key={num}
+                                  type="button"
+                                  onClick={() =>
+                                    setDecoyPatternDraft((prev) =>
+                                      prev.includes(num)
+                                        ? prev.filter((x) => x !== num)
+                                        : prev.length >= 9
+                                        ? prev
+                                        : [...prev, num]
+                                    )
+                                  }
+                                  className={`h-11 rounded-lg border font-bold text-xs tabular-nums relative transition cursor-pointer ${
+                                    active
+                                      ? "bg-[#5B2E10] text-white border-[#5B2E10]"
+                                      : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
+                                  }`}
+                                >
+                                  <span>{num}</span>
+                                  {active && (
+                                    <span className="absolute top-1 right-1.5 text-[9px] text-amber-200">
+                                      #{idx + 1}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] text-slate-500">
+                            <span>
+                              Tanlandi:{" "}
+                              <strong className="tabular-nums">
+                                {decoyPatternDraft.length > 0
+                                  ? decoyPatternDraft.join(" → ")
+                                  : "o'zgarishsiz"}
+                              </strong>
+                            </span>
+                            {decoyPatternDraft.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setDecoyPatternDraft([])}
+                                className="text-rose-600 font-semibold hover:underline cursor-pointer"
+                              >
+                                Tozalash
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="font-semibold text-slate-700">
+                                Qo&apos;shimcha Kalit PIN (ixtiyoriy, 4–24 belgi)
+                              </label>
+                              {securityPolicyData?.decoyHasPin && (
+                                <label className="inline-flex items-center gap-1 text-[11px] text-rose-700 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={decoyClearPin}
+                                    onChange={(e) => setDecoyClearPin(e.target.checked)}
+                                  />
+                                  <span>PIN ni o&apos;chirish</span>
+                                </label>
+                              )}
+                            </div>
+                            <input
+                              type="password"
+                              disabled={decoyClearPin}
+                              value={decoyPinDraft}
+                              onChange={(e) => setDecoyPinDraft(e.target.value)}
+                              placeholder="Masalan: 4920 (kataklar qayta tanlanganda qo'llanadi)"
+                              autoComplete="new-password"
+                              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs disabled:opacity-50"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDecoyMode(true)}
+                          className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Soxta Panelda Sinash</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isSavingDecoyPolicy}
+                          onClick={async () => {
+                            if (
+                              decoyDraftMode === "always_decoy" &&
+                              !securityPolicyData?.decoyPuzzleConfigured &&
+                              decoyPatternDraft.length < 4
+                            ) {
+                              showToast(
+                                "Doimiy niqob rejimini yoqishdan oldin kamida 4 ta jumboq katagini tanlang."
+                              );
+                              return;
+                            }
+                            if (decoyPatternDraft.length > 0 && decoyPatternDraft.length < 4) {
+                              showToast("Jumboq uchun kamida 4 ta katak tanlang.");
+                              return;
+                            }
+                            setIsSavingDecoyPolicy(true);
+                            try {
+                              const payload: Record<string, any> = {
+                                decoyMode: decoyDraftMode,
+                                decoyAlertEnabled: decoyAlertDraft,
+                              };
+                              if (decoyPatternDraft.length >= 4) {
+                                payload.pattern = decoyPatternDraft;
+                              }
+                              if (decoyClearPin) {
+                                payload.clearPin = true;
+                              } else if (decoyPinDraft.trim()) {
+                                payload.pin = decoyPinDraft.trim();
+                              }
+                              if (decoyPasswordDraft.trim()) {
+                                payload.decoyPassword = decoyPasswordDraft.trim();
+                              }
+                              const res = await apiFetch(
+                                "/api/admin/security-policy/decoy/configure",
+                                {
+                                  method: "POST",
+                                  body: JSON.stringify(payload),
+                                }
+                              );
+                              if (res.policy) {
+                                setSecurityPolicyData(res.policy);
+                              }
+                              setDecoyPatternDraft([]);
+                              setDecoyPinDraft("");
+                              setDecoyClearPin(false);
+                              setDecoyPasswordDraft("");
+                              void refreshAuthStatus({ skipSessionCheck: true });
+                              showToast("Soxta Panel va Jumboq sozlamalari saqlandi!");
+                            } catch (err: any) {
+                              showToast(
+                                err?.message || "Soxta Panel sozlamalarini saqlab bo'lmadi"
+                              );
+                            } finally {
+                              setIsSavingDecoyPolicy(false);
+                            }
+                          }}
+                          className="px-4 py-2 bg-[#5B2E10] hover:bg-[#48230B] text-white font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+                        >
+                          {isSavingDecoyPolicy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Soxta Panel Sozlamasini Saqlash</span>
                         </button>
                       </div>
                     </div>

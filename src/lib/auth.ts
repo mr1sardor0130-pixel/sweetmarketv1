@@ -9,6 +9,8 @@ export const ADMIN_COOKIE_NAME = "sw_admin_session";
 export const PARTNER_COOKIE_NAME = "sw_partner_session";
 export const MARKETING_COOKIE_NAME = "sw_marketing_session";
 export const TEAM_COOKIE_NAME = "sw_team_session";
+export const DECOY_COOKIE_NAME = "sw_decoy_session";
+export const DECOY_GATE_COOKIE_NAME = "sw_decoy_gate";
 
 let cachedEphemeralSecret: string | null = null;
 

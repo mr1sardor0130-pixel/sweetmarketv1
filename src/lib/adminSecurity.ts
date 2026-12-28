@@ -19,6 +19,7 @@ import {
 } from "../db/schema.ts";
 import {
   getEnvAdminTelegramIds,
+  hashPassword,
   signInternalHmac,
   timingSafeStringMatch,
   verifyInternalHmac,
@@ -1037,6 +1038,361 @@ export async function getAdminPasskeySummaryList() {
   }));
 }
 
+export type DecoyEntryMode = "off" | "duress_only" | "always_decoy";
+
+export function normalizePuzzlePattern(rawPattern: unknown): number[] | null {
+  if (!Array.isArray(rawPattern)) return null;
+  const cleaned: number[] = [];
+  const seen = new Set<number>();
+  for (const item of rawPattern) {
+    const n = Number(item);
+    if (!Number.isInteger(n) || n < 1 || n > 9) return null;
+    if (seen.has(n)) return null;
+    seen.add(n);
+    cleaned.push(n);
+  }
+  if (cleaned.length < 4 || cleaned.length > 9) return null;
+  return cleaned;
+}
+
+export function hashDecoyPuzzleSecret(pattern: number[], rawPin?: string): string {
+  const pin = String(rawPin || "").trim();
+  return hashPassword(`pattern:${pattern.join("-")}|pin:${pin}`);
+}
+
+export function verifyDecoyPuzzleAnswer(
+  cred: typeof adminCredentials.$inferSelect | null | undefined,
+  rawPattern: unknown,
+  rawPin?: unknown
+): boolean {
+  if (!cred?.decoyPuzzleHash) return false;
+  const pattern = normalizePuzzlePattern(rawPattern);
+  if (!pattern) return false;
+  const pin = typeof rawPin === "string" ? rawPin.trim() : "";
+  if (cred.decoyHasPin && !pin) return false;
+  return verifyPassword(`pattern:${pattern.join("-")}|pin:${pin}`, cred.decoyPuzzleHash);
+}
+
+export function createDecoySessionToken(req: Request, trigger = "duress"): string {
+  const fp = getClientSecurityFingerprint(req);
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 8;
+  const body = Buffer.from(
+    JSON.stringify({
+      role: "decoy_admin",
+      trigger,
+      ua: fp.uaHash,
+      exp,
+    })
+  ).toString("base64url");
+  const sig = signInternalHmac(`decoy_sess:${body}`);
+  return `${body}.${sig}`;
+}
+
+export function verifyDecoySessionToken(req: Request, rawToken?: string | null): boolean {
+  try {
+    const parts = String(rawToken || "").trim().split(".");
+    if (parts.length !== 2) return false;
+    const [body, sig] = parts;
+    if (!verifyInternalHmac(`decoy_sess:${body}`, sig)) return false;
+    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as {
+      role?: string;
+      ua?: string;
+      exp?: number;
+    };
+    if (!parsed || parsed.role !== "decoy_admin" || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return false;
+    }
+    const fp = getClientSecurityFingerprint(req);
+    return Boolean(parsed.ua && timingSafeStringMatch(parsed.ua, fp.uaHash));
+  } catch {
+    return false;
+  }
+}
+
+export function createDecoyGateToken(req: Request, sessionVersion: number): string {
+  const fp = getClientSecurityFingerprint(req);
+  const exp = Math.floor(Date.now() / 1000) + 3 * 60;
+  const body = Buffer.from(
+    JSON.stringify({
+      gate: "unlocked",
+      sv: sessionVersion,
+      ua: fp.uaHash,
+      exp,
+    })
+  ).toString("base64url");
+  const sig = signInternalHmac(`decoy_gate:${body}`);
+  return `${body}.${sig}`;
+}
+
+export function verifyDecoyGateToken(
+  req: Request,
+  rawToken?: string | null,
+  expectedSessionVersion = 1
+): boolean {
+  try {
+    const parts = String(rawToken || "").trim().split(".");
+    if (parts.length !== 2) return false;
+    const [body, sig] = parts;
+    if (!verifyInternalHmac(`decoy_gate:${body}`, sig)) return false;
+    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as {
+      gate?: string;
+      sv?: number;
+      ua?: string;
+      exp?: number;
+    };
+    if (!parsed || parsed.gate !== "unlocked" || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return false;
+    }
+    if (parsed.sv !== expectedSessionVersion) return false;
+    const fp = getClientSecurityFingerprint(req);
+    return Boolean(parsed.ua && timingSafeStringMatch(parsed.ua, fp.uaHash));
+  } catch {
+    return false;
+  }
+}
+
+export function buildDecoySandboxDataset() {
+  const now = Date.now();
+  const days = ["Dush", "Sesh", "Chor", "Pay", "Jum", "Shan", "Yak"];
+  const revenueSeries = [1420000, 1890000, 1650000, 2340000, 2780000, 3420000, 2910000].map(
+    (rev, idx) => ({
+      day: days[idx],
+      revenue: rev,
+      orders: 7 + idx * 2,
+    })
+  );
+
+  return {
+    metrics: {
+      totalRevenue: 16410000,
+      todayRevenue: 2910000,
+      totalOrders: 142,
+      todayOrders: 19,
+      activeProducts: 24,
+      lowStockProducts: 2,
+      activePartners: 5,
+      pendingPayouts: 3840000,
+    },
+    revenueSeries,
+    orders: [
+      {
+        id: 4821,
+        orderCode: "SM-4821",
+        customerName: "Dilnoza Karimova",
+        phone: "+998 90 *** 14 22",
+        address: "Yunusobod t., 11-mavze, 24-uy",
+        itemsSummary: "Qulupnayli Napoleon (1.5 kg) x1",
+        totalAmount: 245000,
+        status: "delivering",
+        paymentMethod: "TolovGo",
+        paymentStatus: "paid",
+        courierName: "Azizbek R.",
+        createdAt: new Date(now - 28 * 60 * 1000).toISOString(),
+      },
+      {
+        id: 4820,
+        orderCode: "SM-4820",
+        customerName: "Javohir Tursunov",
+        phone: "+998 93 *** 88 05",
+        address: "Mirzo Ulug'bek t., Buyuk Ipak Yo'li 42",
+        itemsSummary: "Belgiya Shokoladli Medovik x1, Makaron to'plam x1",
+        totalAmount: 360000,
+        status: "preparing",
+        paymentMethod: "Payme",
+        paymentStatus: "paid",
+        courierName: "Sarvar K.",
+        createdAt: new Date(now - 54 * 60 * 1000).toISOString(),
+      },
+      {
+        id: 4819,
+        orderCode: "SM-4819",
+        customerName: "Madina Umarova",
+        phone: "+998 97 *** 31 90",
+        address: "Chilonzor t., 6-kvartal, 18-uy",
+        itemsSummary: "Pistali Malinali Bento Tort x2",
+        totalAmount: 290000,
+        status: "pending",
+        paymentMethod: "Naqd",
+        paymentStatus: "pending",
+        courierName: null,
+        createdAt: new Date(now - 95 * 60 * 1000).toISOString(),
+      },
+      {
+        id: 4818,
+        orderCode: "SM-4818",
+        customerName: "Otabek Alimov",
+        phone: "+998 99 *** 55 11",
+        address: "Yakkasaroy t., Shota Rustaveli 71",
+        itemsSummary: "Royal Red Velvet (2 kg) x1",
+        totalAmount: 420000,
+        status: "completed",
+        paymentMethod: "TolovGo",
+        paymentStatus: "paid",
+        courierName: "Azizbek R.",
+        createdAt: new Date(now - 4 * 60 * 60 * 1000).toISOString(),
+      },
+      {
+        id: 4817,
+        orderCode: "SM-4817",
+        customerName: "Sevara Xamidova",
+        phone: "+998 91 *** 72 40",
+        address: "Shayxontohur t., Labzak 12",
+        itemsSummary: "Klassik Tiramisu Porsiya x4",
+        totalAmount: 196000,
+        status: "completed",
+        paymentMethod: "Click",
+        paymentStatus: "paid",
+        courierName: "Behruz M.",
+        createdAt: new Date(now - 6 * 60 * 60 * 1000).toISOString(),
+      },
+    ],
+    products: [
+      {
+        id: 301,
+        name: "Qulupnayli Napoleon Klassik",
+        category: "Tortlar",
+        price: 245000,
+        stock: 14,
+        salesCount: 64,
+        seller: "Safia Lab Toshkent",
+        isActive: true,
+      },
+      {
+        id: 302,
+        name: "Belgiya Shokoladli Medovik",
+        category: "Tortlar",
+        price: 215000,
+        stock: 9,
+        salesCount: 51,
+        seller: "Bon! Patisserie",
+        isActive: true,
+      },
+      {
+        id: 303,
+        name: "Pistali Malinali Bento Tort",
+        category: "Bento Tortlar",
+        price: 145000,
+        stock: 3,
+        salesCount: 88,
+        seller: "Creme Studio",
+        isActive: true,
+      },
+      {
+        id: 304,
+        name: "Royal Red Velvet Bayram",
+        category: "Bayram Tortlari",
+        price: 420000,
+        stock: 6,
+        salesCount: 29,
+        seller: "La Tartine",
+        isActive: true,
+      },
+      {
+        id: 305,
+        name: "Fransuz Makaron To'plami (12 dona)",
+        category: "Pirojniylar",
+        price: 145000,
+        stock: 2,
+        salesCount: 73,
+        seller: "Bon! Patisserie",
+        isActive: true,
+      },
+      {
+        id: 306,
+        name: "Klassik Italyancha Tiramisu",
+        category: "Pirojniylar",
+        price: 49000,
+        stock: 18,
+        salesCount: 112,
+        seller: "Creme Studio",
+        isActive: true,
+      },
+    ],
+    restaurants: [
+      {
+        id: 11,
+        name: "Safia Lab Toshkent",
+        partnerCategory: "Restoran",
+        address: "Yunusobod t., Amir Temur 98",
+        rating: "4.9",
+        monthlySales: 5840000,
+        commissionPercent: 12,
+        isVerified: true,
+        isActive: true,
+      },
+      {
+        id: 12,
+        name: "Bon! Patisserie",
+        partnerCategory: "Pishiriqchi",
+        address: "Mirzo Ulug'bek t., Mustaqillik 52",
+        rating: "4.8",
+        monthlySales: 4320000,
+        commissionPercent: 12,
+        isVerified: true,
+        isActive: true,
+      },
+      {
+        id: 13,
+        name: "Creme Studio",
+        partnerCategory: "Sexchi",
+        address: "Chilonzor t., Bunyodkor 14",
+        rating: "4.9",
+        monthlySales: 3910000,
+        commissionPercent: 10,
+        isVerified: true,
+        isActive: true,
+      },
+    ],
+    customers: [
+      { id: 901, firstName: "Dilnoza Karimova", ordersCount: 9, totalSpent: 2140000, bonusCoins: 45000, role: "customer" },
+      { id: 902, firstName: "Javohir Tursunov", ordersCount: 6, totalSpent: 1580000, bonusCoins: 22000, role: "customer" },
+      { id: 903, firstName: "Madina Umarova", ordersCount: 12, totalSpent: 3490000, bonusCoins: 68000, role: "customer" },
+      { id: 904, firstName: "Otabek Alimov", ordersCount: 4, totalSpent: 980000, bonusCoins: 15000, role: "customer" },
+    ],
+    apiKeys: [
+      {
+        id: 81,
+        name: "SweetMarket Android Production",
+        bundleId: "uz.sweetmarket.app",
+        maskedKey: "sm_live_98a1••••••••44f0",
+        isActive: true,
+        rateLimitPerMinute: 180,
+      },
+      {
+        id: 82,
+        name: "Partner Courier Sync",
+        bundleId: "uz.sweetmarket.courier",
+        maskedKey: "sm_live_32c7••••••••91b2",
+        isActive: true,
+        rateLimitPerMinute: 120,
+      },
+    ],
+    auditLogs: [
+      {
+        id: 701,
+        actor: "Master Admin",
+        action: "order_status_updated",
+        details: "SM-4821 -> Yetkazilmoqda (Azizbek R.)",
+        createdAt: new Date(now - 25 * 60 * 1000).toISOString(),
+      },
+      {
+        id: 702,
+        actor: "System",
+        action: "backup_snapshot_ok",
+        details: "Neon kunlik zaxira nusxasi muvaffaqiyatli tekshirildi",
+        createdAt: new Date(now - 120 * 60 * 1000).toISOString(),
+      },
+      {
+        id: 703,
+        actor: "Master Admin",
+        action: "product_stock_sync",
+        details: "Pistali Malinali Bento Tort zaxirasi yangilandi",
+        createdAt: new Date(now - 210 * 60 * 1000).toISOString(),
+      },
+    ],
+  };
+}
+
 export async function getAdminSecurityStatusSnapshot() {
   const cred = await getCanonicalAdminCredential().catch(() => null);
   const passkeys = await getAdminPasskeySummaryList().catch(() => []);
@@ -1057,5 +1413,11 @@ export async function getAdminSecurityStatusSnapshot() {
     passkeys,
     totpEnabled: Boolean(cred?.isTotpEnabled && cred?.totpSecret),
     telegramConfigured: Boolean(isTelegramConfigured() && getEnvAdminTelegramIds().length > 0),
+    decoyMode: (cred?.decoyMode || "off") as DecoyEntryMode,
+    decoyPuzzleConfigured: Boolean(cred?.decoyPuzzleHash),
+    decoyPuzzleLength: Number(cred?.decoyPuzzleLength || 4),
+    decoyHasPin: Boolean(cred?.decoyHasPin),
+    decoyPasswordConfigured: Boolean(cred?.decoyPasswordHash),
+    decoyAlertEnabled: cred ? cred.decoyAlertEnabled !== false : true,
   };
 }

@@ -1078,8 +1078,8 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
     return { handled: true, action: "start" };
   }
 
-  // 2c-bis. Master Admin 1-second Security Kill-Switch commands (/panic, /unpanic, /sec_status)
-  if (/^\/(panic|unpanic|sec_status)(@\S+)?(\s|$)/i.test(text)) {
+  // 2c-bis. Master Admin 1-second Security Kill-Switch commands (/panic, /unpanic, /sec_status, /decoy_off)
+  if (/^\/(panic|unpanic|sec_status|decoy_off)(@\S+)?(\s|$)/i.test(text)) {
     const isMasterActor =
       isEnvAdminTelegramId(tgUser.id) ||
       (!user.isBlocked && user.role === "admin" && Boolean(user.isMasterAdmin));
@@ -1089,6 +1089,7 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
         triggerAdminPanicLockdown,
         unlockAdminPanic,
         getAdminSecurityStatusSnapshot,
+        ensureCanonicalAdminCredential,
       } = await import("./adminSecurity.ts");
 
       if (cmd === "/panic") {
@@ -1112,12 +1113,33 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
         return { handled: true, action: "adm_cmd_unpanic" };
       }
 
+      if (cmd === "/decoy_off") {
+        const cred = await ensureCanonicalAdminCredential();
+        if (cred) {
+          const { adminCredentials } = await import("../db/schema.ts");
+          const db = getDb();
+          await db
+            .update(adminCredentials)
+            .set({ decoyMode: "off", updatedAt: new Date() })
+            .where(eq(adminCredentials.id, cred.id));
+        }
+        await sendTelegramMessage(
+          chatId,
+          `🪤 <b>Soxta Panel (Decoy) rejimi o'chirildi!</b>\n\nEndi <code>/admin</code> sahifasi to'g'ridan-to'g'ri standart haqiqiy kirish oynasini ko'rsatadi.`,
+          { reply_markup: webAppMarkup }
+        );
+        return { handled: true, action: "adm_cmd_decoy_off" };
+      }
+
       if (cmd === "/sec_status") {
         const snap = await getAdminSecurityStatusSnapshot();
         await sendTelegramMessage(
           chatId,
           `🛡 <b>MASTER ADMIN QALQONI — HOLAT</b>\n\n` +
             `🚨 Panic rejim: <b>${snap.panicLocked ? "🔴 BLOKLANGAN" : "🟢 Faol / Ochiq"}</b>\n` +
+            `🪤 Soxta Panel (Decoy): <b>${escapeTelegramHtml(snap.decoyMode)}</b>${
+              snap.decoyPuzzleConfigured ? " (Jumboq sozlangan)" : ""
+            }\n` +
             `🔢 Sessiya versiyasi: <code>v${snap.sessionVersion}</code>\n` +
             `🔑 Passkey kalitlar: <b>${snap.passkeyCount} ta</b>\n` +
             `🔐 Authenticator 2FA: <b>${snap.totpEnabled ? "Yoqilgan" : "O'chiq"}</b>\n` +

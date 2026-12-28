@@ -79,6 +79,12 @@ export const adminCredentials = pgTable("admin_credentials", {
     .$type<AdminTrustedDeviceEntry[]>()
     .notNull()
     .default([]),
+  decoyMode: text("decoy_mode").notNull().default("off"), // off | duress_only | always_decoy
+  decoyPasswordHash: text("decoy_password_hash"),
+  decoyPuzzleHash: text("decoy_puzzle_hash"),
+  decoyPuzzleLength: integer("decoy_puzzle_length").notNull().default(4),
+  decoyHasPin: boolean("decoy_has_pin").notNull().default(false),
+  decoyAlertEnabled: boolean("decoy_alert_enabled").notNull().default(true),
   isMasterAdmin: boolean("is_master_admin").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

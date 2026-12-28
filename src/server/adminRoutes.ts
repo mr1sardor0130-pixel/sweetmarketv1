@@ -57,6 +57,8 @@ import {
 import {
   ADMIN_COOKIE_NAME,
   AuthenticatedRequest,
+  DECOY_COOKIE_NAME,
+  DECOY_GATE_COOKIE_NAME,
   USER_COOKIE_NAME,
   clearSessionCookie,
   createSessionToken,
@@ -65,6 +67,7 @@ import {
   hashPassword,
   isEnvAdminTelegramId,
   optionalAuth,
+  parseCookies,
   requireAdmin,
   setSessionCookie,
   timingSafeStringMatch,
@@ -102,6 +105,7 @@ import {
   markSecurityIncidentRead,
   reblockSecurityIncident,
   recordFailedAuthAttempt,
+  reportDecoyTrapActivity,
   unblockSecurityIncidentByIdOrIp,
 } from "../lib/intrusionDefense.ts";
 import {
@@ -146,7 +150,10 @@ import {
 } from "../lib/telegram.ts";
 import {
   base64UrlToUint8Array,
+  buildDecoySandboxDataset,
   consumeWebAuthnChallenge,
+  createDecoyGateToken,
+  createDecoySessionToken,
   createStepUpToken,
   enforceAdminStepUpFromReq,
   ensureCanonicalAdminCredential,
@@ -154,9 +161,11 @@ import {
   getAdminPasskeySummaryList,
   getAdminSecurityStatusSnapshot,
   getClientSecurityFingerprint,
+  hashDecoyPuzzleSecret,
   isIpAllowedByList,
   issueWebAuthnChallenge,
   mirrorAuditToImmutableChannel,
+  normalizePuzzlePattern,
   notifyMasterAdminLogin,
   removeTrustedAdminDevice,
   resolveWebAuthnConfig,
@@ -164,7 +173,11 @@ import {
   uint8ArrayToBase64Url,
   unlockAdminPanic,
   verifyAdminSecondFactorCode,
+  verifyDecoyGateToken,
+  verifyDecoyPuzzleAnswer,
+  verifyDecoySessionToken,
   writeAdminAuditLog,
+  type DecoyEntryMode,
   type IpBindingMode,
 } from "../lib/adminSecurity.ts";
 
@@ -505,6 +518,10 @@ export function createAdminRouter() {
       let loginAlertEnabled = true;
       let bindSessionToDevice = true;
       let bindSessionToIp: IpBindingMode = "subnet";
+      let decoyMode: DecoyEntryMode = "off";
+      let decoyPuzzleConfigured = false;
+      let decoyPuzzleLength = 4;
+      let decoyHasPin = false;
 
       if (db) {
         const cred = await getCanonicalAdminCredential(db);
@@ -522,6 +539,10 @@ export function createAdminRouter() {
           loginAlertEnabled = cred.loginAlertEnabled !== false;
           bindSessionToDevice = cred.bindSessionToDevice !== false;
           bindSessionToIp = (cred.bindSessionToIp || "subnet") as IpBindingMode;
+          decoyMode = (cred.decoyMode || "off") as DecoyEntryMode;
+          decoyPuzzleConfigured = Boolean(cred.decoyPuzzleHash);
+          decoyPuzzleLength = Number(cred.decoyPuzzleLength || 4);
+          decoyHasPin = Boolean(cred.decoyHasPin);
         }
       }
 
@@ -534,11 +555,54 @@ export function createAdminRouter() {
           (adminCookieEntry.payload.role === "admin" || adminCookieEntry.payload.role === "manager")
       );
 
+      const cookies = parseCookies(req);
+      const hasDecoySessionCookie = verifyDecoySessionToken(req, cookies[DECOY_COOKIE_NAME]);
+      const hasDecoyGateCookie = verifyDecoyGateToken(req, cookies[DECOY_GATE_COOKIE_NAME], sessionVersion);
+      const decoyActive =
+        !hasAdminSession &&
+        !panicLocked &&
+        (hasDecoySessionCookie || (decoyMode === "always_decoy" && decoyPuzzleConfigured && !hasDecoyGateCookie));
+
+      if (decoyActive) {
+        return res.json({
+          dbConnected: dbReady,
+          decoyActive: true,
+          decoyMode,
+          decoyPuzzleConfigured,
+          decoyPuzzleLength,
+          decoyHasPin,
+          envAdminIdConfigured: false,
+          envPasscodeActive: false,
+          hasClaimedCredential: true,
+          hasPasswordHash: true,
+          totpEnabled: false,
+          loginOtpEnabled: false,
+          loginOtpMethod: "totp",
+          telegramOtpAvailable: false,
+          hasAdminSession: false,
+          callerVerifiedAsAdmin: false,
+          callerIsMasterAdmin: false,
+          needsSetup: false,
+          panicLocked: false,
+          sessionVersion,
+          passkeyCount: 0,
+          stepUpRequired: true,
+          loginAlertEnabled: true,
+          bindSessionToDevice: true,
+          bindSessionToIp: "subnet",
+        });
+      }
+
       const caller = await resolveCallerAdminIdentity(req, db);
       const telegramRecipient = await resolveAdminTelegramRecipient(req, db);
 
       res.json({
         dbConnected: dbReady,
+        decoyActive: false,
+        decoyMode,
+        decoyPuzzleConfigured,
+        decoyPuzzleLength,
+        decoyHasPin,
         envAdminIdConfigured,
         envPasscodeActive: envPasscode.length > 0,
         hasClaimedCredential,
@@ -801,6 +865,27 @@ export function createAdminRouter() {
         });
       }
       const creds = canonicalCred ? [canonicalCred] : [];
+
+      // Check Duress / Trap password before validating real admin password
+      if (
+        canonicalCred &&
+        canonicalCred.decoyMode !== "off" &&
+        canonicalCred.decoyPasswordHash &&
+        verifyPassword(secretInput, canonicalCred.decoyPasswordHash)
+      ) {
+        const decoyToken = createDecoySessionToken(req, "duress_login");
+        setSessionCookie(res, DECOY_COOKIE_NAME, decoyToken, 60 * 60 * 8, req);
+        reportDecoyTrapActivity(req, {
+          trigger: "duress_login",
+          detail: "Qopqon (Duress) parol orqali admin panelga kirish aniqlandi — soxta panel ochildi",
+          targetAction: inputAdminId || "duress_login",
+          alertTelegram: canonicalCred.decoyAlertEnabled !== false,
+        }).catch(() => {});
+        return res.json({
+          decoyMode: true,
+          role: "decoy_admin",
+        });
+      }
 
       if (envPasscode) {
         if (!timingSafeStringMatch(secretInput, envPasscode)) {
@@ -1688,6 +1773,220 @@ export function createAdminRouter() {
       }
     }
   );
+
+  // =========================================================================
+  // Honeypot / Decoy Admin Panel & Secret Puzzle Gate (Public / Isolated)
+  // =========================================================================
+
+  function hasValidRealAdminCookie(req: AuthenticatedRequest, expectedSessionVersion: number): boolean {
+    const validPayloads = getAllValidAuthPayloads(req);
+    const adminEntry = validPayloads.find((v) => v.cookieName === ADMIN_COOKIE_NAME);
+    return Boolean(
+      adminEntry &&
+        adminEntry.payload.sv === expectedSessionVersion &&
+        (adminEntry.payload.role === "admin" || adminEntry.payload.role === "manager")
+    );
+  }
+
+  router.get("/decoy/bootstrap", optionalAuth, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      const db = dbReady ? getDb() : null;
+      const cred = db ? await getCanonicalAdminCredential(db) : null;
+      const sv = Number(cred?.sessionVersion || 1);
+      const isRealAdminPreview = hasValidRealAdminCookie(req, sv);
+      const cookies = parseCookies(req);
+      const hasDecoySession = verifyDecoySessionToken(req, cookies[DECOY_COOKIE_NAME]);
+      const isAlwaysDecoy =
+        cred?.decoyMode === "always_decoy" && Boolean(cred?.decoyPuzzleHash) && !cred?.panicLocked;
+
+      if (!hasDecoySession && !isAlwaysDecoy && !isRealAdminPreview) {
+        return res.status(403).json({ error: "Ruxsat berilmadi." });
+      }
+
+      if (!hasDecoySession && !isRealAdminPreview) {
+        setSessionCookie(
+          res,
+          DECOY_COOKIE_NAME,
+          createDecoySessionToken(req, "always_decoy"),
+          60 * 60 * 8,
+          req
+        );
+      }
+
+      if (!isRealAdminPreview) {
+        reportDecoyTrapActivity(req, {
+          trigger: "decoy_browse",
+          detail: "Kiruvchi soxta Admin CRM ish stolini ochdi",
+          targetAction: "decoy_bootstrap",
+          alertTelegram: cred?.decoyAlertEnabled !== false,
+        }).catch(() => {});
+      }
+
+      return res.json({
+        ok: true,
+        isPreview: isRealAdminPreview,
+        dataset: buildDecoySandboxDataset(),
+        puzzle: {
+          configured: Boolean(cred?.decoyPuzzleHash),
+          length: Number(cred?.decoyPuzzleLength || 4),
+          hasPin: Boolean(cred?.decoyHasPin),
+        },
+      });
+    } catch (error) {
+      console.error("Decoy bootstrap error:", error);
+      res.status(500).json({ error: "Panel ma'lumotlarini yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/decoy/action", optionalAuth, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      const db = dbReady ? getDb() : null;
+      const cred = db ? await getCanonicalAdminCredential(db) : null;
+      const sv = Number(cred?.sessionVersion || 1);
+      const isRealAdminPreview = hasValidRealAdminCookie(req, sv);
+      const cookies = parseCookies(req);
+      const hasDecoySession = verifyDecoySessionToken(req, cookies[DECOY_COOKIE_NAME]);
+      const isAlwaysDecoy =
+        cred?.decoyMode === "always_decoy" && Boolean(cred?.decoyPuzzleHash) && !cred?.panicLocked;
+
+      if (!hasDecoySession && !isAlwaysDecoy && !isRealAdminPreview) {
+        return res.status(403).json({ error: "Ruxsat berilmadi." });
+      }
+
+      const action =
+        typeof req.body?.action === "string"
+          ? req.body.action.trim().slice(0, 80)
+          : "view_section";
+      const target =
+        typeof req.body?.target === "string" ? req.body.target.trim().slice(0, 120) : "";
+
+      const sensitiveKeywords = [
+        "api_key",
+        "password",
+        "secret",
+        "oauth",
+        "payout",
+        "export",
+        "delete",
+        "role",
+        "settings",
+        "panic",
+      ];
+      const isSensitive = sensitiveKeywords.some((kw) => action.toLowerCase().includes(kw));
+
+      if (!isRealAdminPreview) {
+        reportDecoyTrapActivity(req, {
+          trigger: isSensitive ? "decoy_sensitive_mutation" : "decoy_mutation",
+          detail: `Soxta panelda amal: ${action}${target ? ` (${target})` : ""}`,
+          targetAction: `${action}${target ? `:${target}` : ""}`,
+          alertTelegram: cred?.decoyAlertEnabled !== false,
+        }).catch(() => {});
+      }
+
+      return res.json({
+        ok: true,
+        simulated: true,
+        message: "O'zgarishlar muvaffaqiyatli saqlandi.",
+      });
+    } catch (error) {
+      console.error("Decoy action error:", error);
+      res.status(500).json({ error: "Amalni bajarib bo'lmadi." });
+    }
+  });
+
+  router.post(
+    "/decoy/unlock",
+    adminLoginLimiter,
+    enforceAuthIpLockdown("admin_login"),
+    optionalAuth,
+    async (req: AuthenticatedRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+        if (!dbReady) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        const db = getDb();
+        const cred = await getCanonicalAdminCredential(db);
+        if (!cred) {
+          return res.status(404).json({ error: "Admin sozlamalari topilmadi." });
+        }
+        if (cred.panicLocked) {
+          return res.status(423).json({
+            error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+            panicLocked: true,
+          });
+        }
+
+        const fp = getClientSecurityFingerprint(req);
+        if (!isIpAllowedByList(fp.ip, cred.allowedAdminIps)) {
+          return res.status(403).json({
+            error: `Sizning IP manzilingiz (${fp.ip}) admin ruxsatlar ro'yxatida emas.`,
+          });
+        }
+
+        if (!cred.decoyPuzzleHash) {
+          return res.status(400).json({ error: "Jumboq qulfi hali sozlanmagan." });
+        }
+
+        const ok = verifyDecoyPuzzleAnswer(cred, req.body?.pattern, req.body?.pin);
+        if (!ok) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/decoy/unlock",
+            attemptedIdentifier: "decoy_puzzle",
+            reason: "Soxta panel jumboq kodi noto'g'ri kiritildi",
+          });
+          if (strike.locked) {
+            return res.status(429).json({
+              error: "Xavfsizlik himoyasi: 5 marta xato urinish sababli IP bloklandi!",
+              securityLockdown: true,
+              incident: strike.incident,
+            });
+          }
+          return res.status(401).json({
+            error: `Sinxronizatsiya kodi noto'g'ri. (${strike.remainingAttempts} ta urinish qoldi)`,
+            remainingAttempts: strike.remainingAttempts,
+          });
+        }
+
+        await clearAuthAttemptCounter(req, "admin_login");
+        clearSessionCookie(res, DECOY_COOKIE_NAME, req);
+        const sv = Number(cred.sessionVersion || 1);
+        const gateToken = createDecoyGateToken(req, sv);
+        setSessionCookie(res, DECOY_GATE_COOKIE_NAME, gateToken, 180, req);
+
+        await logAudit(
+          "Master Admin Gate",
+          "decoy_puzzle_unlocked",
+          "admin_security",
+          cred.id,
+          "Yashirin jumboq to'g'ri terildi — haqiqiy kirish oynasi ochildi",
+          fp.ip,
+          true
+        );
+
+        return res.json({
+          ok: true,
+          unlocked: true,
+        });
+      } catch (error) {
+        console.error("Decoy unlock error:", error);
+        res.status(500).json({ error: "Tekshiruvda xatolik yuz berdi." });
+      }
+    }
+  );
+
+  router.post("/decoy/exit", (req, res) => {
+    setNoStoreHeaders(res);
+    clearSessionCookie(res, DECOY_COOKIE_NAME, req);
+    clearSessionCookie(res, DECOY_GATE_COOKIE_NAME, req);
+    res.json({ ok: true });
+  });
 
   // Protect all following routes
   router.use(requireAdmin);
@@ -2892,6 +3191,140 @@ export function createAdminRouter() {
     } catch (error) {
       console.error("Admin panic lockdown error:", error);
       res.status(500).json({ error: "Panic rejimini yoqib bo'lmadi." });
+    }
+  });
+
+  // Configure Honeypot / Decoy Admin Panel & Server-Verified Puzzle Gate (Master Admin + Step-Up)
+  router.post("/security-policy/decoy/configure", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin Soxta Panel sozlamalarini o'zgartira oladi." });
+      }
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Neon bazasi ulanmagan." });
+      }
+
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+
+      await ensureDatabaseReady();
+      const cred = await ensureCanonicalAdminCredential();
+      if (!cred) {
+        return res.status(500).json({ error: "Admin profili topilmadi." });
+      }
+
+      const rawMode = String(req.body?.decoyMode || cred.decoyMode || "off").trim();
+      if (!["off", "duress_only", "always_decoy"].includes(rawMode)) {
+        return res.status(400).json({ error: "Noto'g'ri decoyMode qiymati." });
+      }
+      const nextMode = rawMode as DecoyEntryMode;
+
+      const hasNewPatternInput = Array.isArray(req.body?.pattern) && req.body.pattern.length > 0;
+      const normalizedPattern = hasNewPatternInput ? normalizePuzzlePattern(req.body.pattern) : null;
+      if (hasNewPatternInput && !normalizedPattern) {
+        return res.status(400).json({
+          error: "Jumboq uchun 3x3 jadvaldan kamida 4 ta takrorlanmas katakni tanlang.",
+        });
+      }
+
+      const rawPin = typeof req.body?.pin === "string" ? req.body.pin.trim() : "";
+      const clearPin = req.body?.clearPin === true;
+      if (rawPin && (rawPin.length < 4 || rawPin.length > 24)) {
+        return res.status(400).json({
+          error: "Qo'shimcha jumboq PIN kodi 4 tadan 24 tagacha belgidan iborat bo'lishi kerak.",
+        });
+      }
+      if ((rawPin || clearPin) && !normalizedPattern) {
+        return res.status(400).json({
+          error: "PIN kodni o'rnatish yoki o'chirish uchun 3x3 jumboq kataklarini qayta tanlang.",
+        });
+      }
+
+      let nextPuzzleHash = cred.decoyPuzzleHash;
+      let nextPuzzleLength = Number(cred.decoyPuzzleLength || 4);
+      let nextHasPin = Boolean(cred.decoyHasPin);
+
+      if (normalizedPattern) {
+        const effectivePin = clearPin ? "" : rawPin;
+        nextPuzzleHash = hashDecoyPuzzleSecret(normalizedPattern, effectivePin);
+        nextPuzzleLength = normalizedPattern.length;
+        nextHasPin = effectivePin.length > 0;
+      }
+
+      if (nextMode === "always_decoy" && !nextPuzzleHash) {
+        return res.status(400).json({
+          error: "Doimiy niqob (Always Decoy) rejimini yoqishdan oldin 3x3 jumboq kataklarini tanlang.",
+        });
+      }
+
+      const rawDecoyPw = typeof req.body?.decoyPassword === "string" ? req.body.decoyPassword.trim() : "";
+      const clearDecoyPw = req.body?.clearDecoyPassword === true;
+      let nextDecoyPasswordHash = cred.decoyPasswordHash;
+
+      if (clearDecoyPw) {
+        nextDecoyPasswordHash = null;
+      } else if (rawDecoyPw) {
+        if (rawDecoyPw.length < 6 || rawDecoyPw.length > 128) {
+          return res.status(400).json({
+            error: "Qopqon (Duress) paroli kamida 6 ta belgidan iborat bo'lishi kerak.",
+          });
+        }
+        const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+        if (
+          (envPasscode && timingSafeStringMatch(rawDecoyPw, envPasscode)) ||
+          (cred.passwordHash && verifyPassword(rawDecoyPw, cred.passwordHash))
+        ) {
+          return res.status(400).json({
+            error: "Qopqon paroli haqiqiy admin paroli bilan bir xil bo'lishi mumkin emas.",
+          });
+        }
+        nextDecoyPasswordHash = hashPassword(rawDecoyPw);
+      }
+
+      const nextAlertEnabled =
+        typeof req.body?.decoyAlertEnabled === "boolean"
+          ? req.body.decoyAlertEnabled
+          : cred.decoyAlertEnabled !== false;
+
+      const db = getDb();
+      await db
+        .update(adminCredentials)
+        .set({
+          decoyMode: nextMode,
+          decoyPuzzleHash: nextPuzzleHash,
+          decoyPuzzleLength: nextPuzzleLength,
+          decoyHasPin: nextHasPin,
+          decoyPasswordHash: nextDecoyPasswordHash,
+          decoyAlertEnabled: nextAlertEnabled,
+          updatedAt: new Date(),
+        })
+        .where(eq(adminCredentials.id, cred.id));
+
+      const fp = getClientSecurityFingerprint(req);
+      await logAudit(
+        "Master Admin",
+        "decoy_policy_updated",
+        "admin_security",
+        cred.id,
+        `Soxta Panel rejimi: ${nextMode}, Jumboq: ${nextPuzzleHash ? `${nextPuzzleLength} katak` : "yo'q"}, Qopqon parol: ${nextDecoyPasswordHash ? "faol" : "yo'q"}`,
+        fp.ip,
+        true
+      );
+
+      res.json({
+        ok: true,
+        policy: await getAdminSecurityStatusSnapshot(),
+      });
+    } catch (error) {
+      console.error("Decoy policy configure error:", error);
+      res.status(500).json({ error: "Soxta Panel sozlamalarini saqlab bo'lmadi." });
     }
   });
 

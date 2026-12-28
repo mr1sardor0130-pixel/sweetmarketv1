@@ -1021,4 +1021,135 @@ export async function reportSessionHijackAttempt(
   }
 }
 
+const decoyAlertCooldownMap = new Map<string, number>();
+
+export async function reportDecoyTrapActivity(
+  req: Request,
+  opts: {
+    trigger: "duress_login" | "decoy_browse" | "decoy_mutation" | "decoy_sensitive_mutation";
+    detail: string;
+    targetAction?: string;
+    alertTelegram?: boolean;
+  }
+): Promise<void> {
+  const ip = normalizeClientIp(req);
+  const userAgent = safeHeaderStr(req.get("user-agent") || "Noma'lum qurilma", 240);
+  const now = Date.now();
+
+  const geo = await resolveRequestGeoTelemetry(req, ip).catch(() => ({
+    country: "Noma'lum",
+    region: "Noma'lum",
+    city: "Aniqlanmagan",
+    isp: "Aniqlanmagan",
+    timezone: "Asia/Tashkent",
+    coordinates: null,
+  }));
+
+  const incidentCode = `SM-DEC-${String(now).slice(-5)}-${crypto
+    .randomBytes(2)
+    .toString("hex")
+    .toUpperCase()}`;
+  const forensicHash = crypto
+    .createHash("sha256")
+    .update(`${incidentCode}|${ip}|${opts.trigger}|${opts.targetAction || ""}|${now}`)
+    .digest("hex")
+    .slice(0, 24);
+
+  const isHighPriority =
+    opts.trigger === "duress_login" || opts.trigger === "decoy_sensitive_mutation";
+
+  if (isDatabaseConfigured()) {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      await db.insert(securityIncidents).values({
+        incidentCode,
+        ipAddress: ip,
+        country: geo.country,
+        region: geo.region,
+        city: geo.city,
+        isp: geo.isp,
+        timezone: geo.timezone,
+        userAgent,
+        targetSurface: "admin_decoy_honeypot",
+        targetEndpoint: safeHeaderStr(req.originalUrl || req.path || "/api/admin/decoy", 120),
+        attemptedIdentifier: safeHeaderStr(opts.targetAction || opts.trigger, 120),
+        attemptsCount: 1,
+        severity: isHighPriority ? "high" : "medium",
+        status: "detected",
+        isReadByAdmin: false,
+        evidenceJson: {
+          coordinates: geo.coordinates,
+          watchlistStatus: "SOXTA PANEL QOPQONIDA KUZATILMOQDA (HAQIQIY BAZAGA TEGMADI)",
+          actionsTaken: [
+            "Kiruvchi soxta (Decoy) muhitga yo'naltirildi — haqiqiy ma'lumotlar ko'rsatilmadi",
+            opts.detail,
+          ],
+          forensicHash,
+          reason: opts.trigger,
+          method: req.method,
+        },
+        blockedUntil: new Date(now),
+      });
+
+      if (isHighPriority) {
+        await db.insert(auditLogs).values({
+          actor: `Qopqon Tizimi (${ip})`,
+          action: "decoy_honeypot_activity",
+          entityType: "security_incidents",
+          entityId: incidentCode,
+          details: `${incidentCode}: ${ip} (${geo.city}) — ${opts.detail}`,
+        });
+      }
+    } catch (err) {
+      console.error("Failed to record decoy trap activity:", err);
+    }
+  }
+
+  if (opts.alertTelegram !== false && isTelegramConfigured()) {
+    const cooldownKey = `${ip}:${opts.trigger}`;
+    const lastSent = decoyAlertCooldownMap.get(cooldownKey) || 0;
+    const minIntervalMs = isHighPriority ? 15_000 : 120_000;
+    if (now - lastSent < minIntervalMs) return;
+    decoyAlertCooldownMap.set(cooldownKey, now);
+    if (decoyAlertCooldownMap.size > 400) {
+      const oldestKey = decoyAlertCooldownMap.keys().next().value;
+      if (oldestKey) decoyAlertCooldownMap.delete(oldestKey);
+    }
+
+    const adminIds = getEnvAdminTelegramIds();
+    const timeText = new Date(now).toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" });
+    const headline =
+      opts.trigger === "duress_login"
+        ? "🪤 <b>QOPQON PAROL ORQALI KIRILDI (SOXTA PANEL)!</b>"
+        : opts.trigger === "decoy_sensitive_mutation"
+        ? "🕵️ <b>SOXTA PANELDA SHUBHALI HARAKAT!</b>"
+        : "👀 <b>SOXTA PANELGA KIRISH QAYD ETILDI</b>";
+
+    const msg =
+      `${headline}\n\n` +
+      `📄 Kod: <code>${escapeTelegramHtml(incidentCode)}</code>\n` +
+      `⚡ Harakat: <b>${escapeTelegramHtml(opts.detail)}</b>\n` +
+      `🌐 IP: <code>${escapeTelegramHtml(ip)}</code> (${escapeTelegramHtml(geo.city)})\n` +
+      `📱 Qurilma: <code>${escapeTelegramHtml(userAgent.slice(0, 110))}</code>\n` +
+      `🕒 Vaqt: ${escapeTelegramHtml(timeText)}\n\n` +
+      `✅ <i>Haqiqiy ma'lumotlar xavfsiz — kiruvchi faqat soxta CRM ma'lumotlarini ko'rmoqda.</i>`;
+
+    for (const adminId of adminIds) {
+      sendTelegramMessage(adminId, msg, {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: "🚨 Favqulodda Panic (/panic)",
+                callback_data: "adm_panic_kill",
+              },
+            ],
+          ],
+        },
+      }).catch(() => {});
+    }
+  }
+}
+
 
