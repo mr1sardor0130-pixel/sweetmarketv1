@@ -1,4 +1,4 @@
-import type { Router, Response } from "express";
+import type { Express, Request, Response, Router } from "express";
 import { and, desc, eq } from "drizzle-orm";
 import {
   ensureDatabaseReady,
@@ -23,13 +23,17 @@ import {
   users,
 } from "../db/schema.ts";
 import type { AuthenticatedRequest } from "../lib/auth.ts";
-import { isSafeExternalHttpsUrl, setNoStoreHeaders } from "../lib/security.ts";
+import { deleteBlobByUrl, isBlobConfigured, uploadImageToBlob } from "../lib/blob.ts";
+import { createRateLimiter, isSafeExternalHttpsUrl, setNoStoreHeaders } from "../lib/security.ts";
 import { getTelegramBotUsername } from "../lib/telegramHelpers.ts";
 import type {
   PitchCanvasElement,
+  PitchDeckContact,
+  PitchDeckPublishInfo,
   PitchDeckSnapshot,
   PitchMarketSizing,
   PitchMarketTier,
+  PitchPublishMode,
   PitchSlide,
   PitchSlideLayout,
   PitchSlideTheme,
@@ -60,6 +64,90 @@ const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 
 let pitchTableReady = false;
 
+const EMPTY_PUBLISH_INFO: PitchDeckPublishInfo = {
+  isPublished: false,
+  publishMode: "slides",
+  publishedTitle: null,
+  publishedPdfUrl: null,
+  publishedPdfName: null,
+  allowDownload: true,
+  showNotes: false,
+  publishedAt: null,
+  publishedBy: null,
+  publicViews: 0,
+  publicPath: "/pitch",
+};
+
+const PUBLIC_PITCH_FALLBACK_CONTACT: PitchDeckContact = {
+  websiteUrl: "https://www.sweetmarket.uz",
+  partnerUrl: "https://seller.sweetmarket.uz",
+  cabinetUrl: "https://my.sweetmarket.uz",
+  companyName: "Wentric",
+  founderName: "Sardor Tuyg'unov",
+  phone: "+998 71 200 45 45",
+  email: "mr1sardor0130@gmail.com",
+  telegramHandle: "@sweetmarket_uz",
+  telegramUrl: "https://t.me/sweetmarket_uz",
+  instagramUrl: "",
+  address: "Toshkent, O'zbekiston",
+  workingHours: "Har kuni 08:00 – 23:00",
+};
+
+function sanitizePublishMode(val: unknown): PitchPublishMode {
+  return val === "pdf" ? "pdf" : "slides";
+}
+
+function sanitizeContactForPublic(raw: any): PitchDeckContact {
+  if (!raw || typeof raw !== "object") return PUBLIC_PITCH_FALLBACK_CONTACT;
+  const pickUrl = (v: unknown, fb: string) =>
+    typeof v === "string" && isSafeExternalHttpsUrl(v.trim()) ? v.trim() : fb;
+  return {
+    websiteUrl: pickUrl(raw.websiteUrl, PUBLIC_PITCH_FALLBACK_CONTACT.websiteUrl),
+    partnerUrl: pickUrl(raw.partnerUrl, PUBLIC_PITCH_FALLBACK_CONTACT.partnerUrl),
+    cabinetUrl: pickUrl(raw.cabinetUrl, PUBLIC_PITCH_FALLBACK_CONTACT.cabinetUrl),
+    companyName: clampStr(raw.companyName, 80, PUBLIC_PITCH_FALLBACK_CONTACT.companyName),
+    founderName: clampStr(raw.founderName, 80, PUBLIC_PITCH_FALLBACK_CONTACT.founderName),
+    phone: clampStr(raw.phone, 40, PUBLIC_PITCH_FALLBACK_CONTACT.phone),
+    email: clampStr(raw.email, 100, PUBLIC_PITCH_FALLBACK_CONTACT.email),
+    telegramHandle: clampStr(raw.telegramHandle, 60, PUBLIC_PITCH_FALLBACK_CONTACT.telegramHandle),
+    telegramUrl: pickUrl(raw.telegramUrl, PUBLIC_PITCH_FALLBACK_CONTACT.telegramUrl),
+    instagramUrl:
+      typeof raw.instagramUrl === "string" && isSafeExternalHttpsUrl(raw.instagramUrl.trim())
+        ? raw.instagramUrl.trim()
+        : "",
+    address: clampStr(raw.address, 140, PUBLIC_PITCH_FALLBACK_CONTACT.address),
+    workingHours: clampStr(raw.workingHours, 80, PUBLIC_PITCH_FALLBACK_CONTACT.workingHours),
+  };
+}
+
+function mapPublishInfo(row: any): PitchDeckPublishInfo {
+  if (!row) return { ...EMPTY_PUBLISH_INFO };
+  const pdfUrlRaw = typeof row.published_pdf_url === "string" ? row.published_pdf_url.trim() : "";
+  const safePdfUrl = pdfUrlRaw && isSafeExternalHttpsUrl(pdfUrlRaw) ? pdfUrlRaw : null;
+  return {
+    isPublished: Boolean(row.is_published),
+    publishMode: sanitizePublishMode(row.publish_mode),
+    publishedTitle: row.published_title ? clampStr(row.published_title, 140) : null,
+    publishedPdfUrl: safePdfUrl,
+    publishedPdfName: row.published_pdf_name ? clampStr(row.published_pdf_name, 140) : null,
+    allowDownload: row.allow_download === undefined ? true : Boolean(row.allow_download),
+    showNotes: Boolean(row.show_notes),
+    publishedAt: row.published_at ? new Date(row.published_at).toISOString() : null,
+    publishedBy: row.published_by ? String(row.published_by) : null,
+    publicViews: Number(row.public_views || 0) || 0,
+    publicPath: "/pitch",
+  };
+}
+
+function isManagedBlobUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname.endsWith(".public.blob.vercel-storage.com");
+  } catch {
+    return false;
+  }
+}
+
 async function ensurePitchDeckTable(): Promise<void> {
   if (pitchTableReady) return;
   const sqlClient = getSqlClient();
@@ -73,6 +161,19 @@ async function ensurePitchDeckTable(): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS publish_mode TEXT NOT NULL DEFAULT 'slides'`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS published_title TEXT`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS published_slides_json JSONB`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS published_pdf_url TEXT`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS published_pdf_name TEXT`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS published_contact_json JSONB`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS published_store_name TEXT`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS allow_download BOOLEAN NOT NULL DEFAULT TRUE`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS show_notes BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS published_by TEXT`;
+  await sqlClient`ALTER TABLE admin_pitch_decks ADD COLUMN IF NOT EXISTS public_views INTEGER NOT NULL DEFAULT 0`;
   pitchTableReady = true;
 }
 
@@ -567,25 +668,43 @@ export function registerPitchDeckAdminRoutes(router: Router): void {
         updatedAt: string | null;
         updatedBy: string | null;
       } | null = null;
+      let publishInfo: PitchDeckPublishInfo = { ...EMPTY_PUBLISH_INFO };
 
       try {
         const sqlClient = getSqlClient();
         if (sqlClient) {
           const rows = await sqlClient`
-            SELECT title, slides_json, updated_by, updated_at
+            SELECT
+              title,
+              slides_json,
+              updated_by,
+              updated_at,
+              is_published,
+              publish_mode,
+              published_title,
+              published_pdf_url,
+              published_pdf_name,
+              allow_download,
+              show_notes,
+              published_at,
+              published_by,
+              public_views
             FROM admin_pitch_decks
             WHERE id = 'default'
             LIMIT 1
           `;
-          if (rows[0] && Array.isArray(rows[0].slides_json) && rows[0].slides_json.length > 0) {
-            const sanitized = sanitizeSlidesPayload(rows[0].slides_json);
-            if (sanitized) {
-              savedDeck = {
-                title: clampStr(rows[0].title, 140, `${snapshot.storeName} — Loyiha Taqdimoti`),
-                slides: sanitized,
-                updatedAt: rows[0].updated_at ? new Date(rows[0].updated_at).toISOString() : null,
-                updatedBy: rows[0].updated_by ? String(rows[0].updated_by) : null,
-              };
+          if (rows[0]) {
+            publishInfo = mapPublishInfo(rows[0]);
+            if (Array.isArray(rows[0].slides_json) && rows[0].slides_json.length > 0) {
+              const sanitized = sanitizeSlidesPayload(rows[0].slides_json);
+              if (sanitized) {
+                savedDeck = {
+                  title: clampStr(rows[0].title, 140, `${snapshot.storeName} — Loyiha Taqdimoti`),
+                  slides: sanitized,
+                  updatedAt: rows[0].updated_at ? new Date(rows[0].updated_at).toISOString() : null,
+                  updatedBy: rows[0].updated_by ? String(rows[0].updated_by) : null,
+                };
+              }
             }
           }
         }
@@ -601,6 +720,7 @@ export function registerPitchDeckAdminRoutes(router: Router): void {
           updatedAt: savedDeck?.updatedAt || null,
           updatedBy: savedDeck?.updatedBy || null,
           isCustomSaved: Boolean(savedDeck),
+          publish: publishInfo,
         },
       });
     } catch (error) {
@@ -658,6 +778,234 @@ export function registerPitchDeckAdminRoutes(router: Router): void {
     }
   });
 
+  router.post("/pitch-deck/upload-pdf", async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      if (!isBlobConfigured()) {
+        return res.status(503).json({
+          error: "Vercel Blob (BLOB_READ_WRITE_TOKEN) sozlanmagan. Hozircha interaktiv slaydlar rejimidan foydalaning.",
+        });
+      }
+      const dataBase64 = typeof req.body?.dataBase64 === "string" ? req.body.dataBase64.trim() : "";
+      const filename = clampStr(req.body?.filename, 120, "sweetmarket_pitch_deck.pdf");
+      if (!dataBase64) {
+        return res.status(400).json({ error: "PDF fayl ma'lumoti bo'sh." });
+      }
+
+      const uploaded = await uploadImageToBlob({
+        dataBase64,
+        contentType: "application/pdf",
+        originalName: filename,
+        purpose: "general",
+      });
+
+      res.json({
+        ok: true,
+        url: uploaded.url,
+        filename: filename.toLowerCase().endsWith(".pdf") ? filename : `${filename}.pdf`,
+        sizeBytes: uploaded.sizeBytes,
+      });
+    } catch (error: any) {
+      console.error("Admin pitch deck PDF upload error:", error);
+      const msg =
+        typeof error?.message === "string" && error.message.length > 0
+          ? error.message
+          : "PDF faylni yuklab bo'lmadi.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  router.post("/pitch-deck/publish", async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensurePitchDeckTable();
+
+      const sqlClient = getSqlClient();
+      if (!sqlClient) {
+        return res.status(503).json({ error: "SQL ulanishi mavjud emas." });
+      }
+
+      const mode = sanitizePublishMode(req.body?.mode);
+      const allowDownload =
+        req.body?.allowDownload === undefined ? true : Boolean(req.body.allowDownload);
+      const showNotes = Boolean(req.body?.showNotes);
+      const publishedBy =
+        req.auth?.telegramId || String(req.auth?.userId || "admin");
+
+      const existingRows = await sqlClient`
+        SELECT title, slides_json, published_pdf_url, published_pdf_name
+        FROM admin_pitch_decks
+        WHERE id = 'default'
+        LIMIT 1
+      `;
+      const existing = existingRows[0] || null;
+
+      const snapshot = await buildPitchDeckSnapshot();
+      const publishedTitle = clampStr(
+        req.body?.title,
+        140,
+        existing?.title ? String(existing.title) : `${snapshot.storeName} — Pitch Deck`
+      );
+      const contactJson = JSON.stringify(sanitizeContactForPublic(snapshot.contact));
+      const storeName = clampStr(snapshot.storeName, 80, "SweetMarket");
+
+      if (mode === "pdf") {
+        const rawPdfUrl = typeof req.body?.pdfUrl === "string" ? req.body.pdfUrl.trim() : "";
+        const candidateUrl = rawPdfUrl || String(existing?.published_pdf_url || "").trim();
+        if (!candidateUrl || !isSafeExternalHttpsUrl(candidateUrl)) {
+          return res.status(400).json({
+            error: "Nashr qilish uchun avval PDF faylni yuklang yoki xavfsiz HTTPS havola kiriting.",
+          });
+        }
+        const pdfName = clampStr(
+          req.body?.pdfName,
+          140,
+          existing?.published_pdf_name
+            ? String(existing.published_pdf_name)
+            : "SweetMarket_Pitch_Deck.pdf"
+        );
+
+        const prevPdfUrl = String(existing?.published_pdf_url || "").trim();
+        const fallbackDraftSlides = existing?.slides_json
+          ? JSON.stringify(existing.slides_json)
+          : JSON.stringify([]);
+
+        const updatedRows = await sqlClient`
+          INSERT INTO admin_pitch_decks (
+            id, title, slides_json, updated_by, updated_at,
+            is_published, publish_mode, published_title, published_pdf_url, published_pdf_name,
+            published_contact_json, published_store_name, allow_download, show_notes,
+            published_at, published_by
+          )
+          VALUES (
+            'default', ${publishedTitle}, ${fallbackDraftSlides}::jsonb, ${publishedBy}, NOW(),
+            TRUE, 'pdf', ${publishedTitle}, ${candidateUrl}, ${pdfName},
+            ${contactJson}::jsonb, ${storeName}, ${allowDownload}, FALSE,
+            NOW(), ${publishedBy}
+          )
+          ON CONFLICT (id)
+          DO UPDATE SET
+            is_published = TRUE,
+            publish_mode = 'pdf',
+            published_title = EXCLUDED.published_title,
+            published_pdf_url = EXCLUDED.published_pdf_url,
+            published_pdf_name = EXCLUDED.published_pdf_name,
+            published_contact_json = EXCLUDED.published_contact_json,
+            published_store_name = EXCLUDED.published_store_name,
+            allow_download = EXCLUDED.allow_download,
+            show_notes = FALSE,
+            published_at = NOW(),
+            published_by = EXCLUDED.published_by
+          RETURNING
+            is_published, publish_mode, published_title, published_pdf_url, published_pdf_name,
+            allow_download, show_notes, published_at, published_by, public_views
+        `;
+
+        if (prevPdfUrl && prevPdfUrl !== candidateUrl && isManagedBlobUrl(prevPdfUrl)) {
+          await deleteBlobByUrl(prevPdfUrl).catch(() => {});
+        }
+
+        return res.json({
+          ok: true,
+          publish: mapPublishInfo(updatedRows[0]),
+        });
+      }
+
+      // mode === "slides"
+      const inputSlides = req.body?.slides ?? existing?.slides_json;
+      const sanitizedSlides = sanitizeSlidesPayload(inputSlides);
+      if (!sanitizedSlides) {
+        return res.status(400).json({
+          error: "Slaydlar ro'yxati topilmadi. Avval slaydlarni saqlang yoki yangilang.",
+        });
+      }
+
+      // Strip private speaker notes from the frozen public snapshot unless explicitly enabled
+      const publicSlides = sanitizedSlides.map((s) => ({
+        ...s,
+        notes: showNotes ? s.notes : "",
+      }));
+      const publishedSlidesJson = JSON.stringify(publicSlides);
+      const draftSlidesJson = JSON.stringify(sanitizedSlides);
+
+      const updatedRows = await sqlClient`
+        INSERT INTO admin_pitch_decks (
+          id, title, slides_json, updated_by, updated_at,
+          is_published, publish_mode, published_title, published_slides_json,
+          published_contact_json, published_store_name, allow_download, show_notes,
+          published_at, published_by
+        )
+        VALUES (
+          'default', ${publishedTitle}, ${draftSlidesJson}::jsonb, ${publishedBy}, NOW(),
+          TRUE, 'slides', ${publishedTitle}, ${publishedSlidesJson}::jsonb,
+          ${contactJson}::jsonb, ${storeName}, ${allowDownload}, ${showNotes},
+          NOW(), ${publishedBy}
+        )
+        ON CONFLICT (id)
+        DO UPDATE SET
+          title = EXCLUDED.title,
+          slides_json = EXCLUDED.slides_json,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = NOW(),
+          is_published = TRUE,
+          publish_mode = 'slides',
+          published_title = EXCLUDED.published_title,
+          published_slides_json = EXCLUDED.published_slides_json,
+          published_contact_json = EXCLUDED.published_contact_json,
+          published_store_name = EXCLUDED.published_store_name,
+          allow_download = EXCLUDED.allow_download,
+          show_notes = EXCLUDED.show_notes,
+          published_at = NOW(),
+          published_by = EXCLUDED.published_by
+        RETURNING
+          is_published, publish_mode, published_title, published_pdf_url, published_pdf_name,
+          allow_download, show_notes, published_at, published_by, public_views
+      `;
+
+      return res.json({
+        ok: true,
+        publish: mapPublishInfo(updatedRows[0]),
+      });
+    } catch (error) {
+      console.error("Admin pitch deck publish error:", error);
+      res.status(500).json({ error: "Taqdimotni nashr qilib bo'lmadi." });
+    }
+  });
+
+  router.post("/pitch-deck/unpublish", async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensurePitchDeckTable();
+      const sqlClient = getSqlClient();
+      if (!sqlClient) {
+        return res.status(503).json({ error: "SQL ulanishi mavjud emas." });
+      }
+      const rows = await sqlClient`
+        UPDATE admin_pitch_decks
+        SET is_published = FALSE
+        WHERE id = 'default'
+        RETURNING
+          is_published, publish_mode, published_title, published_pdf_url, published_pdf_name,
+          allow_download, show_notes, published_at, published_by, public_views
+      `;
+      res.json({
+        ok: true,
+        publish: rows[0] ? mapPublishInfo(rows[0]) : { ...EMPTY_PUBLISH_INFO },
+      });
+    } catch (error) {
+      console.error("Admin pitch deck unpublish error:", error);
+      res.status(500).json({ error: "Taqdimotni nashrdan olib bo'lmadi." });
+    }
+  });
+
   router.delete("/pitch-deck", async (_req: AuthenticatedRequest, res: Response) => {
     try {
       setNoStoreHeaders(res);
@@ -668,12 +1016,129 @@ export function registerPitchDeckAdminRoutes(router: Router): void {
       await ensurePitchDeckTable();
       const sqlClient = getSqlClient();
       if (sqlClient) {
-        await sqlClient`DELETE FROM admin_pitch_decks WHERE id = 'default'`;
+        // Reset only the draft deck so a live published /pitch link is not taken down by accident
+        await sqlClient`
+          UPDATE admin_pitch_decks
+          SET slides_json = '[]'::jsonb, updated_at = NOW()
+          WHERE id = 'default'
+        `;
       }
       res.json({ ok: true });
     } catch (error) {
       console.error("Admin pitch deck reset error:", error);
       res.status(500).json({ error: "Taqdimotni tiklab bo'lmadi." });
+    }
+  });
+}
+
+export function registerPitchDeckPublicRoutes(app: Express): void {
+  const publicPitchLimiter = createRateLimiter({
+    name: "public_pitch_view",
+    windowMs: 60 * 1000,
+    maxRequests: 60,
+    message: "So'rovlar juda ko'p. Birozdan so'ng qayta urinib ko'ring.",
+  });
+
+  app.get("/api/pitch-deck/public", publicPitchLimiter, async (_req: Request, res: Response) => {
+    try {
+      setNoStoreHeaders(res);
+      const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
+      if (!dbReady) {
+        return res.status(404).json({ error: "Taqdimot hali nashr qilinmagan." });
+      }
+      await ensurePitchDeckTable();
+      const sqlClient = getSqlClient();
+      if (!sqlClient) {
+        return res.status(404).json({ error: "Taqdimot hali nashr qilinmagan." });
+      }
+
+      const rows = await sqlClient`
+        SELECT
+          is_published,
+          publish_mode,
+          published_title,
+          published_slides_json,
+          published_pdf_url,
+          published_pdf_name,
+          published_contact_json,
+          published_store_name,
+          allow_download,
+          show_notes,
+          published_at
+        FROM admin_pitch_decks
+        WHERE id = 'default' AND is_published = TRUE
+        LIMIT 1
+      `;
+
+      const row = rows[0];
+      if (!row) {
+        return res.status(404).json({ error: "Bu taqdimot hali nashr qilinmagan." });
+      }
+
+      const mode = sanitizePublishMode(row.publish_mode);
+      const showNotes = Boolean(row.show_notes);
+      const allowDownload = row.allow_download === undefined ? true : Boolean(row.allow_download);
+      const storeName = clampStr(row.published_store_name, 80, "SweetMarket");
+      const title = clampStr(row.published_title, 140, `${storeName} — Pitch Deck`);
+      const contact = sanitizeContactForPublic(row.published_contact_json);
+      const publishedAt = row.published_at ? new Date(row.published_at).toISOString() : null;
+
+      if (mode === "pdf") {
+        const pdfUrlRaw = typeof row.published_pdf_url === "string" ? row.published_pdf_url.trim() : "";
+        if (!pdfUrlRaw || !isSafeExternalHttpsUrl(pdfUrlRaw)) {
+          return res.status(404).json({ error: "PDF taqdimot topilmadi." });
+        }
+        sqlClient`
+          UPDATE admin_pitch_decks
+          SET public_views = COALESCE(public_views, 0) + 1
+          WHERE id = 'default'
+        `.catch(() => {});
+
+        return res.json({
+          ok: true,
+          mode: "pdf",
+          title,
+          storeName,
+          contact,
+          slides: [],
+          pdfUrl: pdfUrlRaw,
+          pdfName: row.published_pdf_name ? clampStr(row.published_pdf_name, 140) : "SweetMarket_Pitch_Deck.pdf",
+          allowDownload,
+          showNotes: false,
+          publishedAt,
+        });
+      }
+
+      const sanitizedSlides = sanitizeSlidesPayload(row.published_slides_json);
+      if (!sanitizedSlides) {
+        return res.status(404).json({ error: "Nashr qilingan slaydlar topilmadi." });
+      }
+
+      sqlClient`
+        UPDATE admin_pitch_decks
+        SET public_views = COALESCE(public_views, 0) + 1
+        WHERE id = 'default'
+      `.catch(() => {});
+
+      return res.json({
+        ok: true,
+        mode: "slides",
+        title,
+        storeName,
+        contact,
+        slides: sanitizedSlides.map((s) => ({
+          ...s,
+          notes: showNotes ? s.notes : "",
+        })),
+        pdfUrl: null,
+        pdfName: null,
+        allowDownload,
+        showNotes,
+        publishedAt,
+      });
+    } catch (error) {
+      console.error("Public pitch deck fetch error:", error);
+      res.status(500).json({ error: "Taqdimotni yuklab bo'lmadi." });
     }
   });
 }

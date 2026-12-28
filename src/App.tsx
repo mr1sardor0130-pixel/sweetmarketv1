@@ -59,6 +59,7 @@ import AdminPanel from "./components/AdminPanel";
 import MarketingPanel from "./components/MarketingPanel";
 import TeamPanel from "./components/TeamPanel";
 import PublicFoundersPage from "./components/PublicFoundersPage";
+import PublicPitchDeckPage from "./components/PublicPitchDeckPage";
 import AiCakeStudioWizard from "./components/AiCakeStudioWizard";
 import BirthdayRemindersCard from "./components/BirthdayRemindersCard";
 import CakeDesignerPreview from "./components/CakeDesignerPreview";
@@ -229,6 +230,12 @@ function isGroupLocation(): boolean {
   );
 }
 
+function isPitchLocation(): boolean {
+  if (typeof window === "undefined") return false;
+  const p = window.location.pathname.replace(/\/+$/, "").toLowerCase() || "/";
+  return p === "/pitch" || p === "/pitch-deck";
+}
+
 function getGroupUsernameFromLocation(): string | null {
   if (typeof window === "undefined") return null;
   const parts = window.location.pathname.split("/").filter(Boolean);
@@ -386,6 +393,7 @@ export default function App() {
   const [isMarketingMode, setIsMarketingMode] = useState<boolean>(isMarketingLocation);
   const [isTeamMode, setIsTeamMode] = useState<boolean>(isTeamLocation);
   const [isGroupMode, setIsGroupMode] = useState<boolean>(isGroupLocation);
+  const [isPitchMode, setIsPitchMode] = useState<boolean>(isPitchLocation);
   const [groupUsername, setGroupUsername] = useState<string | null>(getGroupUsernameFromLocation);
   const [isPartnerApplyRoute, setIsPartnerApplyRoute] = useState<boolean>(
     () => isPartnerApplyLocation() || isDefaultSellerDomainRoot()
@@ -699,6 +707,7 @@ export default function App() {
       const nextMarketing = isMarketingLocation();
       const nextTeam = isTeamLocation();
       const nextGroup = isGroupLocation();
+      const nextPitch = isPitchLocation();
       const nextGroupUser = getGroupUsernameFromLocation();
       const nextPartnerApply =
         isPartnerApplyLocation() ||
@@ -709,6 +718,7 @@ export default function App() {
       setIsMarketingMode(nextMarketing);
       setIsTeamMode(nextTeam);
       setIsGroupMode(nextGroup);
+      setIsPitchMode(nextPitch);
       setGroupUsername(nextGroupUser);
       setIsPartnerApplyRoute(nextPartnerApply);
       setLegalRoute(nextLegal);
@@ -717,12 +727,12 @@ export default function App() {
           ? customDomainTenant.slug
           : sellerPortalDomain && sellerPortalDomain.targetMode === "directory" && pathNow === "/"
           ? "partner"
-          : cabinetPortalDomain && pathNow === "/" && !nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPartnerApply && !nextLegal
+          : cabinetPortalDomain && pathNow === "/" && !nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPitch && !nextPartnerApply && !nextLegal
           ? "partner"
           : nextPartner;
 
       setPartnerSlug(resolvedPartnerNow);
-      if (!nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPartnerApply && !nextLegal && !resolvedPartnerNow) {
+      if (!nextAdmin && !nextMarketing && !nextTeam && !nextGroup && !nextPitch && !nextPartnerApply && !nextLegal && !resolvedPartnerNow) {
         const parsed = parseStorefrontRouteFromLocation();
         if (parsed.tab === "product_detail" && parsed.productLookup) {
           pendingProductLookupRef.current = parsed.productLookup;
@@ -970,7 +980,7 @@ export default function App() {
 
   const syncBrowserPathForTab = (tab: string, replace = false) => {
     if (typeof window === "undefined") return;
-    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPitchMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     let nextPath = "/";
     if (tab === "search") {
       const matchedCat =
@@ -1590,6 +1600,7 @@ export default function App() {
         !isMarketingMode &&
         !isTeamMode &&
         !isGroupMode &&
+        !isPitchMode &&
         !partnerSlug
       ) {
         const missingPhone =
@@ -1610,7 +1621,7 @@ export default function App() {
   };
 
   const silentLiveSync = async (manual = false) => {
-    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPitchMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     const now = Date.now();
     if (!manual && now - lastLiveSyncAtRef.current < 2200) return;
     lastLiveSyncAtRef.current = now;
@@ -2010,7 +2021,7 @@ export default function App() {
     );
 
   useEffect(() => {
-    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
+    if (isAdminMode || isMarketingMode || isTeamMode || isGroupMode || isPitchMode || isPartnerApplyRoute || partnerSlug || legalRoute) return;
     const intervalMs =
       activeTab === "ai_cake" ||
       activeTab === "orders" ||
@@ -2034,7 +2045,7 @@ export default function App() {
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [isAdminMode, isMarketingMode, isTeamMode, isGroupMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
+  }, [isAdminMode, isMarketingMode, isTeamMode, isGroupMode, isPitchMode, isPartnerApplyRoute, partnerSlug, legalRoute, activeTab, hasPendingQuoteOrActiveOrder]);
 
   useEffect(() => {
     if (pendingProductLookupRef.current && productsList.length > 0) {
@@ -2082,7 +2093,7 @@ export default function App() {
 
   // Dynamic Client-Side SEO Metadata & Schema.org JSON-LD Synchronization
   useEffect(() => {
-    if (isPartnerApplyRoute || legalRoute || isGroupMode) return;
+    if (isPartnerApplyRoute || legalRoute || isGroupMode || isPitchMode) return;
 
     if (isAdminMode) {
       applyPageSeo({
@@ -4231,6 +4242,19 @@ export default function App() {
           initialStorefrontToken={authToken}
         />
       </>
+    );
+  }
+
+  if (isPitchMode) {
+    return (
+      <PublicPitchDeckPage
+        onBackToMarket={() => {
+          setIsPitchMode(false);
+          if (typeof window !== "undefined") {
+            window.history.pushState({}, "", "/");
+          }
+        }}
+      />
     );
   }
 

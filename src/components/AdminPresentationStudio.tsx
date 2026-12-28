@@ -12,8 +12,13 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
   FileDown,
   FileSpreadsheet,
+  FileText,
+  Globe,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -28,15 +33,18 @@ import {
   Table2,
   Trash2,
   Type,
+  Upload,
   X,
 } from "lucide-react";
 import type {
   PitchCanvasElement,
   PitchCanvasElementType,
   PitchDeckContact,
+  PitchDeckPublishInfo,
   PitchDeckResponse,
   PitchDeckSnapshot,
   PitchMarketSizing,
+  PitchPublishMode,
   PitchSlide,
   PitchSlideLayout,
   PitchSlideTheme,
@@ -178,7 +186,7 @@ interface SlideSurfaceProps {
   onUpdateElement?: (id: string, patch: Partial<PitchCanvasElement>) => void;
 }
 
-const SlideSurface: React.FC<SlideSurfaceProps> = ({
+export const SlideSurface: React.FC<SlideSurfaceProps> = ({
   slide,
   slideIndex,
   totalSlides,
@@ -1001,6 +1009,36 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
   const [showPresentNotes, setShowPresentNotes] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
 
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishInfo, setPublishInfo] = useState<PitchDeckPublishInfo>({
+    isPublished: false,
+    publishMode: "slides",
+    publishedTitle: null,
+    publishedPdfUrl: null,
+    publishedPdfName: null,
+    allowDownload: true,
+    showNotes: false,
+    publishedAt: null,
+    publishedBy: null,
+    publicViews: 0,
+    publicPath: "/pitch",
+  });
+  const [publishModeDraft, setPublishModeDraft] = useState<PitchPublishMode>("slides");
+  const [publishAllowDownload, setPublishAllowDownload] = useState(true);
+  const [publishShowNotes, setPublishShowNotes] = useState(false);
+  const [publishPdfUrlDraft, setPublishPdfUrlDraft] = useState("");
+  const [publishPdfNameDraft, setPublishPdfNameDraft] = useState("");
+  const [publishing, setPublishing] = useState(false);
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const pdfFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const publicPitchUrl = useMemo(() => {
+    if (typeof window === "undefined") return "https://www.sweetmarket.uz/pitch";
+    return `${window.location.origin}/pitch`;
+  }, []);
+
   const showNotice = useCallback((msg: string) => {
     setFeedback(msg);
     window.setTimeout(() => setFeedback(null), 3200);
@@ -1035,6 +1073,14 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       setUpdatedAt(data.deck.updatedAt);
       setIsCustomSaved(Boolean(data.deck.isCustomSaved));
       setIsDirty(false);
+      if (data.deck.publish) {
+        setPublishInfo(data.deck.publish);
+        setPublishModeDraft(data.deck.publish.publishMode || "slides");
+        setPublishAllowDownload(data.deck.publish.allowDownload !== false);
+        setPublishShowNotes(Boolean(data.deck.publish.showNotes));
+        setPublishPdfUrlDraft(data.deck.publish.publishedPdfUrl || "");
+        setPublishPdfNameDraft(data.deck.publish.publishedPdfName || "");
+      }
       if (shouldUpgradeToStartupDeck) {
         apiFetch("/api/admin/pitch-deck", {
           method: "PUT",
@@ -1233,6 +1279,126 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
       setError(err?.message || "Saqlashda xatolik yuz berdi.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleOpenPublishModal = () => {
+    setPublishError(null);
+    setPublishModeDraft(publishInfo.publishMode || "slides");
+    setPublishAllowDownload(publishInfo.allowDownload !== false);
+    setPublishShowNotes(Boolean(publishInfo.showNotes));
+    setPublishPdfUrlDraft(publishInfo.publishedPdfUrl || "");
+    setPublishPdfNameDraft(publishInfo.publishedPdfName || "");
+    setPublishOpen(true);
+  };
+
+  const handleCopyPublicLink = async () => {
+    try {
+      await navigator.clipboard.writeText(publicPitchUrl);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      setPublishError("Havolani nusxalab bo'lmadi — qo'lda belgilab nusxalang.");
+    }
+  };
+
+  const handlePdfFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setPublishError(null);
+    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+      setPublishError("Faqat PDF (.pdf) fayl yuklash mumkin.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setPublishError("PDF hajmi 5 MB dan oshmasligi kerak.");
+      return;
+    }
+    setUploadingPdf(true);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Faylni o'qib bo'lmadi."));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiFetch("/api/admin/pitch-deck/upload-pdf", {
+        method: "POST",
+        body: JSON.stringify({
+          dataBase64,
+          filename: file.name,
+          contentType: "application/pdf",
+        }),
+      });
+      setPublishPdfUrlDraft(String(res.url || ""));
+      setPublishPdfNameDraft(String(res.filename || file.name));
+      setPublishModeDraft("pdf");
+      showNotice("PDF fayl yuklandi. Endi «Nashr qilish / Yangilash» tugmasini bosing.");
+    } catch (err: any) {
+      setPublishError(err?.message || "PDF faylni yuklab bo'lmadi.");
+    } finally {
+      setUploadingPdf(false);
+    }
+  };
+
+  const handlePublishDeck = async () => {
+    setPublishing(true);
+    setPublishError(null);
+    try {
+      if (publishModeDraft === "pdf" && !publishPdfUrlDraft.trim()) {
+        setPublishError("Avval PDF fayl yuklang yoki HTTPS havola kiriting.");
+        setPublishing(false);
+        return;
+      }
+      const res = await apiFetch("/api/admin/pitch-deck/publish", {
+        method: "POST",
+        body: JSON.stringify({
+          mode: publishModeDraft,
+          title: deckTitle,
+          slides: publishModeDraft === "slides" ? slides : undefined,
+          pdfUrl: publishModeDraft === "pdf" ? publishPdfUrlDraft.trim() : undefined,
+          pdfName: publishModeDraft === "pdf" ? publishPdfNameDraft.trim() || "SweetMarket_Pitch_Deck.pdf" : undefined,
+          allowDownload: publishAllowDownload,
+          showNotes: publishModeDraft === "slides" ? publishShowNotes : false,
+        }),
+      });
+      if (res?.publish) {
+        setPublishInfo(res.publish);
+      }
+      if (publishModeDraft === "slides") {
+        setIsCustomSaved(true);
+        setIsDirty(false);
+      }
+      showNotice(
+        publishModeDraft === "pdf"
+          ? "PDF taqdimot /pitch havolasida nashr qilindi."
+          : "Interaktiv slaydlar /pitch havolasida nashr qilindi."
+      );
+    } catch (err: any) {
+      setPublishError(err?.message || "Nashr qilishda xatolik yuz berdi.");
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleUnpublishDeck = async () => {
+    setPublishing(true);
+    setPublishError(null);
+    try {
+      const res = await apiFetch("/api/admin/pitch-deck/unpublish", {
+        method: "POST",
+      });
+      if (res?.publish) {
+        setPublishInfo(res.publish);
+      } else {
+        setPublishInfo((prev) => ({ ...prev, isPublished: false }));
+      }
+      showNotice("Taqdimot nashrdan olindi (/pitch yopildi).");
+    } catch (err: any) {
+      setPublishError(err?.message || "Nashrdan olishda xatolik yuz berdi.");
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -1481,6 +1647,24 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
           >
             <Maximize2 className="w-3.5 h-3.5" />
             <span>Taqdimot</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenPublishModal}
+            title="Ommaviy /pitch havolasida nashr qilish yoki PDF almashtirish"
+            className={`px-3.5 py-2 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap border transition ${
+              publishInfo.isPublished
+                ? "bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
+                : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50"
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                publishInfo.isPublished ? "bg-emerald-500" : "bg-slate-300"
+              }`}
+            />
+            <Globe className="w-3.5 h-3.5" />
+            <span>{publishInfo.isPublished ? "Nashrda (/pitch)" : "Nashr qilish"}</span>
           </button>
           <button
             type="button"
@@ -2408,6 +2592,250 @@ export const AdminPresentationStudio: React.FC<AdminPresentationStudioProps> = (
               <button type="button" disabled={Boolean(exportStatus)} onClick={handleExportPptxFile} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50 flex items-center gap-1 cursor-pointer">
                 <Presentation className="w-3.5 h-3.5" /> {exportStatus?.startsWith("PPTX") ? exportStatus : "PPTX"}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Public /pitch Publish & Replace Modal */}
+      {publishOpen && (
+        <div
+          className="fixed inset-0 z-[110] bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setPublishOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-[#5B2E10]" />
+                  <span>Ommaviy Pitch Deck (/pitch)</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Investorlar kirish (login) talab qilmasdan ochiq ko'radi. Ichki baza va buyurtmalar yashirin qoladi.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPublishOpen(false)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Public URL bar */}
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span
+                    className={`inline-flex items-center gap-1.5 font-semibold ${
+                      publishInfo.isPublished ? "text-emerald-700" : "text-slate-600"
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        publishInfo.isPublished ? "bg-emerald-500" : "bg-slate-300"
+                      }`}
+                    />
+                    {publishInfo.isPublished ? "Ommaga ochiq" : "Hali nashr qilinmagan"}
+                  </span>
+                  {publishInfo.publicViews > 0 && (
+                    <span className="text-slate-500 font-mono tabular-nums flex items-center gap-1">
+                      <Eye className="w-3 h-3" />
+                      {formatNumber(publishInfo.publicViews)} ko'rish
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={publicPitchUrl}
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono text-slate-800 bg-white border border-slate-200 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyPublicLink}
+                    className="px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    {linkCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{linkCopied ? "Nusxalandi" : "Nusxa"}</span>
+                  </button>
+                  <a
+                    href="/pitch"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-2 text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg shrink-0"
+                    title="Yangi oynada ochish"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+                {publishInfo.publishedAt && (
+                  <p className="text-[11px] text-slate-500">
+                    Oxirgi nashr: {new Date(publishInfo.publishedAt).toLocaleString("uz-UZ")} (
+                    {publishInfo.publishMode === "pdf" ? "PDF fayl" : "Interaktiv slaydlar"})
+                  </p>
+                )}
+              </div>
+
+              {/* Mode selector */}
+              <div className="space-y-2">
+                <label className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider block">
+                  Nashr formati
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPublishModeDraft("slides")}
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      publishModeDraft === "slides"
+                        ? "border-[#5B2E10] bg-[#5B2E10]/5 ring-1 ring-[#5B2E10]/20"
+                        : "border-slate-200 hover:border-slate-300 bg-white"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                      <Presentation className="w-4 h-4 text-[#5B2E10]" />
+                      <span>Interaktiv slaydlar</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Hozirgi {slides.length} ta 16:9 slaydning muzlatilgan nusxasi.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPublishModeDraft("pdf")}
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      publishModeDraft === "pdf"
+                        ? "border-[#5B2E10] bg-[#5B2E10]/5 ring-1 ring-[#5B2E10]/20"
+                        : "border-slate-200 hover:border-slate-300 bg-white"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                      <FileText className="w-4 h-4 text-[#5B2E10]" />
+                      <span>PDF fayl yuklash</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Canva/PowerPoint PDF faylini yuklab almashtiring (max 5 MB).
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* PDF upload panel */}
+              {publishModeDraft === "pdf" && (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4 space-y-3">
+                  <input
+                    ref={pdfFileInputRef}
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    onChange={handlePdfFileChange}
+                    className="hidden"
+                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800 truncate">
+                        {publishPdfNameDraft || "PDF fayl tanlanmagan"}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {publishPdfUrlDraft
+                          ? "Fayl tayyor — «Nashr qilish / Yangilash» bilan jonli havolani almashtiring."
+                          : "Kompyuterdan PDF yuklang (maks. 5 MB)."}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={uploadingPdf}
+                      onClick={() => pdfFileInputRef.current?.click()}
+                      className="px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      {uploadingPdf ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      <span>{publishPdfUrlDraft ? "Almashtirish" : "PDF tanlash"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Privacy & Download options */}
+              <div className="space-y-2 pt-1">
+                <label className="flex items-center justify-between gap-3 text-xs text-slate-700 cursor-pointer">
+                  <span>PDF yuklab olish tugmasini ko'rsatish</span>
+                  <input
+                    type="checkbox"
+                    checked={publishAllowDownload}
+                    onChange={(e) => setPublishAllowDownload(e.target.checked)}
+                    className="w-4 h-4 accent-[#5B2E10] rounded cursor-pointer"
+                  />
+                </label>
+                {publishModeDraft === "slides" && (
+                  <label className="flex items-center justify-between gap-3 text-xs text-slate-700 cursor-pointer">
+                    <span>Spiker izohlarini (notes) ommaga ko'rsatish</span>
+                    <input
+                      type="checkbox"
+                      checked={publishShowNotes}
+                      onChange={(e) => setPublishShowNotes(e.target.checked)}
+                      className="w-4 h-4 accent-[#5B2E10] rounded cursor-pointer"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {publishError && (
+                <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{publishError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              {publishInfo.isPublished ? (
+                <button
+                  type="button"
+                  disabled={publishing}
+                  onClick={handleUnpublishDeck}
+                  className="px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 border border-rose-200 bg-white rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>Nashrdan olish</span>
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Havola: <span className="font-mono">sweetmarket.uz/pitch</span>
+                </span>
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPublishOpen(false)}
+                  className="px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200/70 rounded-lg cursor-pointer"
+                >
+                  Yopish
+                </button>
+                <button
+                  type="button"
+                  disabled={publishing || uploadingPdf}
+                  onClick={handlePublishDeck}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#5B2E10] hover:bg-[#4D2409] rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {publishing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Globe className="w-3.5 h-3.5" />
+                  )}
+                  <span>{publishInfo.isPublished ? "Yangilab nashr qilish" : "Nashr qilish"}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

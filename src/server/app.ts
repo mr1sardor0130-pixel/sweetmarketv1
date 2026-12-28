@@ -148,6 +148,7 @@ import { registerSweetMailOAuthRoutes } from "./sweetmailOAuth.ts";
 import { registerSweetMailMcpAndApiRoutes } from "./sweetmailMcp.ts";
 import { registerStoreMcpRoutes } from "./storeMcp.ts";
 import { registerWentricOAuthRoutes } from "./wentricOAuth.ts";
+import { registerPitchDeckPublicRoutes } from "./pitchDeckRoutes.ts";
 
 function getAdminAccessFlags(user: any): {
   canAccessAdmin: boolean;
@@ -357,6 +358,9 @@ export function createApiApp(options: CreateApiAppOptions = {}) {
   registerSweetMailOAuthRoutes(app);
   registerSweetMailMcpAndApiRoutes(app);
   registerStoreMcpRoutes(app);
+
+  // Public Pitch Deck endpoint (/api/pitch-deck/public -> serves frozen published snapshot)
+  registerPitchDeckPublicRoutes(app);
 
   // Public Security Lockdown Status check for current caller IP
   app.get("/api/security/lockdown-status", async (req, res) => {

@@ -172,6 +172,22 @@ export interface PitchDeckSnapshot {
   };
 }
 
+export type PitchPublishMode = "slides" | "pdf";
+
+export interface PitchDeckPublishInfo {
+  isPublished: boolean;
+  publishMode: PitchPublishMode;
+  publishedTitle: string | null;
+  publishedPdfUrl: string | null;
+  publishedPdfName: string | null;
+  allowDownload: boolean;
+  showNotes: boolean;
+  publishedAt: string | null;
+  publishedBy: string | null;
+  publicViews: number;
+  publicPath: "/pitch";
+}
+
 export interface PitchDeckResponse {
   snapshot: PitchDeckSnapshot;
   deck: {
@@ -180,5 +196,21 @@ export interface PitchDeckResponse {
     updatedAt: string | null;
     updatedBy: string | null;
     isCustomSaved: boolean;
+    publish: PitchDeckPublishInfo;
   };
 }
+
+export interface PublicPitchDeckResponse {
+  ok: true;
+  mode: PitchPublishMode;
+  title: string;
+  storeName: string;
+  contact: PitchDeckContact;
+  slides: PitchSlide[];
+  pdfUrl: string | null;
+  pdfName: string | null;
+  allowDownload: boolean;
+  showNotes: boolean;
+  publishedAt: string | null;
+}
+
