@@ -73,7 +73,7 @@ const activeIpLockdownMap = new Map<string, PublicIncidentPayload>();
 const geoCache = new Map<string, GeoCacheEntry>();
 let memorySeqId = 90000;
 
-function normalizeClientIp(req: Request): string {
+export function normalizeClientIp(req: Request): string {
   const cfIp = (req.get("cf-connecting-ip") || "").trim();
   const realIp = (req.get("x-real-ip") || "").trim();
   const raw = cfIp || realIp || getClientIp(req) || "unknown";
@@ -904,4 +904,121 @@ export async function reportTamperingAttempt(
     }
   }
 }
+
+export async function reportSessionHijackAttempt(
+  req: Request,
+  opts: {
+    userId: number;
+    reason: string;
+    detail: string;
+  }
+): Promise<void> {
+  const ip = normalizeClientIp(req);
+  const now = Date.now();
+  const cooldownKey = `hijack:${ip}:${opts.userId}:${opts.reason}`;
+  const existing = tamperAlertCooldownMap.get(cooldownKey);
+  if (existing && existing > now) {
+    return;
+  }
+  tamperAlertCooldownMap.set(cooldownKey, now + 60 * 1000);
+
+  const userAgent = safeHeaderStr(req.get("user-agent"), 240) || "Noma'lum brauzer";
+  const geo = await resolveRequestGeoTelemetry(req, ip).catch(() => ({
+    country: "O'zbekiston",
+    region: "Aniqlanmagan",
+    city: "Aniqlanmagan",
+    isp: "Aniqlanmagan",
+    timezone: "Asia/Tashkent",
+    coordinates: null,
+  }));
+
+  const incidentCode = `SM-HIJ-${String(now).slice(-5)}-${crypto
+    .randomBytes(2)
+    .toString("hex")
+    .toUpperCase()}`;
+  const forensicHash = crypto
+    .createHash("sha256")
+    .update(`${incidentCode}|${ip}|${opts.userId}|${opts.reason}|${now}`)
+    .digest("hex")
+    .slice(0, 24);
+
+  const evidenceJson: PublicIncidentPayload["evidenceJson"] = {
+    coordinates: geo.coordinates,
+    watchlistStatus: "SESSIYA O'G'IRLASH SHUBHASI — AVTOMATIK RAD ETILDI",
+    actionsTaken: [
+      "Cookie / Token IP va qurilma bog'lanishiga mos kelmagani sababli bekor qilindi",
+      opts.detail,
+      "Master Admin Telegram kanaliga tezkor Panic tugmasi bilan xabar yuborildi",
+    ],
+    forensicHash,
+    reason: opts.reason,
+    method: req.method,
+  };
+
+  if (isDatabaseConfigured()) {
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      await db.insert(securityIncidents).values({
+        incidentCode,
+        ipAddress: ip,
+        country: geo.country,
+        region: geo.region,
+        city: geo.city,
+        isp: geo.isp,
+        timezone: geo.timezone,
+        userAgent,
+        targetSurface: "admin_session_hijack",
+        targetEndpoint: safeHeaderStr(req.originalUrl || req.path || "/api/admin", 120),
+        attemptedIdentifier: `admin#${opts.userId} (${opts.reason})`,
+        attemptsCount: 1,
+        severity: "critical",
+        status: "detected",
+        isReadByAdmin: false,
+        evidenceJson,
+        blockedUntil: new Date(now),
+      });
+
+      await db.insert(auditLogs).values({
+        actor: `IDS Himoya (${ip})`,
+        action: "admin_session_hijack_blocked",
+        entityType: "security_incidents",
+        entityId: incidentCode,
+        details: `${incidentCode}: ${ip} (${geo.city}) — ${opts.detail}`,
+      });
+    } catch (err) {
+      console.error("Failed to record session hijack incident:", err);
+    }
+  }
+
+  if (isTelegramConfigured()) {
+    const adminIds = getEnvAdminTelegramIds();
+    const timeText = new Date(now).toLocaleString("uz-UZ", { timeZone: "Asia/Tashkent" });
+    const msg =
+      `🚨 <b>ADMIN SESSIYASI BO'YICHA OGOHLANTIRISH!</b>\n\n` +
+      `📄 Kod: <code>${escapeTelegramHtml(incidentCode)}</code>\n` +
+      `⚠️ Sabab: <b>${escapeTelegramHtml(opts.detail)}</b>\n` +
+      `🌐 Yangi IP: <code>${escapeTelegramHtml(ip)}</code>\n` +
+      `📍 Hudud: ${escapeTelegramHtml(`${geo.country}, ${geo.city}`)} (${escapeTelegramHtml(geo.isp)})\n` +
+      `📱 Qurilma: <code>${escapeTelegramHtml(userAgent.slice(0, 120))}</code>\n` +
+      `🕒 Vaqt: ${escapeTelegramHtml(timeText)}\n\n` +
+      `🛡 Tizim bu so'rovni darhol rad etdi va cookie'ni tozaladi. Agar bu siz bo'lmasangiz, barcha sessiyalarni bloklang:`;
+
+    for (const adminId of adminIds) {
+      sendTelegramMessage(adminId, msg, {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: "🚨 Barcha sessiyalarni bloklash (/panic)",
+                callback_data: "adm_panic_kill",
+              },
+            ],
+          ],
+        },
+      }).catch(() => {});
+    }
+  }
+}
+
 

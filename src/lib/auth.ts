@@ -107,6 +107,10 @@ export interface SessionPayload {
   isMasterAdmin?: boolean;
   restaurantId?: number;
   restaurantSlug?: string;
+  sv?: number;
+  ip?: string;
+  ipp?: string;
+  ua?: string;
   exp: number;
 }
 
@@ -416,10 +420,36 @@ export async function requireAuth(req: AuthenticatedRequest, res: Response, next
           clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
           return res.status(403).json({ error: "Hisobingiz bloklangan yoki mavjud emas." });
         }
+        const effectiveRole = isEnvAdminTelegramId(payload.telegramId) ? "admin" : rows[0].role;
+        if (effectiveRole === "admin" || effectiveRole === "manager") {
+          const { verifyAdminSessionBinding } = await import("./adminSecurity.ts");
+          const binding = await verifyAdminSessionBinding(req, payload);
+          if (!binding.ok) {
+            clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+            clearSessionCookie(res, USER_COOKIE_NAME, req);
+            return res.status(binding.status || 401).json({
+              error: binding.error || "Admin sessiyasi bekor qilindi.",
+              panicLocked: Boolean(binding.panicLocked),
+              reason: binding.reason,
+            });
+          }
+        }
       }
     } catch (err) {
       console.error("requireAuth DB check failed:", err);
       return res.status(503).json({ error: "Sessiyani tekshirib bo'lmadi." });
+    }
+  } else if (payload.role === "admin" || payload.role === "manager") {
+    const { verifyAdminSessionBinding } = await import("./adminSecurity.ts");
+    const binding = await verifyAdminSessionBinding(req, payload);
+    if (!binding.ok) {
+      clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+      clearSessionCookie(res, USER_COOKIE_NAME, req);
+      return res.status(binding.status || 401).json({
+        error: binding.error || "Admin sessiyasi bekor qilindi.",
+        panicLocked: Boolean(binding.panicLocked),
+        reason: binding.reason,
+      });
     }
   }
 
@@ -497,6 +527,24 @@ export async function requireAdmin(req: AuthenticatedRequest, res: Response, nex
     } catch (err) {
       console.error("requireAdmin DB check failed:", err);
       return res.status(503).json({ error: "Admin sessiyasini tekshirib bo'lmadi." });
+    }
+  }
+
+  if (isDatabaseConfigured()) {
+    try {
+      const { verifyAdminSessionBinding } = await import("./adminSecurity.ts");
+      const binding = await verifyAdminSessionBinding(req, payload);
+      if (!binding.ok) {
+        clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+        return res.status(binding.status || 401).json({
+          error: binding.error || "Admin sessiyasi xavfsizlik qoidasiga ko'ra tugatildi.",
+          panicLocked: Boolean(binding.panicLocked),
+          reason: binding.reason,
+        });
+      }
+    } catch (err) {
+      console.error("requireAdmin binding check failed:", err);
+      return res.status(503).json({ error: "Xavfsizlik tekshiruvida xatolik yuz berdi." });
     }
   }
 
@@ -621,6 +669,18 @@ export async function requireCourierOrAdmin(req: AuthenticatedRequest, res: Resp
           role: effectiveRole,
           isMasterAdmin: Boolean(u.isMasterAdmin || envAdmin),
         };
+        if (effectiveRole === "admin" || effectiveRole === "manager") {
+          const { verifyAdminSessionBinding } = await import("./adminSecurity.ts");
+          const binding = await verifyAdminSessionBinding(req, payload);
+          if (!binding.ok) {
+            clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+            return res.status(binding.status || 401).json({
+              error: binding.error || "Admin sessiyasi bekor qilindi.",
+              panicLocked: Boolean(binding.panicLocked),
+              reason: binding.reason,
+            });
+          }
+        }
       }
     } catch (err) {
       console.error("requireCourierOrAdmin DB check failed:", err);
@@ -708,6 +768,19 @@ export async function requireMarketingAccess(req: AuthenticatedRequest, res: Res
           role: effectiveRole,
           isMasterAdmin: Boolean(u.isMasterAdmin || envAdmin),
         };
+        if (effectiveRole === "admin" || effectiveRole === "manager") {
+          const { verifyAdminSessionBinding } = await import("./adminSecurity.ts");
+          const binding = await verifyAdminSessionBinding(req, payload);
+          if (!binding.ok) {
+            clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+            clearSessionCookie(res, MARKETING_COOKIE_NAME, req);
+            return res.status(binding.status || 401).json({
+              error: binding.error || "Admin sessiyasi bekor qilindi.",
+              panicLocked: Boolean(binding.panicLocked),
+              reason: binding.reason,
+            });
+          }
+        }
       }
     } catch (err) {
       console.error("requireMarketingAccess DB check failed:", err);

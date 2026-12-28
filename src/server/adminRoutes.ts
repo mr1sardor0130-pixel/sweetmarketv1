@@ -6,6 +6,12 @@ import { buildTotpUri, generateTotpSecret, verifyTotpToken } from "../lib/totp.t
 import { registerPitchDeckAdminRoutes } from "./pitchDeckRoutes.ts";
 import { registerMailAdminRoutes } from "./mailRoutes.ts";
 import { registerMailOAuthAdminRoutes } from "./sweetmailOAuth.ts";
+import {
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+} from "@simplewebauthn/server";
 import QRCode from "qrcode";
 import {
   ensureAdminCredentialSchema,
@@ -19,6 +25,7 @@ import {
 } from "../db/index.ts";
 import {
   adminCredentials,
+  adminPasskeys,
   aiCakes,
   apiKeys,
   auditLogs,
@@ -137,6 +144,29 @@ import {
   resolvePublicHttpsOrigin,
   sendTelegramMessage,
 } from "../lib/telegram.ts";
+import {
+  base64UrlToUint8Array,
+  consumeWebAuthnChallenge,
+  createStepUpToken,
+  enforceAdminStepUpFromReq,
+  ensureCanonicalAdminCredential,
+  getAdminPasskeyCount,
+  getAdminPasskeySummaryList,
+  getAdminSecurityStatusSnapshot,
+  getClientSecurityFingerprint,
+  isIpAllowedByList,
+  issueWebAuthnChallenge,
+  mirrorAuditToImmutableChannel,
+  notifyMasterAdminLogin,
+  removeTrustedAdminDevice,
+  resolveWebAuthnConfig,
+  triggerAdminPanicLockdown,
+  uint8ArrayToBase64Url,
+  unlockAdminPanic,
+  verifyAdminSecondFactorCode,
+  writeAdminAuditLog,
+  type IpBindingMode,
+} from "../lib/adminSecurity.ts";
 
 function extractSafePgErrorCode(err: unknown): string | null {
   if (!err || typeof err !== "object") return null;
@@ -166,16 +196,19 @@ async function logAudit(
   action: string,
   entityType: string,
   entityId?: string | number | null,
-  details?: string
+  details?: string,
+  ipAddress?: string,
+  critical?: boolean
 ) {
   try {
-    const db = getDb();
-    await db.insert(auditLogs).values({
+    await writeAdminAuditLog({
       actor,
       action,
       entityType,
-      entityId: entityId != null ? String(entityId) : null,
-      details: details || null,
+      entityId,
+      details,
+      ipAddress,
+      critical,
     });
   } catch (err) {
     console.warn("Audit log write skipped:", err);
@@ -328,14 +361,21 @@ export function createAdminRouter() {
       effectiveTelegramId: string | null;
       effectiveRole: string;
       isMasterAdmin: boolean;
+      sessionVersion?: number;
     }
   ) {
+    const fp = getClientSecurityFingerprint(req);
+    const sv = Number(params.sessionVersion || 1);
     const token = createSessionToken(
       {
         userId: params.effectiveUserId,
         telegramId: params.effectiveTelegramId,
         role: params.effectiveRole,
         isMasterAdmin: params.isMasterAdmin,
+        sv,
+        ip: fp.ipHash,
+        ipp: fp.ipPrefixHash,
+        ua: fp.uaHash,
       },
       60 * 60 * 24 * 14
     );
@@ -348,6 +388,10 @@ export function createAdminRouter() {
           telegramId: params.effectiveTelegramId,
           role: params.effectiveRole,
           isMasterAdmin: params.isMasterAdmin,
+          sv,
+          ip: fp.ipHash,
+          ipp: fp.ipPrefixHash,
+          ua: fp.uaHash,
         },
         60 * 60 * 24 * 14
       );
@@ -454,9 +498,17 @@ export function createAdminRouter() {
       let totpEnabled = false;
       let loginOtpEnabled = false;
       let loginOtpMethod: "totp" | "telegram" | "both" = "totp";
+      let panicLocked = false;
+      let sessionVersion = 1;
+      let passkeyCount = 0;
+      let stepUpRequired = true;
+      let loginAlertEnabled = true;
+      let bindSessionToDevice = true;
+      let bindSessionToIp: IpBindingMode = "subnet";
 
       if (db) {
         const cred = await getCanonicalAdminCredential(db);
+        passkeyCount = await getAdminPasskeyCount().catch(() => 0);
         if (cred) {
           hasClaimedCredential = true;
           hasPasswordHash = Boolean(cred.passwordHash);
@@ -464,13 +516,21 @@ export function createAdminRouter() {
           totpEnabled = otpCfg.totpReady;
           loginOtpEnabled = otpCfg.otpRequired;
           loginOtpMethod = otpCfg.method;
+          panicLocked = Boolean(cred.panicLocked);
+          sessionVersion = Number(cred.sessionVersion || 1);
+          stepUpRequired = cred.stepUpRequired !== false;
+          loginAlertEnabled = cred.loginAlertEnabled !== false;
+          bindSessionToDevice = cred.bindSessionToDevice !== false;
+          bindSessionToIp = (cred.bindSessionToIp || "subnet") as IpBindingMode;
         }
       }
 
       const validPayloads = getAllValidAuthPayloads(req);
       const adminCookieEntry = validPayloads.find((v) => v.cookieName === ADMIN_COOKIE_NAME);
       const hasAdminSession = Boolean(
-        adminCookieEntry &&
+        !panicLocked &&
+          adminCookieEntry &&
+          adminCookieEntry.payload.sv === sessionVersion &&
           (adminCookieEntry.payload.role === "admin" || adminCookieEntry.payload.role === "manager")
       );
 
@@ -491,6 +551,13 @@ export function createAdminRouter() {
         callerVerifiedAsAdmin: caller.verified,
         callerIsMasterAdmin: caller.isMasterAdmin,
         needsSetup: !envPasscode && !hasPasswordHash,
+        panicLocked,
+        sessionVersion,
+        passkeyCount,
+        stepUpRequired,
+        loginAlertEnabled,
+        bindSessionToDevice,
+        bindSessionToIp,
       });
     } catch (error) {
       console.error("Admin auth status error:", error);
@@ -503,12 +570,19 @@ export function createAdminRouter() {
     const isMasterAdmin = Boolean(
       req.auth!.isMasterAdmin || isEnvAdminTelegramId(req.auth!.telegramId)
     );
+    const db = isDatabaseConfigured() ? getDb() : null;
+    const cred = db ? await getCanonicalAdminCredential(db).catch(() => null) : null;
+    const fp = getClientSecurityFingerprint(req);
     const refreshedAdminToken = createSessionToken(
       {
         userId: req.auth!.userId || 0,
         telegramId: req.auth!.telegramId || null,
         role: req.auth!.role,
         isMasterAdmin,
+        sv: Number(cred?.sessionVersion || req.auth!.sv || 1),
+        ip: fp.ipHash,
+        ipp: fp.ipPrefixHash,
+        ua: fp.uaHash,
       },
       60 * 60 * 24 * 14
     );
@@ -580,6 +654,19 @@ export function createAdminRouter() {
       }
 
       const canonicalCred = await getCanonicalAdminCredential(db);
+      if (canonicalCred?.panicLocked) {
+        return res.status(423).json({
+          error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+          panicLocked: true,
+        });
+      }
+      const fp = getClientSecurityFingerprint(req);
+      if (!isIpAllowedByList(fp.ip, canonicalCred?.allowedAdminIps)) {
+        return res.status(403).json({
+          error: "Sizning IP manzilingiz admin xavfsizlik ro'yxatida ruxsat etilmagan.",
+        });
+      }
+
       const existing = canonicalCred ? [canonicalCred] : [];
       if (existing.length > 0 && existing[0].passwordHash) {
         return res.status(409).json({ error: "Admin paroli allaqachon o'rnatilgan. Kirish oynasidan foydalaning." });
@@ -600,17 +687,22 @@ export function createAdminRouter() {
       }
 
       const effectiveTgId = caller.telegramId || bodyAdminId || null;
-      const token = createSessionToken(
-        {
-          userId: caller.userId || req.auth?.userId || 0,
-          telegramId: effectiveTgId,
-          role: "admin",
-          isMasterAdmin: true,
-        },
-        60 * 60 * 24 * 14
-      );
-      setSessionCookie(res, ADMIN_COOKIE_NAME, token, 60 * 60 * 24 * 14, req);
-      await logAudit("Master Admin", "admin_setup", "admin_credentials", 1, "Birinchi admin paroli yaratildi");
+      const sv = Number(canonicalCred?.sessionVersion || 1);
+      const token = finalizeAdminLoginResponse(res, req, {
+        effectiveUserId: caller.userId || req.auth?.userId || 0,
+        effectiveTelegramId: effectiveTgId,
+        effectiveRole: "admin",
+        isMasterAdmin: true,
+        sessionVersion: sv,
+      });
+      await logAudit("Master Admin", "admin_setup", "admin_credentials", 1, "Birinchi admin paroli yaratildi", fp.ip, true);
+      notifyMasterAdminLogin({
+        req,
+        method: "Birinchi sozlash (Setup)",
+        role: "admin",
+        isMasterAdmin: true,
+        actorLabel: "Master Admin",
+      }).catch(() => {});
 
       res.json({ token, role: "admin", isMasterAdmin: true });
     } catch (error) {
@@ -694,8 +786,20 @@ export function createAdminRouter() {
         }
       }
 
-      // 2. Verify Passcode (env) or Password (DB)
+      // 2. Verify Passcode (env) or Password (DB) and enforce Panic Lock + IP Allowlist
       const canonicalCred = db ? await getCanonicalAdminCredential(db) : null;
+      if (canonicalCred?.panicLocked) {
+        return res.status(423).json({
+          error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+          panicLocked: true,
+        });
+      }
+      const clientFp = getClientSecurityFingerprint(req);
+      if (!isIpAllowedByList(clientFp.ip, canonicalCred?.allowedAdminIps)) {
+        return res.status(403).json({
+          error: `Sizning IP manzilingiz (${clientFp.ip}) admin ruxsatlar ro'yxatida (Allowlist) emas.`,
+        });
+      }
       const creds = canonicalCred ? [canonicalCred] : [];
 
       if (envPasscode) {
@@ -839,6 +943,7 @@ export function createAdminRouter() {
         effectiveTelegramId,
         effectiveRole,
         isMasterAdmin,
+        sessionVersion: Number(canonicalCred?.sessionVersion || 1),
       });
 
       if (dbReady && db) {
@@ -847,9 +952,19 @@ export function createAdminRouter() {
           "admin_login",
           "session",
           effectiveUserId || null,
-          envPasscode ? "ADMIN_PASSCODE + ID orqali kirdi" : "Parol orqali kirdi"
+          envPasscode ? "ADMIN_PASSCODE + ID orqali kirdi" : "Parol orqali kirdi",
+          clientFp.ip,
+          true
         );
       }
+
+      notifyMasterAdminLogin({
+        req,
+        method: envPasscode ? "ADMIN_PASSCODE + Telegram ID" : "Parol / 2FA",
+        role: effectiveRole,
+        isMasterAdmin,
+        actorLabel: isMasterAdmin ? "Master Admin" : "Admin",
+      }).catch(() => {});
 
       setNoStoreHeaders(res);
       res.json({ token, role: effectiveRole, isMasterAdmin });
@@ -891,6 +1006,18 @@ export function createAdminRouter() {
         const cred = await getCanonicalAdminCredential(db);
         if (!cred) {
           return res.status(404).json({ error: "Admin ma'lumotlari topilmadi." });
+        }
+        if (cred.panicLocked) {
+          return res.status(423).json({
+            error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+            panicLocked: true,
+          });
+        }
+        const clientFp = getClientSecurityFingerprint(req);
+        if (!isIpAllowedByList(clientFp.ip, cred.allowedAdminIps)) {
+          return res.status(403).json({
+            error: `Sizning IP manzilingiz (${clientFp.ip}) admin ruxsatlar ro'yxatida emas.`,
+          });
         }
 
         const otpCfg = computeAdminEffectiveOtp(cred);
@@ -980,6 +1107,7 @@ export function createAdminRouter() {
           effectiveTelegramId,
           effectiveRole,
           isMasterAdmin,
+          sessionVersion: Number(cred.sessionVersion || 1),
         });
 
         await logAudit(
@@ -987,8 +1115,18 @@ export function createAdminRouter() {
           "admin_login_otp",
           "session",
           effectiveUserId || null,
-          `2-bosqichli OTP orqali kirdi (${verifiedVia})`
+          `2-bosqichli OTP orqali kirdi (${verifiedVia})`,
+          clientFp.ip,
+          true
         );
+
+        notifyMasterAdminLogin({
+          req,
+          method: verifiedVia === "totp" ? "Parol + Google Authenticator" : "Parol + Telegram OTP",
+          role: effectiveRole,
+          isMasterAdmin,
+          actorLabel: isMasterAdmin ? "Master Admin" : "Admin",
+        }).catch(() => {});
 
         res.json({ token, role: effectiveRole, isMasterAdmin });
       } catch (error) {
@@ -1074,6 +1212,12 @@ export function createAdminRouter() {
           return res.status(409).json({
             error: "Admin paroli hali o'rnatilmagan. Birinchi kirish oynasidan parol o'rnating.",
             needsSetup: true,
+          });
+        }
+        if (cred.panicLocked) {
+          return res.status(423).json({
+            error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+            panicLocked: true,
           });
         }
 
@@ -1220,6 +1364,12 @@ export function createAdminRouter() {
         if (!cred) {
           return res.status(404).json({ error: "Admin hisobi topilmadi." });
         }
+        if (cred.panicLocked) {
+          return res.status(423).json({
+            error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+            panicLocked: true,
+          });
+        }
 
         let verified = false;
         let usedTelegramOtp = false;
@@ -1318,6 +1468,223 @@ export function createAdminRouter() {
       } catch (error) {
         console.error("Admin recovery reset error:", error);
         res.status(500).json({ error: "Parolni yangilab bo'lmadi." });
+      }
+    }
+  );
+
+  // =========================================================================
+  // Passkey / WebAuthn Passwordless Login (FIDO2 Hardware / FaceID / TouchID)
+  // =========================================================================
+
+  router.post(
+    "/auth/passkey/login/options",
+    adminLoginLimiter,
+    enforceAuthIpLockdown("admin_login"),
+    async (req: AuthenticatedRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        if (!isDatabaseConfigured()) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureDatabaseReady();
+        const cred = await getCanonicalAdminCredential();
+        if (cred?.panicLocked) {
+          return res.status(423).json({
+            error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+            panicLocked: true,
+          });
+        }
+        const fp = getClientSecurityFingerprint(req);
+        if (!isIpAllowedByList(fp.ip, cred?.allowedAdminIps)) {
+          return res.status(403).json({
+            error: `Sizning IP manzilingiz (${fp.ip}) admin ruxsatlar ro'yxatida emas.`,
+          });
+        }
+
+        const db = getDb();
+        const passkeys = await db.select().from(adminPasskeys);
+        if (!passkeys.length) {
+          return res.status(404).json({
+            error: "Hali birorta Passkey kaliti biriktirilmagan. Avval parol bilan kirib Sozlamalardan Passkey qo'shing.",
+          });
+        }
+
+        const { rpID } = resolveWebAuthnConfig(req);
+        const options = await generateAuthenticationOptions({
+          rpID,
+          userVerification: "required",
+          allowCredentials: passkeys.map((p) => ({
+            id: p.credentialId,
+            transports: (Array.isArray(p.transports) ? p.transports : []) as any[],
+          })),
+        });
+
+        await issueWebAuthnChallenge({
+          challenge: options.challenge,
+          purpose: "login",
+          userId: 0,
+        });
+
+        res.json({ options });
+      } catch (error) {
+        console.error("Passkey login options error:", error);
+        res.status(500).json({ error: "Passkey so'rovini yaratib bo'lmadi." });
+      }
+    }
+  );
+
+  router.post(
+    "/auth/passkey/login/verify",
+    adminLoginLimiter,
+    enforceAuthIpLockdown("admin_login"),
+    async (req: AuthenticatedRequest, res) => {
+      setNoStoreHeaders(res);
+      try {
+        if (!isDatabaseConfigured()) {
+          return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+        }
+        await ensureDatabaseReady();
+        const cred = await ensureCanonicalAdminCredential();
+        if (cred?.panicLocked) {
+          return res.status(423).json({
+            error: "Tizim Favqulodda Panic rejimida bloklangan. Telegram bot orqali /unpanic yuboring.",
+            panicLocked: true,
+          });
+        }
+        const fp = getClientSecurityFingerprint(req);
+        if (!isIpAllowedByList(fp.ip, cred?.allowedAdminIps)) {
+          return res.status(403).json({
+            error: `Sizning IP manzilingiz (${fp.ip}) admin ruxsatlar ro'yxatida emas.`,
+          });
+        }
+
+        const responseBody = req.body?.response;
+        if (!responseBody || typeof responseBody.id !== "string" || !responseBody.response?.clientDataJSON) {
+          return res.status(400).json({ error: "Passkey javobi noto'g'ri formatda." });
+        }
+
+        let extractedChallenge = "";
+        try {
+          const clientData = JSON.parse(
+            Buffer.from(String(responseBody.response.clientDataJSON), "base64url").toString("utf8")
+          ) as { challenge?: string };
+          extractedChallenge = String(clientData.challenge || "");
+        } catch {
+          return res.status(400).json({ error: "Passkey clientDataJSON o'qilmadi." });
+        }
+
+        const challengeValid = await consumeWebAuthnChallenge({
+          challenge: extractedChallenge,
+          purpose: "login",
+        });
+        if (!challengeValid) {
+          return res.status(401).json({
+            error: "Passkey sessiyasi muddati tugagan yoki qayta ishlatilgan. Qayta urining.",
+          });
+        }
+
+        const db = getDb();
+        const pkRows = await db
+          .select()
+          .from(adminPasskeys)
+          .where(eq(adminPasskeys.credentialId, responseBody.id))
+          .limit(1);
+        const pk = pkRows[0];
+        if (!pk) {
+          return res.status(401).json({ error: "Ushbu Passkey kaliti tizimda ro'yxatdan o'tmagan." });
+        }
+
+        const { rpID, expectedOrigins } = resolveWebAuthnConfig(req);
+        const verification = await verifyAuthenticationResponse({
+          response: responseBody,
+          expectedChallenge: extractedChallenge,
+          expectedOrigin: expectedOrigins,
+          expectedRPID: rpID,
+          requireUserVerification: true,
+          credential: {
+            id: pk.credentialId,
+            publicKey: base64UrlToUint8Array(pk.publicKey),
+            counter: Number(pk.counter || 0),
+            transports: (Array.isArray(pk.transports) ? pk.transports : []) as any[],
+          },
+        });
+
+        if (!verification.verified) {
+          const strike = await recordFailedAuthAttempt(req, {
+            targetSurface: "admin_login",
+            targetEndpoint: "/api/admin/auth/passkey/login/verify",
+            attemptedIdentifier: pk.label,
+            reason: "Passkey imzosi tasdiqlanmadi",
+          });
+          return res.status(401).json({
+            error: `Passkey tasdiqlanmadi. (${strike.remainingAttempts} ta urinish qoldi)`,
+          });
+        }
+
+        await db
+          .update(adminPasskeys)
+          .set({
+            counter: verification.authenticationInfo.newCounter,
+            lastUsedAt: new Date(),
+          })
+          .where(eq(adminPasskeys.id, pk.id));
+
+        clearAuthAttemptCounter(req, "admin_login");
+
+        const envAdminIds = getEnvAdminTelegramIds();
+        let effectiveTelegramId: string | null = envAdminIds[0] || null;
+        let effectiveUserId = 0;
+
+        if (effectiveTelegramId) {
+          const tgRows = await db
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.telegramId, effectiveTelegramId))
+            .limit(1);
+          if (tgRows[0]) effectiveUserId = tgRows[0].id;
+        } else {
+          const masterRows = await db
+            .select({ id: users.id, telegramId: users.telegramId })
+            .from(users)
+            .where(and(eq(users.role, "admin"), eq(users.isBlocked, false)))
+            .orderBy(desc(users.isMasterAdmin), users.id)
+            .limit(1);
+          if (masterRows[0]) {
+            effectiveUserId = masterRows[0].id;
+            effectiveTelegramId = masterRows[0].telegramId || null;
+          }
+        }
+
+        const token = finalizeAdminLoginResponse(res, req, {
+          effectiveUserId,
+          effectiveTelegramId,
+          effectiveRole: "admin",
+          isMasterAdmin: true,
+          sessionVersion: Number(cred?.sessionVersion || 1),
+        });
+
+        await logAudit(
+          "Master Admin",
+          "passkey_login",
+          "admin_passkeys",
+          pk.id,
+          `Passkey orqali kirdi: ${pk.label}`,
+          fp.ip,
+          true
+        );
+
+        notifyMasterAdminLogin({
+          req,
+          method: `Passkey (${pk.label})`,
+          role: "admin",
+          isMasterAdmin: true,
+          actorLabel: "Master Admin",
+        }).catch(() => {});
+
+        res.json({ token, role: "admin", isMasterAdmin: true, passkeyLabel: pk.label });
+      } catch (error) {
+        console.error("Passkey login verify error:", error);
+        res.status(500).json({ error: "Passkey orqali kirishda xatolik yuz berdi." });
       }
     }
   );
@@ -1560,7 +1927,8 @@ export function createAdminRouter() {
         return res.json({ totpEnabled: false, loginOtpEnabled: false, loginOtpMethod: "totp" });
       }
 
-      if (existing.isTotpEnabled && existing.totpSecret) {
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (existing.isTotpEnabled && existing.totpSecret && !stepUp.ok) {
         const currentPassword =
           typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
         const otpCode =
@@ -1576,8 +1944,10 @@ export function createAdminRouter() {
         );
 
         if (!totpOk && !passOk) {
-          return res.status(401).json({
-            error: "2FA ni o'chirish uchun joriy Admin paroli yoki 6 xonali Authenticator kodini kiriting.",
+          return res.status(428).json({
+            error: "2FA ni o'chirish uchun Step-Up 2FA / Passkey tasdiqlashi yoki joriy Admin paroli kerak.",
+            stepUpRequired: true,
+            methods: stepUp.methods,
             requiresVerification: true,
           });
         }
@@ -1694,29 +2064,34 @@ export function createAdminRouter() {
         });
       }
 
-      // Disabling Login OTP requires current password or active TOTP code
+      // Disabling Login OTP requires Step-Up / current password or active TOTP code
       if (existing && (existing.loginOtpEnabled || (existing.isTotpEnabled && existing.totpSecret))) {
-        const currentPassword =
-          typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
-        const otpCode =
-          typeof req.body?.otpCode === "string" ? req.body.otpCode.replace(/\s+/g, "").trim() : "";
-        const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
+        const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+        if (!stepUp.ok) {
+          const currentPassword =
+            typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
+          const otpCode =
+            typeof req.body?.otpCode === "string" ? req.body.otpCode.replace(/\s+/g, "").trim() : "";
+          const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
 
-        const totpOk = Boolean(
-          existing.isTotpEnabled && existing.totpSecret && otpCode && safeVerifyTotp(existing.totpSecret, otpCode)
-        );
-        const passOk = Boolean(
-          currentPassword &&
-            (envPasscode
-              ? timingSafeStringMatch(currentPassword, envPasscode)
-              : existing.passwordHash && verifyPassword(currentPassword, existing.passwordHash))
-        );
+          const totpOk = Boolean(
+            existing.isTotpEnabled && existing.totpSecret && otpCode && safeVerifyTotp(existing.totpSecret, otpCode)
+          );
+          const passOk = Boolean(
+            currentPassword &&
+              (envPasscode
+                ? timingSafeStringMatch(currentPassword, envPasscode)
+                : existing.passwordHash && verifyPassword(currentPassword, existing.passwordHash))
+          );
 
-        if (!totpOk && !passOk) {
-          return res.status(401).json({
-            error: "Kirish OTP himoyasini o'chirish uchun joriy Admin parolini kiriting.",
-            requiresVerification: true,
-          });
+          if (!totpOk && !passOk) {
+            return res.status(428).json({
+              error: "Kirish OTP himoyasini o'chirish uchun Step-Up 2FA / Passkey tasdiqlashi kerak.",
+              stepUpRequired: true,
+              methods: stepUp.methods,
+              requiresVerification: true,
+            });
+          }
         }
 
         await db
@@ -1780,6 +2155,14 @@ export function createAdminRouter() {
       if (!currentPassword || !verifyPassword(currentPassword, cred.passwordHash)) {
         return res.status(401).json({ error: "Joriy admin paroli noto'g'ri." });
       }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
 
       await db
         .update(adminCredentials)
@@ -1802,7 +2185,7 @@ export function createAdminRouter() {
       setNoStoreHeaders(res);
       try {
         const purposeRaw = typeof req.body?.purpose === "string" ? req.body.purpose.trim() : "";
-        const purpose = purposeRaw === "platform_status" ? "platform_status" : "platform_status";
+        const purpose = purposeRaw === "step_up" ? "step_up" : "platform_status";
 
         const dbReady = isDatabaseConfigured() ? await ensureDatabaseReady() : false;
         if (!dbReady) {
@@ -1856,7 +2239,9 @@ export function createAdminRouter() {
         }
 
         const actionLabel =
-          req.body?.targetPaused === true
+          purpose === "step_up"
+            ? "Muhim xavfsizlik amalini tasdiqlash (Step-Up 2FA)"
+            : req.body?.targetPaused === true
             ? "Platforma faoliyatini vaqtincha TO'XTATISH"
             : req.body?.targetPaused === false
             ? "Platforma faoliyatini QAYTA YOQISH"
@@ -1864,7 +2249,7 @@ export function createAdminRouter() {
 
         const sent = await sendTelegramMessage(
           targetTgId,
-          `⚠️ <b>SweetMarket Admin — Bir martalik OTP kod</b>\n\nAmal: <b>${actionLabel}</b>\nTasdiqlash kodi: <code>${otpCode}</code>\n\nKod 5 daqiqa amal qiladi. Agar bu so'rovni siz yubormagan bo'lsangiz, e'tibor bermang va Admin parolingizni o'zgartiring.`
+          `⚠️ <b>SweetMarket Admin — Bir martalik OTP kod</b>\n\nAmal: <b>${actionLabel}</b>\nTasdiqlash kodi: <code>${otpCode}</code>\n\nKod 5 daqiqa amal qiladi. Agar bu so'rovni siz yubormagan bo'lsangiz, /panic yuborib barcha sessiyalarni bloklang!`
         );
         if (!sent) {
           return res.status(502).json({
@@ -1878,7 +2263,7 @@ export function createAdminRouter() {
           "action_otp_sent",
           "admin_credentials",
           existing?.id || 1,
-          `Telegram OTP (${maskTelegramId(targetTgId)})`
+          `Telegram OTP (${purpose} -> ${maskTelegramId(targetTgId)})`
         );
 
         res.json({
@@ -1892,6 +2277,623 @@ export function createAdminRouter() {
       }
     }
   );
+
+  // =========================================================================
+  // Step-Up 2FA Verification, Passkeys Management & 5-Layer Security Policy Hub
+  // =========================================================================
+
+  router.post("/auth/step-up/verify", platformStatusLimiter, async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      const code = typeof req.body?.otpCode === "string" ? req.body.otpCode.replace(/\s+/g, "").trim() : "";
+      if (!/^\d{6}$/.test(code)) {
+        return res.status(400).json({ error: "6 xonali Authenticator yoki Telegram OTP kodini kiriting." });
+      }
+
+      const cred = await ensureCanonicalAdminCredential();
+      if (!cred) {
+        return res.status(404).json({ error: "Admin hisobi topilmadi." });
+      }
+
+      const verified = await verifyAdminSecondFactorCode(cred, code, ["step_up", "platform_status"]);
+      if (!verified.ok) {
+        return res.status(401).json({ error: verified.error || "Tasdiqlash kodi noto'g'ri." });
+      }
+
+      const fp = getClientSecurityFingerprint(req);
+      const stepUpToken = createStepUpToken({
+        userId: req.auth?.userId || 0,
+        sessionVersion: Number(cred.sessionVersion || 1),
+        uaHash: fp.uaHash,
+        method: verified.method || "otp",
+      });
+
+      res.json({
+        ok: true,
+        stepUpToken,
+        method: verified.method,
+        expiresInSeconds: 300,
+      });
+    } catch (error) {
+      console.error("Step-up verify error:", error);
+      res.status(500).json({ error: "Step-Up tasdiqlashda xatolik yuz berdi." });
+    }
+  });
+
+  router.get("/auth/passkeys", async (_req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const passkeys = await getAdminPasskeySummaryList();
+      res.json({ passkeys });
+    } catch (error) {
+      console.error("List passkeys error:", error);
+      res.status(500).json({ error: "Passkey ro'yxatini yuklab bo'lmadi." });
+    }
+  });
+
+  router.post("/auth/passkey/register/options", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin Passkey qo'sha oladi." });
+      }
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+
+      const existingCount = await getAdminPasskeyCount();
+      if (existingCount > 0) {
+        const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+        if (!stepUp.ok) {
+          return res.status(stepUp.status || 428).json({
+            error: stepUp.error,
+            stepUpRequired: true,
+            methods: stepUp.methods,
+          });
+        }
+      }
+
+      const db = getDb();
+      const existingKeys = await db.select().from(adminPasskeys);
+      const { rpID, rpName } = resolveWebAuthnConfig(req);
+      const userIdBytes = new TextEncoder().encode(`sm-master-${req.auth?.userId || 1}`);
+
+      const options = await generateRegistrationOptions({
+        rpName,
+        rpID,
+        userName: "Master Admin (SweetMarket)",
+        userDisplayName: "SweetMarket Master Admin",
+        userID: userIdBytes,
+        attestationType: "none",
+        excludeCredentials: existingKeys.map((k) => ({
+          id: k.credentialId,
+          transports: (Array.isArray(k.transports) ? k.transports : []) as any[],
+        })),
+        authenticatorSelection: {
+          residentKey: "preferred",
+          userVerification: "required",
+        },
+      });
+
+      await issueWebAuthnChallenge({
+        challenge: options.challenge,
+        purpose: "register",
+        userId: req.auth?.userId || 0,
+      });
+
+      res.json({ options });
+    } catch (error) {
+      console.error("Passkey register options error:", error);
+      res.status(500).json({ error: "Passkey ro'yxatga olish so'rovini yaratib bo'lmadi." });
+    }
+  });
+
+  router.post("/auth/passkey/register/verify", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin Passkey qo'sha oladi." });
+      }
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+      await ensureDatabaseReady();
+
+      const existingCount = await getAdminPasskeyCount();
+      if (existingCount > 0) {
+        const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+        if (!stepUp.ok) {
+          return res.status(stepUp.status || 428).json({
+            error: stepUp.error,
+            stepUpRequired: true,
+            methods: stepUp.methods,
+          });
+        }
+      }
+
+      const responseBody = req.body?.response;
+      const rawLabel = typeof req.body?.label === "string" ? req.body.label.trim() : "";
+      const label = (rawLabel || "Master Admin Passkey").replace(/[\r\n<>]/g, "").slice(0, 60);
+
+      if (!responseBody || !responseBody.response?.clientDataJSON) {
+        return res.status(400).json({ error: "Passkey ma'lumotlari to'liq emas." });
+      }
+
+      let extractedChallenge = "";
+      try {
+        const clientData = JSON.parse(
+          Buffer.from(String(responseBody.response.clientDataJSON), "base64url").toString("utf8")
+        ) as { challenge?: string };
+        extractedChallenge = String(clientData.challenge || "");
+      } catch {
+        return res.status(400).json({ error: "clientDataJSON o'qib bo'lmadi." });
+      }
+
+      const challengeOk = await consumeWebAuthnChallenge({
+        challenge: extractedChallenge,
+        purpose: "register",
+        userId: req.auth?.userId || 0,
+      });
+      if (!challengeOk) {
+        return res.status(400).json({ error: "Passkey ro'yxatga olish muddati tugagan. Qayta urining." });
+      }
+
+      const { rpID, expectedOrigins } = resolveWebAuthnConfig(req);
+      const verification = await verifyRegistrationResponse({
+        response: responseBody,
+        expectedChallenge: extractedChallenge,
+        expectedOrigin: expectedOrigins,
+        expectedRPID: rpID,
+        requireUserVerification: true,
+      });
+
+      if (!verification.verified || !verification.registrationInfo) {
+        return res.status(400).json({ error: "Passkey kalitini tasdiqlab bo'lmadi." });
+      }
+
+      const info = verification.registrationInfo;
+      const db = getDb();
+      const inserted = await db
+        .insert(adminPasskeys)
+        .values({
+          label,
+          credentialId: info.credential.id,
+          publicKey: uint8ArrayToBase64Url(info.credential.publicKey),
+          counter: Number(info.credential.counter || 0),
+          transports: Array.isArray(info.credential.transports)
+            ? info.credential.transports.map(String)
+            : [],
+          deviceType: String(info.credentialDeviceType || "multiDevice"),
+          backedUp: Boolean(info.credentialBackedUp),
+          aaguid: info.aaguid || null,
+          createdBy: req.auth?.telegramId ? `tg:${req.auth.telegramId}` : "Master Admin",
+        })
+        .returning();
+
+      const fp = getClientSecurityFingerprint(req);
+      await logAudit(
+        "Master Admin",
+        "passkey_registered",
+        "admin_passkeys",
+        inserted[0]?.id,
+        `Yangi Passkey qo'shildi: ${label} (${info.credentialDeviceType})`,
+        fp.ip,
+        true
+      );
+
+      const passkeys = await getAdminPasskeySummaryList();
+      res.json({ ok: true, passkey: inserted[0], passkeys });
+    } catch (error) {
+      console.error("Passkey register verify error:", error);
+      res.status(500).json({ error: "Passkey saqlashda xatolik yuz berdi." });
+    }
+  });
+
+  router.delete("/auth/passkeys/:id", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin Passkey ni o'chira oladi." });
+      }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+      const pkId = Number(req.params.id);
+      if (!Number.isSafeInteger(pkId) || pkId <= 0) {
+        return res.status(400).json({ error: "Passkey ID noto'g'ri." });
+      }
+      const db = getDb();
+      const deleted = await db
+        .delete(adminPasskeys)
+        .where(eq(adminPasskeys.id, pkId))
+        .returning({ id: adminPasskeys.id, label: adminPasskeys.label });
+      if (!deleted.length) {
+        return res.status(404).json({ error: "Passkey topilmadi." });
+      }
+      await logAudit(
+        "Master Admin",
+        "passkey_deleted",
+        "admin_passkeys",
+        pkId,
+        `Passkey o'chirildi: ${deleted[0].label}`,
+        undefined,
+        true
+      );
+      const passkeys = await getAdminPasskeySummaryList();
+      res.json({ ok: true, passkeys });
+    } catch (error) {
+      console.error("Delete passkey error:", error);
+      res.status(500).json({ error: "Passkey o'chirib bo'lmadi." });
+    }
+  });
+
+  router.post("/auth/passkey/step-up/options", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      await ensureDatabaseReady();
+      const db = getDb();
+      const passkeys = await db.select().from(adminPasskeys);
+      if (!passkeys.length) {
+        return res.status(404).json({ error: "Biriktirilgan Passkey topilmadi." });
+      }
+      const { rpID } = resolveWebAuthnConfig(req);
+      const options = await generateAuthenticationOptions({
+        rpID,
+        userVerification: "required",
+        allowCredentials: passkeys.map((p) => ({
+          id: p.credentialId,
+          transports: (Array.isArray(p.transports) ? p.transports : []) as any[],
+        })),
+      });
+      await issueWebAuthnChallenge({
+        challenge: options.challenge,
+        purpose: "step_up",
+        userId: req.auth?.userId || 0,
+      });
+      res.json({ options });
+    } catch (error) {
+      console.error("Passkey step-up options error:", error);
+      res.status(500).json({ error: "Passkey Step-Up so'rovini yaratib bo'lmadi." });
+    }
+  });
+
+  router.post("/auth/passkey/step-up/verify", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      await ensureDatabaseReady();
+      const responseBody = req.body?.response;
+      if (!responseBody || typeof responseBody.id !== "string" || !responseBody.response?.clientDataJSON) {
+        return res.status(400).json({ error: "Passkey javobi noto'g'ri." });
+      }
+
+      let extractedChallenge = "";
+      try {
+        const clientData = JSON.parse(
+          Buffer.from(String(responseBody.response.clientDataJSON), "base64url").toString("utf8")
+        ) as { challenge?: string };
+        extractedChallenge = String(clientData.challenge || "");
+      } catch {
+        return res.status(400).json({ error: "clientDataJSON o'qib bo'lmadi." });
+      }
+
+      const challengeOk = await consumeWebAuthnChallenge({
+        challenge: extractedChallenge,
+        purpose: "step_up",
+        userId: req.auth?.userId || 0,
+      });
+      if (!challengeOk) {
+        return res.status(401).json({ error: "Step-Up Passkey sessiyasi eskirgan. Qayta urining." });
+      }
+
+      const db = getDb();
+      const pkRows = await db
+        .select()
+        .from(adminPasskeys)
+        .where(eq(adminPasskeys.credentialId, responseBody.id))
+        .limit(1);
+      const pk = pkRows[0];
+      if (!pk) {
+        return res.status(401).json({ error: "Passkey topilmadi." });
+      }
+
+      const { rpID, expectedOrigins } = resolveWebAuthnConfig(req);
+      const verification = await verifyAuthenticationResponse({
+        response: responseBody,
+        expectedChallenge: extractedChallenge,
+        expectedOrigin: expectedOrigins,
+        expectedRPID: rpID,
+        requireUserVerification: true,
+        credential: {
+          id: pk.credentialId,
+          publicKey: base64UrlToUint8Array(pk.publicKey),
+          counter: Number(pk.counter || 0),
+          transports: (Array.isArray(pk.transports) ? pk.transports : []) as any[],
+        },
+      });
+
+      if (!verification.verified) {
+        return res.status(401).json({ error: "Passkey tasdiqlanmadi." });
+      }
+
+      await db
+        .update(adminPasskeys)
+        .set({ counter: verification.authenticationInfo.newCounter, lastUsedAt: new Date() })
+        .where(eq(adminPasskeys.id, pk.id));
+
+      const cred = await ensureCanonicalAdminCredential();
+      const fp = getClientSecurityFingerprint(req);
+      const stepUpToken = createStepUpToken({
+        userId: req.auth?.userId || 0,
+        sessionVersion: Number(cred?.sessionVersion || 1),
+        uaHash: fp.uaHash,
+        method: "passkey",
+      });
+
+      res.json({ ok: true, stepUpToken, method: "passkey", expiresInSeconds: 300 });
+    } catch (error) {
+      console.error("Passkey step-up verify error:", error);
+      res.status(500).json({ error: "Passkey Step-Up tekshiruvida xatolik." });
+    }
+  });
+
+  router.get("/security-policy", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      const snapshot = await getAdminSecurityStatusSnapshot();
+      const fp = getClientSecurityFingerprint(req);
+      res.json({
+        policy: snapshot,
+        currentClient: {
+          ip: fp.ip,
+          ipPrefix: fp.ipPrefix,
+          uaLabel: fp.uaLabel,
+          deviceFingerprint: fp.deviceFingerprint,
+        },
+      });
+    } catch (error) {
+      console.error("Get security policy error:", error);
+      res.status(500).json({ error: "Xavfsizlik siyosatini yuklab bo'lmadi." });
+    }
+  });
+
+  router.patch("/security-policy", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin xavfsizlik qoidalarini o'zgartira oladi." });
+      }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+
+      const cred = await ensureCanonicalAdminCredential();
+      if (!cred) {
+        return res.status(503).json({ error: "Ma'lumotlar bazasi ulanmagan." });
+      }
+
+      const patch: Record<string, unknown> = { updatedAt: new Date() };
+      const changes: string[] = [];
+
+      if (typeof req.body?.loginAlertEnabled === "boolean") {
+        patch.loginAlertEnabled = req.body.loginAlertEnabled;
+        changes.push(`loginAlert=${req.body.loginAlertEnabled}`);
+      }
+      if (typeof req.body?.stepUpRequired === "boolean") {
+        patch.stepUpRequired = req.body.stepUpRequired;
+        changes.push(`stepUp=${req.body.stepUpRequired}`);
+      }
+      if (typeof req.body?.bindSessionToDevice === "boolean") {
+        patch.bindSessionToDevice = req.body.bindSessionToDevice;
+        changes.push(`deviceBind=${req.body.bindSessionToDevice}`);
+      }
+      if (typeof req.body?.bindSessionToIp === "string") {
+        const mode = req.body.bindSessionToIp.trim();
+        if (!["off", "subnet", "strict"].includes(mode)) {
+          return res.status(400).json({ error: "IP bog'lash rejimi faqat off, subnet yoki strict bo'lishi mumkin." });
+        }
+        patch.bindSessionToIp = mode;
+        changes.push(`ipBind=${mode}`);
+      }
+      if (typeof req.body?.allowedAdminIps === "string") {
+        const cleanAllowlist = req.body.allowedAdminIps
+          .split(/[\s,;]+/)
+          .map((s: string) => s.trim())
+          .filter((s: string) => /^[0-9a-fA-F.:/]{3,48}$/.test(s))
+          .slice(0, 40)
+          .join(", ");
+        const fp = getClientSecurityFingerprint(req);
+        if (cleanAllowlist && !isIpAllowedByList(fp.ip, cleanAllowlist) && req.body?.confirmSelfLockout !== true) {
+          return res.status(400).json({
+            error: `Diqqat: Sizning joriy IP manzilingiz (${fp.ip}) ushbu ro'yxatga kirmagan! O'zingizni bloklab qo'ymaslik uchun ${fp.ip} ni ham qo'shing.`,
+          });
+        }
+        patch.allowedAdminIps = cleanAllowlist || null;
+        changes.push(`allowlist=${cleanAllowlist || "hamma"}`);
+      }
+      if (typeof req.body?.immutableAuditChatId === "string") {
+        const cleanChat = req.body.immutableAuditChatId.replace(/[\r\n\s<>]/g, "").slice(0, 64);
+        if (cleanChat && !/^(-?\d+|@[a-zA-Z0-9_]{4,64})$/.test(cleanChat)) {
+          return res.status(400).json({
+            error: "Telegram Audit kanal ID formati noto'g'ri (masalan: -1001234567890 yoki @kanal_nomi).",
+          });
+        }
+        patch.immutableAuditChatId = cleanChat || null;
+        changes.push(`auditChannel=${cleanChat || "o'chirilgan"}`);
+      }
+
+      const db = getDb();
+      await db.update(adminCredentials).set(patch).where(eq(adminCredentials.id, cred.id));
+
+      const fp = getClientSecurityFingerprint(req);
+      await logAudit(
+        "Master Admin",
+        "admin_security_policy_updated",
+        "admin_credentials",
+        cred.id,
+        changes.join(", ") || "Xavfsizlik siyosati yangilandi",
+        fp.ip,
+        true
+      );
+
+      const snapshot = await getAdminSecurityStatusSnapshot();
+      res.json({ ok: true, policy: snapshot });
+    } catch (error) {
+      console.error("Update security policy error:", error);
+      res.status(500).json({ error: "Xavfsizlik siyosatini saqlab bo'lmadi." });
+    }
+  });
+
+  router.post("/security-policy/test-audit-channel", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin audit kanalini sinay oladi." });
+      }
+      const fp = getClientSecurityFingerprint(req);
+      const sent = await mirrorAuditToImmutableChannel({
+        actor: "Master Admin",
+        action: "admin_audit_channel_test",
+        entityType: "security_policy",
+        entityId: "test",
+        details: "O'zgartirib bo'lmaydigan Telegram Audit kanali muvaffaqiyatli sinovdan o'tdi.",
+        ipAddress: fp.ip,
+      });
+      if (!sent) {
+        return res.status(400).json({
+          error: "Telegram Audit kanaliga yuborilmadi. Botni kanalga Admin qiling va Chat ID ni to'g'ri kiriting.",
+        });
+      }
+      res.json({ ok: true, message: "Test audit xabari Telegram kanalga yuborildi!" });
+    } catch (error) {
+      console.error("Test audit channel error:", error);
+      res.status(500).json({ error: "Audit kanalini tekshirib bo'lmadi." });
+    }
+  });
+
+  router.delete("/security-policy/trusted-devices/:fp", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin qurilmalarni boshqara oladi." });
+      }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+      const nextList = await removeTrustedAdminDevice(String(req.params.fp || ""));
+      await logAudit(
+        "Master Admin",
+        "admin_trusted_device_removed",
+        "admin_credentials",
+        req.params.fp,
+        "Ishonchli qurilma ro'yxatdan o'chirildi",
+        undefined,
+        true
+      );
+      res.json({ ok: true, trustedDevices: nextList });
+    } catch (error) {
+      console.error("Remove trusted device error:", error);
+      res.status(500).json({ error: "Qurilmani o'chirib bo'lmadi." });
+    }
+  });
+
+  router.post("/auth/sessions/revoke-all", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin barcha sessiyalarni tugata oladi." });
+      }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+      const fp = getClientSecurityFingerprint(req);
+      const outcome = await triggerAdminPanicLockdown({
+        actor: "Master Admin (Panel)",
+        reason: "Admin panel orqali barcha faol sessiyalar va OAuth tokenlar tugatildi",
+        sourceIp: fp.ip,
+        lockLogin: false,
+      });
+
+      // Keep the verified Step-Up caller seamlessly logged in with the rotated sessionVersion
+      const refreshedToken = finalizeAdminLoginResponse(res, req, {
+        effectiveUserId: req.auth?.userId || 0,
+        effectiveTelegramId: req.auth?.telegramId || null,
+        effectiveRole: req.auth?.role || "admin",
+        isMasterAdmin: true,
+        sessionVersion: outcome.sessionVersion,
+      });
+
+      res.json({
+        ok: true,
+        token: refreshedToken,
+        sessionVersion: outcome.sessionVersion,
+        revokedOauthCount: outcome.revokedOauthCount,
+        message: `Barcha boshqa brauzer sessiyalari va ${outcome.revokedOauthCount} ta AI/OAuth token uzildi!`,
+      });
+    } catch (error) {
+      console.error("Revoke all admin sessions error:", error);
+      res.status(500).json({ error: "Sessiyalarni tugatishda xatolik yuz berdi." });
+    }
+  });
+
+  router.post("/auth/panic", async (req: AuthenticatedRequest, res) => {
+    setNoStoreHeaders(res);
+    try {
+      if (!req.auth?.isMasterAdmin && !isEnvAdminTelegramId(req.auth?.telegramId)) {
+        return res.status(403).json({ error: "Faqat Master Admin Panic rejimini yoqa oladi." });
+      }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+      const fp = getClientSecurityFingerprint(req);
+      const outcome = await triggerAdminPanicLockdown({
+        actor: "Master Admin (Panel Panic)",
+        reason: "Admin panel orqali Favqulodda Panic bloklash faollashtirildi",
+        sourceIp: fp.ip,
+        lockLogin: true,
+      });
+
+      clearSessionCookie(res, ADMIN_COOKIE_NAME, req);
+      res.json({
+        ok: true,
+        panicLocked: true,
+        sessionVersion: outcome.sessionVersion,
+        revokedOauthCount: outcome.revokedOauthCount,
+        message: "Favqulodda Panic rejimi yoqildi! Barcha kirishlar Telegram /unpanic buyrug'igacha yopildi.",
+      });
+    } catch (error) {
+      console.error("Admin panic lockdown error:", error);
+      res.status(500).json({ error: "Panic rejimini yoqib bo'lmadi." });
+    }
+  });
 
   // OTP-protected Platform Kill-Switch (Pause / Resume storefront & payments)
   router.post(
@@ -2225,8 +3227,9 @@ export function createAdminRouter() {
         recentAiCakes: allAiCakes.slice(0, 6),
         auditLogs: recentLogs,
         settings: canonicalSettings ? sanitizeStoreSettingsForClient(canonicalSettings) : null,
-        security: (() => {
+        security: await (async () => {
           const otpCfg = computeAdminEffectiveOtp(adminCredRows[0]);
+          const snapshot = await getAdminSecurityStatusSnapshot().catch(() => null);
           return {
             envAdminIdConfigured: getEnvAdminTelegramIds().length > 0,
             envPasscodeActive: Boolean((process.env.ADMIN_PASSCODE || "").trim()),
@@ -2242,6 +3245,20 @@ export function createAdminRouter() {
             activeBlockedIpsCount: securitySummary.activeBlockedCount,
             latestUnreadSecurityAlert:
               securitySummary.incidents.find((i) => !i.isReadByAdmin) || null,
+            sessionVersion: snapshot?.sessionVersion ?? Number(adminCredRows[0]?.sessionVersion || 1),
+            panicLocked: snapshot?.panicLocked ?? Boolean(adminCredRows[0]?.panicLocked),
+            panicLockedAt: snapshot?.panicLockedAt ?? null,
+            panicLockedBy: snapshot?.panicLockedBy ?? null,
+            loginAlertEnabled: snapshot?.loginAlertEnabled ?? true,
+            stepUpRequired: snapshot?.stepUpRequired ?? true,
+            bindSessionToDevice: snapshot?.bindSessionToDevice ?? true,
+            bindSessionToIp: snapshot?.bindSessionToIp ?? "subnet",
+            allowedAdminIps: snapshot?.allowedAdminIps ?? "",
+            immutableAuditChatId: snapshot?.immutableAuditChatId ?? "",
+            envAuditChannelConfigured: snapshot?.envAuditChannelConfigured ?? false,
+            trustedDevices: snapshot?.trustedDevices ?? [],
+            passkeyCount: snapshot?.passkeyCount ?? 0,
+            passkeys: snapshot?.passkeys ?? [],
           };
         })(),
         services: {
@@ -3388,6 +4405,14 @@ export function createAdminRouter() {
       if (!Number.isInteger(id) || id <= 0) {
         return res.status(400).json({ error: "Yaroqsiz mijoz ID." });
       }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
       await ensureDatabaseReady();
       const db = getDb();
       const updated = await db
@@ -3399,7 +4424,8 @@ export function createAdminRouter() {
         return res.status(404).json({ error: "Foydalanuvchi topilmadi." });
       }
       const { totpSecret: _totp, authCode: _auth, staffPasswordHash: _pw, ...safeUpdated } = updated[0];
-      await logAudit("Master Admin", "customer_promoted_admin", "users", id, safeUpdated.firstName);
+      const fp = getClientSecurityFingerprint(req);
+      await logAudit("Master Admin", "customer_promoted_admin", "users", id, safeUpdated.firstName, fp.ip, true);
       res.json({ customer: safeUpdated });
     } catch (error) {
       console.error("Promote admin error:", error);
@@ -6457,6 +7483,15 @@ export function createAdminRouter() {
 
   router.post("/api-keys", requireAdmin, async (req: AuthenticatedRequest, res) => {
     try {
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          ok: false,
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
       const body = req.body || {};
       const keyName = String(body.name || "Android Native App").trim().slice(0, 80);
       if (keyName.length < 2) {
@@ -6499,12 +7534,15 @@ export function createAdminRouter() {
         })
         .returning();
 
+      const fp = getClientSecurityFingerprint(req);
       await logAudit(
         req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
         "create_api_key",
         "api_key",
         inserted[0]?.id,
-        `${keyName} (${bId})`
+        `${keyName} (${bId})`,
+        fp.ip,
+        true
       );
 
       res.json({ ok: true, apiKey: inserted[0] });
@@ -6519,6 +7557,15 @@ export function createAdminRouter() {
       const keyId = Number(req.params.id) || 0;
       if (!keyId || keyId <= 0) {
         return res.status(400).json({ ok: false, error: "Noto'g'ri API kalit ID." });
+      }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          ok: false,
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
       }
       const body = req.body || {};
       const patch: Record<string, any> = { updatedAt: new Date() };
@@ -6571,12 +7618,15 @@ export function createAdminRouter() {
         return res.status(404).json({ ok: false, error: "API kaliti topilmadi." });
       }
 
+      const fp = getClientSecurityFingerprint(req);
       await logAudit(
         req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
         "update_api_key",
         "api_key",
         keyId,
-        body.rotateKey ? "Kalit yangilandi (rotate)" : `Yangilandi: ${updated[0].name}`
+        body.rotateKey ? "Kalit yangilandi (rotate)" : `Yangilandi: ${updated[0].name}`,
+        fp.ip,
+        true
       );
 
       res.json({ ok: true, apiKey: updated[0] });
@@ -6592,14 +7642,26 @@ export function createAdminRouter() {
       if (!keyId || keyId <= 0) {
         return res.status(400).json({ ok: false, error: "Noto'g'ri API kalit ID." });
       }
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          ok: false,
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
       const db = getDb();
       await db.delete(apiKeys).where(eq(apiKeys.id, keyId));
+      const fp = getClientSecurityFingerprint(req);
       await logAudit(
         req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
         "delete_api_key",
         "api_key",
         keyId,
-        `API kalit #${keyId} o'chirildi`
+        `API kalit #${keyId} o'chirildi`,
+        fp.ip,
+        true
       );
       res.json({ ok: true, message: "API kaliti muvaffaqiyatli o'chirildi." });
     } catch (err) {

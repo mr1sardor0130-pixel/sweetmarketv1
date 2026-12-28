@@ -25,11 +25,13 @@ import {
   FileCheck2,
   FileText,
   Filter,
+  Fingerprint,
   FolderOpen,
   Globe,
   HardDrive,
   ImagePlus,
   KeyRound,
+  Laptop,
   LayoutDashboard,
   Link2,
   Loader2,
@@ -46,12 +48,14 @@ import {
   Power,
   Presentation,
   QrCode,
+  Radio,
   RefreshCw,
   Search,
   Send,
   Settings,
   Shield,
   ShieldAlert,
+  ShieldBan,
   ShieldCheck,
   ShoppingBag,
   Smartphone,
@@ -67,6 +71,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { AdminBatchImporterPanel, AdminQuickAddBar } from "./AdminProductSpeedTools";
 import AdminPresentationStudio from "./AdminPresentationStudio";
 import { AdminMailWorkspace } from "./AdminMailWorkspace";
@@ -185,6 +190,13 @@ export default function AdminPanel({
     callerVerifiedAsAdmin: boolean;
     callerIsMasterAdmin: boolean;
     dbConnected: boolean;
+    panicLocked: boolean;
+    passkeyCount: number;
+    sessionVersion: number;
+    stepUpRequired: boolean;
+    loginAlertEnabled: boolean;
+    bindSessionToDevice: boolean;
+    bindSessionToIp: "off" | "subnet" | "strict";
   }>({
     loading: true,
     needsSetup: false,
@@ -197,6 +209,13 @@ export default function AdminPanel({
     callerVerifiedAsAdmin: false,
     callerIsMasterAdmin: false,
     dbConnected: true,
+    panicLocked: false,
+    passkeyCount: 0,
+    sessionVersion: 1,
+    stepUpRequired: true,
+    loginAlertEnabled: true,
+    bindSessionToDevice: true,
+    bindSessionToIp: "subnet",
   });
   const [adminIdInput, setAdminIdInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
@@ -511,6 +530,44 @@ export default function AdminPanel({
   const [adminPwConfirm, setAdminPwConfirm] = useState("");
   const [isChangingAdminPw, setIsChangingAdminPw] = useState(false);
 
+  // 5-Layer Master Admin Shield (Passkey, Step-Up 2FA, Panic, Session Binding, Audit Mirror)
+  const [isPasskeyLoggingIn, setIsPasskeyLoggingIn] = useState(false);
+  const [stepUpRequest, setStepUpRequest] = useState<{
+    methods: { totp: boolean; telegram: boolean; passkey: boolean };
+    message: string;
+    resolve: (token: string) => void;
+    reject: (err: Error) => void;
+  } | null>(null);
+  const [stepUpOtpCode, setStepUpOtpCode] = useState("");
+  const [stepUpBusy, setStepUpBusy] = useState(false);
+  const [stepUpSendingTg, setStepUpSendingTg] = useState(false);
+  const [stepUpError, setStepUpError] = useState<string | null>(null);
+  const [stepUpInfo, setStepUpInfo] = useState<string | null>(null);
+
+  const [securityPolicyData, setSecurityPolicyData] = useState<any | null>(null);
+  const [currentClientInfo, setCurrentClientInfo] = useState<{
+    ip: string;
+    ipPrefix: string;
+    uaLabel: string;
+    deviceFingerprint: string;
+  } | null>(null);
+  const [policyDraft, setPolicyDraft] = useState({
+    loginAlertEnabled: true,
+    stepUpRequired: true,
+    bindSessionToDevice: true,
+    bindSessionToIp: "subnet" as "off" | "subnet" | "strict",
+    allowedAdminIps: "",
+    immutableAuditChatId: "",
+  });
+  const [passkeyLabelInput, setPasskeyLabelInput] = useState("");
+  const [isRegisteringPasskey, setIsRegisteringPasskey] = useState(false);
+  const [deletingPasskeyId, setDeletingPasskeyId] = useState<number | null>(null);
+  const [isSavingSecurityPolicy, setIsSavingSecurityPolicy] = useState(false);
+  const [isTestingAuditChannel, setIsTestingAuditChannel] = useState(false);
+  const [isRevokingSessions, setIsRevokingSessions] = useState(false);
+  const [isTriggeringPanic, setIsTriggeringPanic] = useState(false);
+  const [revokingDeviceFp, setRevokingDeviceFp] = useState<string | null>(null);
+
   // Platform Pause / Kill-Switch (OTP-protected) State
   const DEFAULT_PAUSE_MSG =
     "Platformada texnik tanaffus (YaTT ga o'tish ishlari olib borilmoqda). Tez orada qaytamiz!";
@@ -684,6 +741,16 @@ export default function AdminPanel({
           callerVerifiedAsAdmin: Boolean(data.callerVerifiedAsAdmin),
           callerIsMasterAdmin: Boolean(data.callerIsMasterAdmin),
           dbConnected: Boolean(data.dbConnected),
+          panicLocked: Boolean(data.panicLocked),
+          passkeyCount: Number(data.passkeyCount || 0),
+          sessionVersion: Number(data.sessionVersion || 1),
+          stepUpRequired: data.stepUpRequired !== false,
+          loginAlertEnabled: data.loginAlertEnabled !== false,
+          bindSessionToDevice: data.bindSessionToDevice !== false,
+          bindSessionToIp:
+            data.bindSessionToIp === "off" || data.bindSessionToIp === "strict"
+              ? data.bindSessionToIp
+              : "subnet",
         });
       } else {
         setAuthStatus((prev) => ({ ...prev, loading: false }));
@@ -702,7 +769,7 @@ export default function AdminPanel({
           } else if (!adminTokenRef.current) {
             setCookieAuthenticated(false);
           }
-        } else if (sessionRes.status === 401 && !adminTokenRef.current) {
+        } else if ((sessionRes.status === 401 || sessionRes.status === 423) && !adminTokenRef.current) {
           setCookieAuthenticated(false);
         }
       }
@@ -717,7 +784,30 @@ export default function AdminPanel({
     }
   };
 
-  const apiFetch = async (url: string, options: RequestInit = {}) => {
+  const promptAdminStepUp = (
+    methods?: { totp?: boolean; telegram?: boolean; passkey?: boolean },
+    message?: string
+  ): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      setStepUpOtpCode("");
+      setStepUpError(null);
+      setStepUpInfo(null);
+      setStepUpRequest({
+        methods: {
+          totp: Boolean(methods?.totp),
+          telegram: Boolean(methods?.telegram),
+          passkey: Boolean(methods?.passkey),
+        },
+        message:
+          message ||
+          "Ushbu muhim xavfsizlik amalini bajarish uchun qo'shimcha tasdiqlash (Step-Up 2FA) talab qilinadi.",
+        resolve,
+        reject,
+      });
+    });
+  };
+
+  const apiFetch = async (url: string, options: RequestInit = {}, internalRetriedStepUp = false): Promise<any> => {
     const reqEpoch = authEpochRef.current;
     const headers: Record<string, string> = {
       "X-Requested-With": "XMLHttpRequest",
@@ -737,8 +827,8 @@ export default function AdminPanel({
       cache: "no-store",
     });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      // Ignore stale 401 from requests issued before the latest login/logout transition
+    if (res.status === 401 || res.status === 423) {
+      // Ignore stale 401/423 from requests issued before the latest login/logout transition
       if (reqEpoch === authEpochRef.current) {
         authEpochRef.current += 1;
         adminTokenRef.current = null;
@@ -748,7 +838,21 @@ export default function AdminPanel({
           void refreshAuthStatus({ skipSessionCheck: true });
         }
       }
-      throw new Error(data.error || "Admin sessiyasi tugagan. Qayta kiring.");
+      throw new Error(data.error || "Admin sessiyasi tugagan yoki bloklangan. Qayta kiring.");
+    }
+    if (res.status === 428 && data?.stepUpRequired && !internalRetriedStepUp) {
+      const stepUpToken = await promptAdminStepUp(data.methods, data.error);
+      return apiFetch(
+        url,
+        {
+          ...options,
+          headers: {
+            ...(options.headers as Record<string, string>),
+            "X-Admin-Stepup": stepUpToken,
+          },
+        },
+        true
+      );
     }
     if (!res.ok) {
       throw new Error(data.error || "So'rovda xatolik yuz berdi.");
@@ -877,10 +981,11 @@ export default function AdminPanel({
         });
         prevUnreadSecurityRef.current = Number(sAlerts.unreadCount || 0);
       } else if (targetSection === "settings") {
-        const [dData, sData, diagData] = await Promise.all([
+        const [dData, sData, diagData, secPolicyRes] = await Promise.all([
           apiFetch("/api/admin/dashboard"),
           apiFetch("/api/admin/settings"),
           apiFetch("/api/admin/diagnostics").catch(() => ({ diagnostics: null })),
+          apiFetch("/api/admin/security-policy").catch(() => null),
         ]);
         setDashboard(dData);
         setSettings(sData.settings);
@@ -891,6 +996,22 @@ export default function AdminPanel({
           });
         }
         setDiagnostics(diagData.diagnostics || null);
+        if (secPolicyRes?.policy) {
+          setSecurityPolicyData(secPolicyRes.policy);
+          setCurrentClientInfo(secPolicyRes.currentClient || null);
+          setPolicyDraft({
+            loginAlertEnabled: secPolicyRes.policy.loginAlertEnabled !== false,
+            stepUpRequired: secPolicyRes.policy.stepUpRequired !== false,
+            bindSessionToDevice: secPolicyRes.policy.bindSessionToDevice !== false,
+            bindSessionToIp:
+              secPolicyRes.policy.bindSessionToIp === "off" ||
+              secPolicyRes.policy.bindSessionToIp === "strict"
+                ? secPolicyRes.policy.bindSessionToIp
+                : "subnet",
+            allowedAdminIps: secPolicyRes.policy.allowedAdminIps || "",
+            immutableAuditChatId: secPolicyRes.policy.immutableAuditChatId || "",
+          });
+        }
       }
     } catch (err: any) {
       showToast(err.message || "Ma'lumotlarni yuklab bo'lmadi");
@@ -1193,6 +1314,223 @@ export default function AdminPanel({
       setAuthError("Telegram OTP qayta yuborishda xatolik.");
     } finally {
       setIsResendingAdminOtp(false);
+    }
+  };
+
+  const handlePasskeyLogin = async () => {
+    setAuthError(null);
+    setIsPasskeyLoggingIn(true);
+    try {
+      const optRes = await fetch("/api/admin/auth/passkey/login/options", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        cache: "no-store",
+      });
+      const optData = await optRes.json().catch(() => ({}));
+      if (!optRes.ok) {
+        if (optData.securityLockdown && optData.incident) {
+          triggerSecurityLockdown(optData.incident);
+          return;
+        }
+        setAuthError(optData.error || "Passkey login so'rovini boshlab bo'lmadi.");
+        return;
+      }
+
+      let assertion: any;
+      try {
+        assertion = await startAuthentication({ optionsJSON: optData.options });
+      } catch (err: any) {
+        const msg = String(err?.name || err?.message || "");
+        if (msg.includes("NotAllowedError")) {
+          setAuthError("Passkey tasdiqlash bekor qilindi yoki brauzer ichki oynasida bloklandi. Panelni alohida Chrome/Safari oynasida ochib urining.");
+        } else {
+          setAuthError(err?.message || "Biometrik Passkey tekshiruvi amalga oshmadi.");
+        }
+        return;
+      }
+
+      const verifyRes = await fetch("/api/admin/auth/passkey/login/verify", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        credentials: "include",
+        cache: "no-store",
+        body: JSON.stringify({ response: assertion }),
+      });
+      const data = await verifyRes.json().catch(() => ({}));
+      if (!verifyRes.ok) {
+        if (data.securityLockdown && data.incident) {
+          triggerSecurityLockdown(data.incident);
+          return;
+        }
+        setAuthError(data.error || "Passkey tasdiqlanmadi.");
+        return;
+      }
+
+      authEpochRef.current += 1;
+      adminTokenRef.current = data.token || null;
+      setAdminToken(data.token);
+      setCookieAuthenticated(true);
+      setAdminRole(data.role || "admin");
+      setIsMasterAdmin(Boolean(data.isMasterAdmin));
+      setPasswordInput("");
+      setConfirmPasswordInput("");
+      setTotpCodeInput("");
+      setAdminOtpChallenge(null);
+      showToast(`Passkey (${data.passkeyLabel || "Biometriya"}) bilan kirdingiz!`);
+    } catch {
+      setAuthError("Passkey orqali kirishda tarmoq xatoligi yuz berdi.");
+    } finally {
+      setIsPasskeyLoggingIn(false);
+    }
+  };
+
+  const handleStepUpVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stepUpRequest) return;
+    const cleanCode = stepUpOtpCode.replace(/\D/g, "").slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setStepUpError("6 xonali tasdiqlash kodini kiriting.");
+      return;
+    }
+    setStepUpBusy(true);
+    setStepUpError(null);
+    try {
+      const data = await apiFetch("/api/admin/auth/step-up/verify", {
+        method: "POST",
+        body: JSON.stringify({ otpCode: cleanCode }),
+      });
+      const resolver = stepUpRequest.resolve;
+      setStepUpRequest(null);
+      setStepUpOtpCode("");
+      resolver(data.stepUpToken);
+    } catch (err: any) {
+      setStepUpError(err?.message || "Step-Up kodi noto'g'ri.");
+    } finally {
+      setStepUpBusy(false);
+    }
+  };
+
+  const handleStepUpSendTelegramOtp = async () => {
+    setStepUpSendingTg(true);
+    setStepUpError(null);
+    setStepUpInfo(null);
+    try {
+      const data = await apiFetch("/api/admin/auth/action-otp/send", {
+        method: "POST",
+        body: JSON.stringify({ purpose: "step_up" }),
+      });
+      setStepUpInfo(
+        `6 xonali Step-Up kod Telegramga (${data.maskedRecipient || "Master Admin"}) yuborildi.`
+      );
+    } catch (err: any) {
+      setStepUpError(err?.message || "Telegramga Step-Up kod yuborib bo'lmadi.");
+    } finally {
+      setStepUpSendingTg(false);
+    }
+  };
+
+  const handleStepUpPasskey = async () => {
+    if (!stepUpRequest) return;
+    setStepUpBusy(true);
+    setStepUpError(null);
+    try {
+      const optData = await apiFetch("/api/admin/auth/passkey/step-up/options", {
+        method: "POST",
+      });
+      const assertion = await startAuthentication({ optionsJSON: optData.options });
+      const verifyData = await apiFetch("/api/admin/auth/passkey/step-up/verify", {
+        method: "POST",
+        body: JSON.stringify({ response: assertion }),
+      });
+      const resolver = stepUpRequest.resolve;
+      setStepUpRequest(null);
+      resolver(verifyData.stepUpToken);
+    } catch (err: any) {
+      const msg = String(err?.name || err?.message || "");
+      if (msg.includes("NotAllowedError")) {
+        setStepUpError("Passkey tasdiqlash bekor qilindi yoki brauzer ichki oynasida bloklandi.");
+      } else {
+        setStepUpError(err?.message || "Passkey Step-Up tasdiqlanmadi.");
+      }
+    } finally {
+      setStepUpBusy(false);
+    }
+  };
+
+  const refreshSecurityPolicy = async () => {
+    try {
+      const secPolicyRes = await apiFetch("/api/admin/security-policy");
+      if (secPolicyRes?.policy) {
+        setSecurityPolicyData(secPolicyRes.policy);
+        setCurrentClientInfo(secPolicyRes.currentClient || null);
+        setPolicyDraft({
+          loginAlertEnabled: secPolicyRes.policy.loginAlertEnabled !== false,
+          stepUpRequired: secPolicyRes.policy.stepUpRequired !== false,
+          bindSessionToDevice: secPolicyRes.policy.bindSessionToDevice !== false,
+          bindSessionToIp:
+            secPolicyRes.policy.bindSessionToIp === "off" ||
+            secPolicyRes.policy.bindSessionToIp === "strict"
+              ? secPolicyRes.policy.bindSessionToIp
+              : "subnet",
+          allowedAdminIps: secPolicyRes.policy.allowedAdminIps || "",
+          immutableAuditChatId: secPolicyRes.policy.immutableAuditChatId || "",
+        });
+      }
+    } catch {
+      // ignore silent refresh errors
+    }
+  };
+
+  const handleRegisterPasskey = async () => {
+    setIsRegisteringPasskey(true);
+    try {
+      const optData = await apiFetch("/api/admin/auth/passkey/register/options", {
+        method: "POST",
+      });
+      let attestation: any;
+      try {
+        attestation = await startRegistration({ optionsJSON: optData.options });
+      } catch (err: any) {
+        const msg = String(err?.name || err?.message || "");
+        if (msg.includes("NotAllowedError") || msg.includes("SecurityError")) {
+          showToast(
+            "Passkey oynasi bekor qilindi yoki iframe ichida cheklangan — to'g'ridan-to'g'ri saytda ochib urining."
+          );
+        } else {
+          showToast(err?.message || "Qurilma Passkey yaratib bermadi.");
+        }
+        return;
+      }
+      const saveData = await apiFetch("/api/admin/auth/passkey/register/verify", {
+        method: "POST",
+        body: JSON.stringify({
+          label: passkeyLabelInput.trim() || "Master Admin Passkey",
+          response: attestation,
+        }),
+      });
+      setPasskeyLabelInput("");
+      setSecurityPolicyData((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              passkeys: saveData.passkeys || [],
+              passkeyCount: (saveData.passkeys || []).length,
+            }
+          : prev
+      );
+      void refreshAuthStatus({ skipSessionCheck: true });
+      showToast("Yangi biometrik Passkey muvaffaqiyatli ulandi!");
+    } catch (err: any) {
+      showToast(err?.message || "Passkey qo'shib bo'lmadi.");
+    } finally {
+      setIsRegisteringPasskey(false);
     }
   };
 
@@ -1839,6 +2177,19 @@ export default function AdminPanel({
             </div>
           )}
 
+          {authStatus.panicLocked && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 space-y-1">
+              <div className="font-bold flex items-center gap-1.5 text-rose-800">
+                <ShieldBan className="w-4 h-4 shrink-0" />
+                <span>FAVQULODDA PANIC BLOKLASH FAOL!</span>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                Admin panelga kirish va AI integratsiya tokenlari favqulodda to&apos;xtatilgan. Tiklash
+                uchun Master Admin Telegram botingizga <code>/unpanic</code> buyrug&apos;ini yuboring.
+              </p>
+            </div>
+          )}
+
           {!authStatus.loading && (
             <div className="flex flex-wrap gap-1.5 text-[11px]">
               {authStatus.envAdminIdConfigured && (
@@ -1866,6 +2217,11 @@ export default function AdminPanel({
                     : authStatus.loginOtpMethod === "both"
                     ? "Telegram + 2FA OTP Faol"
                     : "2FA OTP Yoqilgan"}
+                </span>
+              )}
+              {authStatus.passkeyCount > 0 && (
+                <span className="px-2.5 py-1 rounded-md font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  Passkey Kalit ({authStatus.passkeyCount} ta)
                 </span>
               )}
             </div>
@@ -2180,7 +2536,7 @@ export default function AdminPanel({
 
               <button
                 type="submit"
-                disabled={isAuthenticating}
+                disabled={isAuthenticating || isPasskeyLoggingIn || authStatus.panicLocked}
                 className="w-full py-2.5 px-4 bg-[#5B2E10] hover:bg-[#4D2409] text-white text-sm font-semibold rounded-lg transition cursor-pointer disabled:opacity-60"
               >
                 {isAuthenticating
@@ -2191,6 +2547,26 @@ export default function AdminPanel({
                   ? "Davom etish (OTP tasdiqlash)"
                   : "CRM Panelni Ochish"}
               </button>
+
+              {!authStatus.needsSetup && authStatus.passkeyCount > 0 && (
+                <button
+                  type="button"
+                  disabled={isPasskeyLoggingIn || isAuthenticating || authStatus.panicLocked}
+                  onClick={handlePasskeyLogin}
+                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg transition cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  {isPasskeyLoggingIn ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Fingerprint className="w-4 h-4 text-emerald-400" />
+                  )}
+                  <span>
+                    {isPasskeyLoggingIn
+                      ? "Biometriya tekshirilmoqda..."
+                      : "Passkey / FaceID / Barmoq izi bilan kirish"}
+                  </span>
+                </button>
+              )}
 
               {!authStatus.needsSetup && !authStatus.envPasscodeActive && (
                 <div className="text-center pt-1">
@@ -9035,6 +9411,473 @@ export default function AdminPanel({
                   )}
                 </div>
 
+                {/* 5-Layer Anti-Impersonation Master Admin Shield */}
+                {isMasterAdmin && (
+                  <div className="pt-5 border-t border-slate-200 space-y-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <ShieldAlert className="w-4 h-4 text-[#5B2E10]" />
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">
+                            Master Admin Qalqoni (5 Qadam Anti-Impersonation)
+                          </h3>
+                          <p className="text-[11px] text-slate-500">
+                            Soxta admin kirishiga qarshi Passkey, Telegram Panic, Step-Up 2FA, IP/Qurilma bog&apos;lash va Audit kanali
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded border text-[11px] font-mono font-semibold bg-slate-100 text-slate-800 border-slate-200">
+                          Sessiya v{securityPolicyData?.sessionVersion ?? dashboard?.security?.sessionVersion ?? 1}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                            securityPolicyData?.panicLocked
+                              ? "bg-rose-100 text-rose-800 border-rose-300"
+                              : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          }`}
+                        >
+                          {securityPolicyData?.panicLocked ? "PANIC BLOKDA" : "Himoya Faol"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Global Kill-Switch & Panic Buttons */}
+                    <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="font-bold text-rose-950 flex items-center gap-1.5">
+                          <Radio className="w-3.5 h-3.5 text-rose-600" />
+                          <span>Telegram &amp; Panel Favqulodda Boshqaruvi</span>
+                        </div>
+                        <p className="text-[11px] text-rose-900/80">
+                          Botda <code>/panic</code>, <code>/unpanic</code>, <code>/sec_status</code> buyruqlari ham 1 soniyada ishlaydi.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isRevokingSessions}
+                          onClick={async () => {
+                            setIsRevokingSessions(true);
+                            try {
+                              const res = await apiFetch("/api/admin/auth/sessions/revoke-all", {
+                                method: "POST",
+                              });
+                              if (res.token) {
+                                adminTokenRef.current = res.token;
+                                setAdminToken(res.token);
+                              }
+                              await refreshSecurityPolicy();
+                              showToast(res.message || "Barcha boshqa sessiyalar tugatildi!");
+                            } catch (err: any) {
+                              showToast(err?.message || "Sessiyalarni tugatib bo'lmadi");
+                            } finally {
+                              setIsRevokingSessions(false);
+                            }
+                          }}
+                          className="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+                        >
+                          {isRevokingSessions ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <LogOut className="w-3.5 h-3.5" />
+                          )}
+                          <span>Barcha Boshqa Sessiyalarni Tugatish</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isTriggeringPanic}
+                          onClick={async () => {
+                            setIsTriggeringPanic(true);
+                            try {
+                              const res = await apiFetch("/api/admin/auth/panic", {
+                                method: "POST",
+                              });
+                              authEpochRef.current += 1;
+                              adminTokenRef.current = null;
+                              setAdminToken(null);
+                              setCookieAuthenticated(false);
+                              showToast(res.message || "Panic rejimi yoqildi!");
+                              void refreshAuthStatus({ skipSessionCheck: true });
+                            } catch (err: any) {
+                              showToast(err?.message || "Panic rejimini yoqib bo'lmadi");
+                            } finally {
+                              setIsTriggeringPanic(false);
+                            }
+                          }}
+                          className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
+                        >
+                          {isTriggeringPanic ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ShieldBan className="w-3.5 h-3.5" />
+                          )}
+                          <span>Panic Bloklash</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Passkey / WebAuthn Biometric Keys */}
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Fingerprint className="w-4 h-4 text-emerald-700" />
+                          <div>
+                            <div className="font-bold text-slate-900">
+                              Passkey / FaceID / USB Kalitlar (WebAuthn FIDO2)
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Parol va OTP o&apos;g&apos;irlansa ham soxta sayt yoki begona qurilmadan kirib bo&apos;lmaydi
+                            </p>
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-semibold text-slate-700">
+                          {(securityPolicyData?.passkeys || []).length} ta kalit
+                        </span>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={passkeyLabelInput}
+                          onChange={(e) => setPasskeyLabelInput(e.target.value)}
+                          placeholder="Kalit nomi (masalan: Sardor iPhone FaceID yoki MacBook)"
+                          className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          disabled={isRegisteringPasskey}
+                          onClick={handleRegisterPasskey}
+                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                        >
+                          {isRegisteringPasskey ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Fingerprint className="w-3.5 h-3.5" />
+                          )}
+                          <span>Passkey Kalit Qo&apos;shish</span>
+                        </button>
+                      </div>
+
+                      {(securityPolicyData?.passkeys || []).length > 0 && (
+                        <div className="divide-y divide-slate-200 bg-white border border-slate-200 rounded-lg">
+                          {(securityPolicyData?.passkeys || []).map((pk: any) => (
+                            <div
+                              key={pk.id}
+                              className="px-3 py-2.5 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                                  <Fingerprint className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                  <span>{pk.label}</span>
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {pk.deviceType} ·{" "}
+                                  {pk.lastUsedAt
+                                    ? `Oxirgi kirish: ${new Date(pk.lastUsedAt).toLocaleString("uz-UZ")}`
+                                    : "Hali ishlatilmagan"}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={deletingPasskeyId === pk.id}
+                                onClick={async () => {
+                                  setDeletingPasskeyId(pk.id);
+                                  try {
+                                    const res = await apiFetch(`/api/admin/auth/passkeys/${pk.id}`, {
+                                      method: "DELETE",
+                                    });
+                                    setSecurityPolicyData((prev: any) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            passkeys: res.passkeys || [],
+                                            passkeyCount: (res.passkeys || []).length,
+                                          }
+                                        : prev
+                                    );
+                                    void refreshAuthStatus({ skipSessionCheck: true });
+                                    showToast("Passkey o'chirildi");
+                                  } catch (err: any) {
+                                    showToast(err?.message || "Passkey ni o'chirib bo'lmadi");
+                                  } finally {
+                                    setDeletingPasskeyId(null);
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer disabled:opacity-60 shrink-0"
+                              >
+                                O&apos;chirish
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Session Binding, Login Alerts, IP Allowlist & Immutable Audit Channel */}
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                      <div className="font-bold text-slate-900">
+                        Sessiya Bog&apos;lash, Real-vaqt Ogohlantirish va Audit Kanali
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        <label className="flex items-start gap-2.5 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={policyDraft.loginAlertEnabled}
+                            onChange={(e) =>
+                              setPolicyDraft((p) => ({ ...p, loginAlertEnabled: e.target.checked }))
+                            }
+                            className="mt-0.5 rounded border-slate-300"
+                          />
+                          <div>
+                            <div className="font-semibold text-slate-800">
+                              Real-vaqt Telegram kirish signali
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Har bir admin kirishida &laquo;Bu men emasman!&raquo; 1-bosish tugmasi bilan xabar yuboradi
+                            </div>
+                          </div>
+                        </label>
+
+                        <label className="flex items-start gap-2.5 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={policyDraft.stepUpRequired}
+                            onChange={(e) =>
+                              setPolicyDraft((p) => ({ ...p, stepUpRequired: e.target.checked }))
+                            }
+                            className="mt-0.5 rounded border-slate-300"
+                          />
+                          <div>
+                            <div className="font-semibold text-slate-800">
+                              Step-Up 2FA (Qayta tasdiqlash)
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Parol, API kalit, OAuth/AI ruxsatlari va rol berishda qayta 2FA so&apos;raydi
+                            </div>
+                          </div>
+                        </label>
+
+                        <label className="flex items-start gap-2.5 p-2.5 bg-white border border-slate-200 rounded-lg cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={policyDraft.bindSessionToDevice}
+                            onChange={(e) =>
+                              setPolicyDraft((p) => ({ ...p, bindSessionToDevice: e.target.checked }))
+                            }
+                            className="mt-0.5 rounded border-slate-300"
+                          />
+                          <div>
+                            <div className="font-semibold text-slate-800">
+                              Sessiyani brauzerga bog&apos;lash
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              O&apos;g&apos;irlangan cookie boshqa qurilma/brauzerda avtomatik rad etiladi
+                            </div>
+                          </div>
+                        </label>
+
+                        <div className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-1">
+                          <label className="block font-semibold text-slate-800">
+                            Sessiyani IP ga bog&apos;lash rejimi
+                          </label>
+                          <select
+                            value={policyDraft.bindSessionToIp}
+                            onChange={(e) =>
+                              setPolicyDraft((p) => ({
+                                ...p,
+                                bindSessionToIp: e.target.value as "off" | "subnet" | "strict",
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded text-xs font-medium"
+                          >
+                            <option value="subnet">Subnet (/24) bog&apos;lash — Tavsiya etiladi</option>
+                            <option value="strict">Qat&apos;iy aniq IP bog&apos;lash (Strict)</option>
+                            <option value="off">IP bog&apos;lamaslik (Faqat brauzer + vN)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-semibold text-slate-700">
+                              Ruxsat etilgan Admin IP / CIDR (Allowlist)
+                            </label>
+                            {currentClientInfo?.ip && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const existing = policyDraft.allowedAdminIps
+                                    .split(/[\s,;]+/)
+                                    .map((s) => s.trim())
+                                    .filter(Boolean);
+                                  if (!existing.includes(currentClientInfo.ip)) {
+                                    existing.push(currentClientInfo.ip);
+                                  }
+                                  setPolicyDraft((p) => ({
+                                    ...p,
+                                    allowedAdminIps: existing.join(", "),
+                                  }));
+                                }}
+                                className="text-[11px] font-semibold text-sky-700 hover:underline cursor-pointer"
+                              >
+                                + Joriy IP ({currentClientInfo.ip})
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            value={policyDraft.allowedAdminIps}
+                            onChange={(e) =>
+                              setPolicyDraft((p) => ({ ...p, allowedAdminIps: e.target.value }))
+                            }
+                            placeholder="Bo'sh = barcha IP (yoki 84.54.70.12, 185.139.138.0/24)"
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono text-[11px]"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-semibold text-slate-700">
+                              O&apos;zgarmas Telegram Audit Kanal ID
+                            </label>
+                            <button
+                              type="button"
+                              disabled={isTestingAuditChannel}
+                              onClick={async () => {
+                                setIsTestingAuditChannel(true);
+                                try {
+                                  const res = await apiFetch(
+                                    "/api/admin/security-policy/test-audit-channel",
+                                    { method: "POST" }
+                                  );
+                                  showToast(res.message || "Audit kanaliga test xabar yuborildi!");
+                                } catch (err: any) {
+                                  showToast(err?.message || "Audit kanalini sinab bo'lmadi");
+                                } finally {
+                                  setIsTestingAuditChannel(false);
+                                }
+                              }}
+                              className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer disabled:opacity-60"
+                            >
+                              {isTestingAuditChannel ? "Yuborilmoqda..." : "Kanalni sinash"}
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={policyDraft.immutableAuditChatId}
+                            onChange={(e) =>
+                              setPolicyDraft((p) => ({ ...p, immutableAuditChatId: e.target.value }))
+                            }
+                            placeholder="-1001234567890 (yoki ADMIN_AUDIT_CHANNEL_ID)"
+                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono text-[11px]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        {currentClientInfo && (
+                          <span className="text-[11px] text-slate-500">
+                            Joriy qurilma: <b>{currentClientInfo.uaLabel}</b> · IP:{" "}
+                            <code>{currentClientInfo.ip}</code>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isSavingSecurityPolicy}
+                          onClick={async () => {
+                            setIsSavingSecurityPolicy(true);
+                            try {
+                              const res = await apiFetch("/api/admin/security-policy", {
+                                method: "PATCH",
+                                body: JSON.stringify(policyDraft),
+                              });
+                              if (res.policy) {
+                                setSecurityPolicyData(res.policy);
+                              }
+                              void refreshAuthStatus({ skipSessionCheck: true });
+                              showToast("Xavfsizlik siyosati muvaffaqiyatli saqlandi!");
+                            } catch (err: any) {
+                              showToast(err?.message || "Xavfsizlik siyosatini saqlab bo'lmadi");
+                            } finally {
+                              setIsSavingSecurityPolicy(false);
+                            }
+                          }}
+                          className="px-4 py-2 bg-[#5B2E10] hover:bg-[#48230B] text-white font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5 ml-auto disabled:opacity-60"
+                        >
+                          {isSavingSecurityPolicy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Xavfsizlik Siyosatini Saqlash</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Trusted Devices */}
+                    {(securityPolicyData?.trustedDevices || []).length > 0 && (
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div className="flex items-center gap-2 font-bold text-slate-900">
+                          <Laptop className="w-4 h-4 text-sky-700" />
+                          <span>Ishonchli Qurilmalar Ro&apos;yxati</span>
+                        </div>
+                        <div className="divide-y divide-slate-200 bg-white border border-slate-200 rounded-lg">
+                          {(securityPolicyData?.trustedDevices || []).map((dev: any) => (
+                            <div
+                              key={dev.fingerprint}
+                              className="px-3 py-2 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 truncate">
+                                  {dev.uaLabel || "Brauzer"}{" "}
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    ({dev.ipPrefix || dev.ip})
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  Tasdiqlangan:{" "}
+                                  {dev.trustedAt
+                                    ? new Date(dev.trustedAt).toLocaleString("uz-UZ")
+                                    : "-"}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={revokingDeviceFp === dev.fingerprint}
+                                onClick={async () => {
+                                  setRevokingDeviceFp(dev.fingerprint);
+                                  try {
+                                    const res = await apiFetch(
+                                      `/api/admin/security-policy/trusted-devices/${encodeURIComponent(dev.fingerprint)}`,
+                                      { method: "DELETE" }
+                                    );
+                                    setSecurityPolicyData((prev: any) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            trustedDevices: res.trustedDevices || [],
+                                          }
+                                        : prev
+                                    );
+                                    showToast("Qurilma ishonchli ro'yxatdan o'chirildi");
+                                  } catch (err: any) {
+                                    showToast(err?.message || "Qurilmani o'chirib bo'lmadi");
+                                  } finally {
+                                    setRevokingDeviceFp(null);
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer disabled:opacity-60 shrink-0"
+                              >
+                                O&apos;chirish
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* OTP-Protected Platform Pause / Resume Kill-Switch */}
                 <div className="pt-5 border-t border-slate-200 space-y-3 text-xs">
                   {(() => {
@@ -13595,6 +14438,147 @@ export default function AdminPanel({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* STEP-UP 2FA / PASSKEY CONFIRMATION MODAL */}
+      {stepUpRequest && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Qayta Xavfsizlik Tasdiqlashi (Step-Up 2FA)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Tasdiq 5 daqiqa davomida amal qiladi
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const rej = stepUpRequest.reject;
+                  setStepUpRequest(null);
+                  rej(new Error("Xavfsizlik tasdiqlashi bekor qilindi."));
+                }}
+                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-950 leading-relaxed">
+              {stepUpRequest.message}
+            </div>
+
+            {stepUpInfo && (
+              <div className="p-2.5 bg-sky-50 border border-sky-200 rounded-lg text-sky-900 font-medium">
+                {stepUpInfo}
+              </div>
+            )}
+
+            {stepUpError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-800 font-medium">
+                {stepUpError}
+              </div>
+            )}
+
+            {stepUpRequest.methods.passkey && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={stepUpBusy}
+                  onClick={handleStepUpPasskey}
+                  className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  {stepUpBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Fingerprint className="w-4 h-4 text-emerald-400" />
+                  )}
+                  <span>Passkey / Biometriya bilan Tasdiqlash</span>
+                </button>
+                {!stepUpRequest.methods.totp && !stepUpRequest.methods.telegram && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rej = stepUpRequest.reject;
+                      setStepUpRequest(null);
+                      rej(new Error("Xavfsizlik tasdiqlashi bekor qilindi."));
+                    }}
+                    className="w-full py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Bekor qilish
+                  </button>
+                )}
+              </div>
+            )}
+
+            {(stepUpRequest.methods.totp || stepUpRequest.methods.telegram) && (
+              <form onSubmit={handleStepUpVerifyOtp} className="space-y-3 pt-1">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {stepUpRequest.methods.totp
+                      ? "Google Authenticator yoki Telegram 6 xonali Step-Up kodi"
+                      : "Telegramga yuborilgan 6 xonali Step-Up kodi"}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    autoFocus={!stepUpRequest.methods.passkey}
+                    value={stepUpOtpCode}
+                    onChange={(e) => setStepUpOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full px-3 py-2.5 text-sm text-center bg-slate-50 border border-slate-200 rounded-lg font-mono tracking-[0.35em]"
+                  />
+                </div>
+
+                {stepUpRequest.methods.telegram && (
+                  <button
+                    type="button"
+                    disabled={stepUpSendingTg || stepUpBusy}
+                    onClick={handleStepUpSendTelegramOtp}
+                    className="w-full py-2 px-3 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    {stepUpSendingTg ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>Telegramga Step-Up OTP kod yuborish</span>
+                  </button>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rej = stepUpRequest.reject;
+                      setStepUpRequest(null);
+                      rej(new Error("Xavfsizlik tasdiqlashi bekor qilindi."));
+                    }}
+                    className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Bekor qilish
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={stepUpBusy || stepUpOtpCode.length !== 6}
+                    className="px-4 py-2 rounded-lg bg-[#5B2E10] hover:bg-[#48230B] text-white font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {stepUpBusy ? "Tekshirilmoqda..." : "Tasdiqlash"}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

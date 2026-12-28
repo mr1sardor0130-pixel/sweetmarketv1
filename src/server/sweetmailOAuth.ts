@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request, type Response, type Router } 
 import { and, desc, eq, isNull, like, or, sql } from "drizzle-orm";
 import {
   ensureDatabaseReady,
+  getCanonicalAdminCredential,
   getCanonicalStoreSettings,
   getDb,
   isDatabaseConfigured,
@@ -33,6 +34,11 @@ import {
   parseStrictInt,
   setNoStoreHeaders,
 } from "../lib/security.ts";
+import {
+  enforceAdminStepUpFromReq,
+  verifyAdminSessionBinding,
+  writeAdminAuditLog,
+} from "../lib/adminSecurity.ts";
 import { resolveOriginFromSeoRequest } from "../lib/serverSeo.ts";
 import { isBlobConfigured } from "../lib/blob.ts";
 import { isResendConfigured } from "../lib/resendClient.ts";
@@ -198,6 +204,9 @@ async function resolveAuthenticatedAdminFromCookie(req: Request): Promise<{
   const ready = await ensureDatabaseReady().catch(() => false);
   if (!ready) return null;
 
+  const binding = await verifyAdminSessionBinding(req, payload);
+  if (!binding.ok) return null;
+
   const db = getDb();
   const rows = await db
     .select({
@@ -334,6 +343,14 @@ async function verifyOAuthBearerWithPolicy(
   }
 
   const db = getDb();
+  const adminCred = await getCanonicalAdminCredential(db).catch(() => null);
+  if (adminCred?.panicLocked) {
+    res.setHeader("WWW-Authenticate", challengeHeader);
+    return res.status(401).json({
+      error: "invalid_token",
+      error_description: "Admin tizimi Panic rejimida bloklangan — barcha tashqi tokenlar vaqtincha to'xtatilgan.",
+    });
+  }
   const tokenHash = sha256Hex(rawToken);
   const rows = await db
     .select()
@@ -1100,6 +1117,13 @@ export function registerSweetMailOAuthRoutes(app: express.Express): void {
       }
       await ensureDatabaseReady();
       const db = getDb();
+      const adminCred = await getCanonicalAdminCredential(db).catch(() => null);
+      if (adminCred?.panicLocked) {
+        return res.status(403).json({
+          error: "access_denied",
+          error_description: "Admin tizimi Favqulodda Panic rejimida bloklangan.",
+        });
+      }
       const body = req.body || {};
 
       // Parse client credentials from Basic header or POST body
@@ -1354,6 +1378,15 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
       if (!isDatabaseConfigured()) return res.status(503).json({ error: "Database unavailable." });
       await ensureDatabaseReady();
 
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+
       const clientName = String(req.body?.clientName || "ChatGPT App").trim().slice(0, 80);
       const rawRedirect = String(req.body?.redirectUri || "https://chatgpt.com/connector_platform_oauth_redirect").trim();
       if (!isValidOAuthRedirectUri(rawRedirect)) {
@@ -1393,6 +1426,15 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
           createdAt: mailOauthClients.createdAt,
         });
 
+      await writeAdminAuditLog({
+        actor: req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
+        action: "mail_oauth_client_created",
+        entityType: "oauth",
+        entityId: created.clientId,
+        details: `${created.clientName} (${resourceType}) OAuth ilovasi yaratildi`,
+        critical: true,
+      });
+
       return res.json({ client: created, clientSecret });
     } catch (error) {
       console.error("Admin mail oauth create error:", error);
@@ -1425,6 +1467,16 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
       if (!parsed.ok) return res.status(400).json({ error: "Noto'g'ri client ID." });
       if (!isDatabaseConfigured()) return res.status(503).json({ error: "Database unavailable." });
       await ensureDatabaseReady();
+
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+
       const db = getDb();
 
       const rows = await db
@@ -1445,13 +1497,14 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
 
       await db.delete(mailOauthClients).where(eq(mailOauthClients.id, parsed.value));
 
-      await db.insert(auditLogs).values({
+      await writeAdminAuditLog({
         actor: req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
-        action: "oauth_client_deleted",
+        action: "mail_oauth_client_deleted",
         entityType: "oauth",
         entityId: target.clientId,
         details: `${target.clientName} ilovasi va uning barcha tokenlari o'chirildi`,
-      }).catch(() => {});
+        critical: true,
+      });
 
       return res.json({ ok: true });
     } catch (error) {
@@ -1466,6 +1519,16 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
       if (!parsed.ok) return res.status(400).json({ error: "Noto'g'ri client ID." });
       if (!isDatabaseConfigured()) return res.status(503).json({ error: "Database unavailable." });
       await ensureDatabaseReady();
+
+      const stepUp = await enforceAdminStepUpFromReq(req, req.auth?.userId || 0);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 428).json({
+          error: stepUp.error,
+          stepUpRequired: true,
+          methods: stepUp.methods,
+        });
+      }
+
       const db = getDb();
 
       const existingRows = await db
@@ -1580,13 +1643,14 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
       }
 
       if (changes.length > 0) {
-        await db.insert(auditLogs).values({
+        await writeAdminAuditLog({
           actor: req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
-          action: "oauth_client_updated",
+          action: "mail_oauth_client_updated",
           entityType: "oauth",
           entityId: existing.clientId,
           details: `${updated.clientName}: ${changes.join(", ")}`,
-        }).catch(() => {});
+          critical: true,
+        });
       }
 
       return res.json({ client: updated });
@@ -1618,13 +1682,14 @@ export function registerMailOAuthAdminRoutes(router: Router): void {
         .where(and(eq(mailOauthTokens.clientId, rows[0].clientId), isNull(mailOauthTokens.revokedAt)))
         .returning({ id: mailOauthTokens.id });
 
-      await db.insert(auditLogs).values({
+      await writeAdminAuditLog({
         actor: req.auth?.isMasterAdmin ? "Master Admin" : "Admin",
-        action: "oauth_tokens_revoked",
+        action: "mail_oauth_tokens_revoked",
         entityType: "oauth",
         entityId: rows[0].clientId,
         details: `${rows[0].clientName}: ${revoked.length} ta faol token uzildi`,
-      }).catch(() => {});
+        critical: true,
+      });
 
       return res.json({ ok: true, revokedCount: revoked.length });
     } catch (error) {

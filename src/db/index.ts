@@ -114,6 +114,17 @@ export async function ensureAdminCredentialSchema(): Promise<void> {
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_expires_at TIMESTAMP`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_purpose TEXT`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_attempts INTEGER NOT NULL DEFAULT 0`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 1`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS panic_locked BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS panic_locked_at TIMESTAMP`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS panic_locked_by TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS login_alert_enabled BOOLEAN NOT NULL DEFAULT TRUE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS step_up_required BOOLEAN NOT NULL DEFAULT TRUE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS bind_session_to_device BOOLEAN NOT NULL DEFAULT TRUE`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS bind_session_to_ip TEXT NOT NULL DEFAULT 'subnet'`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS allowed_admin_ips TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS immutable_audit_chat_id TEXT`;
+  await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS trusted_devices_json JSONB NOT NULL DEFAULT '[]'::jsonb`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT TRUE`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT NOW()`;
   await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
@@ -125,6 +136,13 @@ export async function ensureAdminCredentialSchema(): Promise<void> {
   await sql`UPDATE admin_credentials SET login_otp_enabled = FALSE WHERE login_otp_enabled IS NULL`.catch(() => {});
   await sql`UPDATE admin_credentials SET login_otp_method = 'totp' WHERE login_otp_method IS NULL OR login_otp_method = ''`.catch(() => {});
   await sql`UPDATE admin_credentials SET action_otp_attempts = 0 WHERE action_otp_attempts IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET session_version = 1 WHERE session_version IS NULL OR session_version < 1`.catch(() => {});
+  await sql`UPDATE admin_credentials SET panic_locked = FALSE WHERE panic_locked IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET login_alert_enabled = TRUE WHERE login_alert_enabled IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET step_up_required = TRUE WHERE step_up_required IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET bind_session_to_device = TRUE WHERE bind_session_to_device IS NULL`.catch(() => {});
+  await sql`UPDATE admin_credentials SET bind_session_to_ip = 'subnet' WHERE bind_session_to_ip IS NULL OR bind_session_to_ip = ''`.catch(() => {});
+  await sql`UPDATE admin_credentials SET trusted_devices_json = '[]'::jsonb WHERE trusted_devices_json IS NULL`.catch(() => {});
   await sql`UPDATE admin_credentials SET is_master_admin = TRUE WHERE is_master_admin IS NULL`.catch(() => {});
   await sql`UPDATE admin_credentials SET label = 'Primary Admin' WHERE label IS NULL OR label = ''`.catch(() => {});
   await sql`UPDATE admin_credentials SET updated_at = NOW() WHERE updated_at IS NULL`.catch(() => {});
@@ -135,6 +153,35 @@ export async function ensureAdminCredentialSchema(): Promise<void> {
       false
     )
   `.catch(() => {});
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS admin_passkeys (
+      id SERIAL PRIMARY KEY,
+      label TEXT NOT NULL DEFAULT 'Passkey Kalit',
+      credential_id TEXT NOT NULL UNIQUE,
+      public_key TEXT NOT NULL,
+      counter INTEGER NOT NULL DEFAULT 0,
+      transports JSONB NOT NULL DEFAULT '[]'::jsonb,
+      device_type TEXT NOT NULL DEFAULT 'multiDevice',
+      backed_up BOOLEAN NOT NULL DEFAULT FALSE,
+      aaguid TEXT,
+      created_by TEXT,
+      last_used_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS admin_webauthn_challenges (
+      id SERIAL PRIMARY KEY,
+      challenge_hash TEXT NOT NULL UNIQUE,
+      challenge TEXT NOT NULL,
+      purpose TEXT NOT NULL DEFAULT 'login',
+      user_id INTEGER NOT NULL DEFAULT 0,
+      expires_at TIMESTAMP NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `;
 }
 
 export async function ensureStoreSettingsPauseSchema(): Promise<void> {
@@ -438,34 +485,7 @@ export async function ensureDatabaseReady(): Promise<boolean> {
       )
     `;
 
-    await sql`
-      CREATE TABLE IF NOT EXISTS admin_credentials (
-        id SERIAL PRIMARY KEY,
-        label TEXT NOT NULL DEFAULT 'Primary Admin',
-        password_hash TEXT,
-        totp_secret TEXT,
-        is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-        is_master_admin BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-      )
-    `;
-
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS label TEXT NOT NULL DEFAULT 'Primary Admin'`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS password_hash TEXT`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_secret TEXT`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS totp_pending_secret TEXT`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS login_otp_enabled BOOLEAN NOT NULL DEFAULT FALSE`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS login_otp_method TEXT NOT NULL DEFAULT 'totp'`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_hash TEXT`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_expires_at TIMESTAMP`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_purpose TEXT`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS action_otp_attempts INTEGER NOT NULL DEFAULT 0`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS is_master_admin BOOLEAN NOT NULL DEFAULT TRUE`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT NOW()`;
-    await sql`ALTER TABLE admin_credentials ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NOT NULL DEFAULT NOW()`;
-    await sql`ALTER TABLE admin_credentials ALTER COLUMN password_hash DROP NOT NULL`.catch(() => {});
+    await ensureAdminCredentialSchema();
 
     await sql`
       CREATE TABLE IF NOT EXISTS telegram_auth_sessions (

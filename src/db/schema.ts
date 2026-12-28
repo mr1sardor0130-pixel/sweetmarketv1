@@ -45,6 +45,13 @@ export const users = pgTable("users", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
+export interface AdminTrustedDeviceEntry {
+  fingerprint: string;
+  label: string;
+  ip: string;
+  addedAt: string;
+}
+
 export const adminCredentials = pgTable("admin_credentials", {
   id: serial("id").primaryKey(),
   label: text("label").notNull().default("Primary Admin"),
@@ -58,9 +65,48 @@ export const adminCredentials = pgTable("admin_credentials", {
   actionOtpExpiresAt: timestamp("action_otp_expires_at"),
   actionOtpPurpose: text("action_otp_purpose"),
   actionOtpAttempts: integer("action_otp_attempts").notNull().default(0),
+  sessionVersion: integer("session_version").notNull().default(1),
+  panicLocked: boolean("panic_locked").notNull().default(false),
+  panicLockedAt: timestamp("panic_locked_at"),
+  panicLockedBy: text("panic_locked_by"),
+  loginAlertEnabled: boolean("login_alert_enabled").notNull().default(true),
+  stepUpRequired: boolean("step_up_required").notNull().default(true),
+  bindSessionToDevice: boolean("bind_session_to_device").notNull().default(true),
+  bindSessionToIp: text("bind_session_to_ip").notNull().default("subnet"), // off | subnet | strict
+  allowedAdminIps: text("allowed_admin_ips"),
+  immutableAuditChatId: text("immutable_audit_chat_id"),
+  trustedDevicesJson: jsonb("trusted_devices_json")
+    .$type<AdminTrustedDeviceEntry[]>()
+    .notNull()
+    .default([]),
   isMasterAdmin: boolean("is_master_admin").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const adminPasskeys = pgTable("admin_passkeys", {
+  id: serial("id").primaryKey(),
+  label: text("label").notNull().default("Passkey Kalit"),
+  credentialId: text("credential_id").notNull().unique(),
+  publicKey: text("public_key").notNull(),
+  counter: integer("counter").notNull().default(0),
+  transports: jsonb("transports").$type<string[]>().notNull().default([]),
+  deviceType: text("device_type").notNull().default("multiDevice"),
+  backedUp: boolean("backed_up").notNull().default(false),
+  aaguid: text("aaguid"),
+  createdBy: text("created_by"),
+  lastUsedAt: timestamp("last_used_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const adminWebauthnChallenges = pgTable("admin_webauthn_challenges", {
+  id: serial("id").primaryKey(),
+  challengeHash: text("challenge_hash").notNull().unique(),
+  challenge: text("challenge").notNull(),
+  purpose: text("purpose").notNull().default("login"), // register | login | step_up
+  userId: integer("user_id").notNull().default(0),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
 export const telegramAuthSessions = pgTable("telegram_auth_sessions", {

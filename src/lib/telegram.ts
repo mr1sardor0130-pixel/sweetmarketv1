@@ -540,6 +540,23 @@ export async function verifyPartnerSessionFromBot(
   return { ok: true, purpose: session.purpose, restaurant: rest };
 }
 
+async function answerCallbackQuerySafe(
+  callbackQueryId: string | undefined,
+  text: string,
+  showAlert = false
+): Promise<void> {
+  if (!callbackQueryId) return;
+  try {
+    await callTelegramBotApi("answerCallbackQuery", {
+      callback_query_id: callbackQueryId,
+      text: text.slice(0, 190),
+      show_alert: showAlert,
+    });
+  } catch {
+    // Ignore transient callback answer failures
+  }
+}
+
 export async function handleTelegramUpdate(update: any, publicOrigin: string | null) {
   // 1. Inline callback queries
   if (update?.callback_query) {
@@ -584,6 +601,67 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
         );
       }
       return { handled: true, action: "sec_unblock" };
+    }
+
+    if (
+      cbData === "adm_panic_kill" ||
+      cbData === "adm_unpanic" ||
+      cbData.startsWith("adm_trust_dev:")
+    ) {
+      const { isEnvAdminTelegramId } = await import("./auth.ts");
+      const actorUser = await upsertTelegramUser(tgUser);
+      const isMasterActor =
+        isEnvAdminTelegramId(tgUser.id) ||
+        (!actorUser.isBlocked && actorUser.role === "admin" && Boolean(actorUser.isMasterAdmin));
+
+      if (!isMasterActor) {
+        await answerCallbackQuerySafe(cq.id, "Faqat Master Admin boshqara oladi.", true);
+        await sendTelegramMessage(
+          cq.message?.chat?.id || tgUser.id,
+          "⛔ Faqat Bosh Administrator (Master Admin) ushbu xavfsizlik amalini bajara oladi."
+        );
+        return { handled: true, action: "adm_security_denied" };
+      }
+
+      const {
+        triggerAdminPanicLockdown,
+        unlockAdminPanic,
+        trustAdminDeviceFingerprint,
+      } = await import("./adminSecurity.ts");
+
+      if (cbData === "adm_panic_kill") {
+        await answerCallbackQuerySafe(cq.id, "Panic rejimi faollashtirilmoqda...");
+        await triggerAdminPanicLockdown({
+          actor: `Telegram Master (${tgUser.id})`,
+          reason: "Telegram ogohlantirishdan 'Bu men emasman!' tugmasi bosildi",
+          lockLogin: true,
+        });
+        return { handled: true, action: "adm_panic_kill" };
+      }
+
+      if (cbData === "adm_unpanic") {
+        const resUnlock = await unlockAdminPanic({
+          actor: `Telegram Master (${tgUser.id})`,
+        });
+        await answerCallbackQuerySafe(cq.id, "Panic bloklash yechildi!");
+        await sendTelegramMessage(
+          cq.message?.chat?.id || tgUser.id,
+          `🔓 <b>Panic bloklash yechildi!</b>\n\nEndi ishonchli qurilmadan Admin CRM ga qayta kirishingiz mumkin (Sessiya versiyasi: <code>v${resUnlock.sessionVersion}</code>).`
+        );
+        return { handled: true, action: "adm_unpanic" };
+      }
+
+      const fp = cbData.slice("adm_trust_dev:".length).trim();
+      await trustAdminDeviceFingerprint(fp, {
+        label: "Telegram orqali tasdiqlangan qurilma",
+        ip: "Verified via Bot",
+      });
+      await answerCallbackQuerySafe(cq.id, "Qurilma ishonchli ro'yxatga qo'shildi!");
+      await sendTelegramMessage(
+        cq.message?.chat?.id || tgUser.id,
+        `✅ Ushbu qurilma (<code>${escapeTelegramHtml(fp)}</code>) <b>ishonchli qurilmalar</b> ro'yxatiga qo'shildi.`
+      );
+      return { handled: true, action: "adm_trust_dev" };
     }
 
     const user = await upsertTelegramUser(tgUser);
@@ -998,6 +1076,74 @@ export async function handleTelegramUpdate(update: any, publicOrigin: string | n
 
     await sendMainHub({ chatId, user, publicOrigin });
     return { handled: true, action: "start" };
+  }
+
+  // 2c-bis. Master Admin 1-second Security Kill-Switch commands (/panic, /unpanic, /sec_status)
+  if (/^\/(panic|unpanic|sec_status)(@\S+)?(\s|$)/i.test(text)) {
+    const isMasterActor =
+      isEnvAdminTelegramId(tgUser.id) ||
+      (!user.isBlocked && user.role === "admin" && Boolean(user.isMasterAdmin));
+    if (isMasterActor) {
+      const cmd = text.toLowerCase().split(/[@\s]/)[0];
+      const {
+        triggerAdminPanicLockdown,
+        unlockAdminPanic,
+        getAdminSecurityStatusSnapshot,
+      } = await import("./adminSecurity.ts");
+
+      if (cmd === "/panic") {
+        await triggerAdminPanicLockdown({
+          actor: `Telegram Master (${tgUser.id})`,
+          reason: "Telegram /panic buyrug'i orqali zudlik bilan bloklandi",
+          lockLogin: true,
+        });
+        return { handled: true, action: "adm_cmd_panic" };
+      }
+
+      if (cmd === "/unpanic") {
+        const resUnlock = await unlockAdminPanic({
+          actor: `Telegram Master (${tgUser.id})`,
+        });
+        await sendTelegramMessage(
+          chatId,
+          `🔓 <b>Panic bloklash yechildi!</b>\n\nEndi ishonchli qurilma + 2FA/Passkey orqali Admin CRM ga kirishingiz mumkin.\nSessiya versiyasi: <code>v${resUnlock.sessionVersion}</code>`,
+          { reply_markup: webAppMarkup }
+        );
+        return { handled: true, action: "adm_cmd_unpanic" };
+      }
+
+      if (cmd === "/sec_status") {
+        const snap = await getAdminSecurityStatusSnapshot();
+        await sendTelegramMessage(
+          chatId,
+          `🛡 <b>MASTER ADMIN QALQONI — HOLAT</b>\n\n` +
+            `🚨 Panic rejim: <b>${snap.panicLocked ? "🔴 BLOKLANGAN" : "🟢 Faol / Ochiq"}</b>\n` +
+            `🔢 Sessiya versiyasi: <code>v${snap.sessionVersion}</code>\n` +
+            `🔑 Passkey kalitlar: <b>${snap.passkeyCount} ta</b>\n` +
+            `🔐 Authenticator 2FA: <b>${snap.totpEnabled ? "Yoqilgan" : "O'chiq"}</b>\n` +
+            `🛡 Step-Up 2FA: <b>${snap.stepUpRequired ? "Majburiy" : "O'chiq"}</b>\n` +
+            `📱 Qurilma bog'lash (UA): <b>${snap.bindSessionToDevice ? "Yoqilgan" : "O'chiq"}</b>\n` +
+            `🌐 IP bog'lash rejimi: <code>${escapeTelegramHtml(snap.bindSessionToIp)}</code>\n` +
+            `📋 IP Allowlist: <code>${escapeTelegramHtml(snap.allowedAdminIps || "Hamma IP (bo'sh)")}</code>\n` +
+            `📜 Immutable Audit Kanal: <b>${
+              snap.immutableAuditChatId || snap.envAuditChannelConfigured ? "Ulangan" : "Ulanmagan"
+            }</b>\n` +
+            `✅ Ishonchli qurilmalar: <b>${snap.trustedDevices.length} ta</b>`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  snap.panicLocked
+                    ? { text: "🔓 Panic blokni yechish", callback_data: "adm_unpanic" }
+                    : { text: "🚨 Favqulodda Panic (/panic)", callback_data: "adm_panic_kill" },
+                ],
+              ],
+            },
+          }
+        );
+        return { handled: true, action: "adm_cmd_sec_status" };
+      }
+    }
   }
 
   // 2c. /phone -> ask user to share Telegram contact button
