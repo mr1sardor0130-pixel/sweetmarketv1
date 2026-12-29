@@ -536,6 +536,10 @@ function buildSmartReply(params: {
   resolvedCategories: string[];
   usedPreviousBudget: boolean;
   isPureGreeting: boolean;
+  isHowAreYou: boolean;
+  greetingPrefix: string;
+  isAskName: boolean;
+  isUndecided: boolean;
   isPureThanks: boolean;
   isPureBye: boolean;
   isAboutBot: boolean;
@@ -550,6 +554,10 @@ function buildSmartReply(params: {
     resolvedCategories,
     usedPreviousBudget,
     isPureGreeting,
+    isHowAreYou,
+    greetingPrefix,
+    isAskName,
+    isUndecided,
     isPureThanks,
     isPureBye,
     isAboutBot,
@@ -597,6 +605,48 @@ function buildSmartReply(params: {
         "1 qatli maxsus AI tort yasash",
         "15 kishiga yetadigan tort",
         "Tort va shokolad birga",
+      ],
+    };
+  }
+
+  if (isAskName) {
+    return {
+      reply: `Mening ismim — SweetMarket Sovg'a Maslahatchisi! Men sizga budjet, tadbir va ta'mga mos tort, shokolad hamda sovg'a to'plamlarini bir necha soniyada topib beradigan aqlli yordamchiman.`,
+      orderGuidance:
+        "Kimga va qancha budjetga sovg'a kerakligini yozing — masalan: «Onamga 200 minggacha tort» yoki «Buyurtma qanday bersam bo'ladi?».",
+      quickReplies: [
+        "Nima qila olasan?",
+        "Buyurtma qanday beraman?",
+        "Narxlari qanaqa?",
+        "200 minggacha sovg'a",
+      ],
+    };
+  }
+
+  if (isHowAreYou) {
+    return {
+      reply: `${greetingPrefix}Rahmat, juda yaxshiman! O'zingiz yaxshimisiz? Bizda ishlar a'lo — SweetMarket’da bugun ham eng shirin tort, shokolad va sovg'a savatlari tayyor. Sizga kimga yoki qaysi tadbirga sovg'a tanlashda yordam beray? Hozircha eng mashhur ${recs.length} ta tanlovni ko'rib turishingiz mumkin:`,
+      orderGuidance:
+        "Shunchaki «Singlim 18 ga kirdi, 250 mingga tort» yoki «Buyurtma qanday beraman?» deb yozavering.",
+      quickReplies: [
+        "Nima olsam ekan?",
+        "Buyurtma qanday beraman?",
+        "Onam uchun 200 minggacha sovg'a",
+        "Eng ko'p sotilganlar",
+      ],
+    };
+  }
+
+  if (isUndecided) {
+    return {
+      reply: `Xavotir olmang, birga tez tanlaymiz! Menga atigi 2–3 ta narsani yozing — kimga (ona, sevgili, do'st, farzand), qaysi tadbirga va taxminan qancha budjetga. Ungacha esa eng ko'p tanlanayotgan ${recs.length} ta xit sovg'adan boshlab ko'ring:`,
+      orderGuidance:
+        "Masalan: «Sevgilimga romantik shokolad 300 ming», «Do'stimga 250 minglik boks» yoki «150 minggacha eng yaxshi tort».",
+      quickReplies: [
+        "Onam uchun 200 minggacha sovg'a",
+        "Sevgilimga romantik shokolad 300 ming",
+        "Do'stimga tug'ilgan kunga 250 ming",
+        "1 qatli maxsus AI tort yasash",
       ],
     };
   }
@@ -865,6 +915,12 @@ export async function runGiftAssistantSearch(params: {
 
   const isPureGreeting =
     currentAnalysis.intents.has("greeting") && !currentAnalysis.hasGiftSignal;
+  const isHowAreYou =
+    currentAnalysis.intents.has("how_are_you") && !currentAnalysis.hasGiftSignal;
+  const isAskName =
+    currentAnalysis.intents.has("ask_name") && !currentAnalysis.hasGiftSignal;
+  const isUndecided =
+    currentAnalysis.intents.has("undecided") && !currentAnalysis.hasGiftSignal;
   const isPureThanks =
     currentAnalysis.intents.has("thanks") && !currentAnalysis.hasGiftSignal;
   const isPureBye =
@@ -903,7 +959,7 @@ export async function runGiftAssistantSearch(params: {
   scored.sort((a, b) => b.adjustedScore - a.adjustedScore || a.prod.price - b.prod.price);
 
   // 3. Select top 3–5 diverse recommendations (or forced multi-category combo)
-  const hideProducts = isPureBye || isOffTopic || isAboutBot;
+  const hideProducts = isPureBye || isOffTopic || isAboutBot || isAskName;
   const targetCount = Math.min(hideProducts ? 0 : 4, scored.length);
   const chosen: typeof scored = [];
   const chosenIds = new Set<string>();
@@ -975,6 +1031,14 @@ export async function runGiftAssistantSearch(params: {
     resolvedCategories,
     usedPreviousBudget,
     isPureGreeting,
+    isHowAreYou,
+    greetingPrefix: isPureGreeting
+      ? /assalom|alaykum|aleykum|alekum/.test(foldedQuery)
+        ? "Va alaykum assalom! "
+        : "Salom! "
+      : "",
+    isAskName,
+    isUndecided,
     isPureThanks,
     isPureBye,
     isAboutBot,
