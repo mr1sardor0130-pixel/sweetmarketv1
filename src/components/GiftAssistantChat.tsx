@@ -26,6 +26,7 @@ export interface GiftChatUnderstood {
   recipientLabel: string;
   gender: string;
   categories: string[];
+  matchedKeywords?: string[];
 }
 
 export interface GiftChatRecommendation {
@@ -307,21 +308,29 @@ export default function GiftAssistantChat({
                     }`}
                   >
                     {msg.understood && (
-                      <div className="pb-2.5 mb-2.5 border-b border-[#EFE5D8] text-[12px] text-[#6E5647] flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="font-semibold text-[#4B2510] tabular-nums">
-                          Budjet: {msg.understood.budgetLabel}
-                        </span>
-                        <span>·</span>
-                        <span>{msg.understood.occasion}</span>
-                        <span>·</span>
-                        <span>{msg.understood.recipientLabel}</span>
-                        {msg.understood.categories.length > 0 && (
-                          <>
-                            <span>·</span>
-                            <span className="font-semibold text-[#23140B]">
-                              {msg.understood.categories.join(", ")}
-                            </span>
-                          </>
+                      <div className="pb-2.5 mb-2.5 border-b border-[#EFE5D8] space-y-1 text-[12px] text-[#6E5647]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="font-semibold text-[#4B2510] tabular-nums">
+                            Budjet: {msg.understood.budgetLabel}
+                          </span>
+                          <span>·</span>
+                          <span>{msg.understood.occasion}</span>
+                          <span>·</span>
+                          <span>{msg.understood.recipientLabel}</span>
+                          {msg.understood.categories.length > 0 && (
+                            <>
+                              <span>·</span>
+                              <span className="font-semibold text-[#23140B]">
+                                {msg.understood.categories.join(", ")}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {msg.understood.matchedKeywords && msg.understood.matchedKeywords.length > 0 && (
+                          <p className="text-[11px] text-[#8A6D5B] leading-snug">
+                            <span className="font-semibold text-[#5D473A]">Aniqlangan parametrlar:</span>{" "}
+                            {msg.understood.matchedKeywords.join(" · ")}
+                          </p>
                         )}
                       </div>
                     )}

@@ -14,8 +14,10 @@ export type GiftIntentCode =
   | "greeting"
   | "thanks"
   | "bye"
+  | "about_bot"
   | "faq_delivery"
   | "faq_payment"
+  | "faq_pricing"
   | "faq_order"
   | "faq_extras"
   | "faq_location"
@@ -28,7 +30,8 @@ export type GiftIntentCode =
   | "bestseller"
   | "discount"
   | "urgent"
-  | "surprise";
+  | "surprise"
+  | "off_topic";
 
 export interface LexiconEntry<T extends string = string> {
   key: T;
@@ -170,6 +173,35 @@ function editDistanceWithin(a: string, b: string, maxDist: number): number {
   return prev[lb];
 }
 
+// Prevent dangerous forward-prefix false positives in Uzbek/Russian
+const BLOCKED_PREFIX_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["dost", "dostav"], // "dostavka" is delivery, NOT "do'st" (friend)
+  ["kelin", "keling"], // "keling" is "let's/come", NOT "kelin" (bride)
+  ["xayr", "xayrli"], // "xayrli kun" is greeting, NOT "xayr" (bye)
+  ["hayr", "hayrli"],
+  ["ona", "onamiz"],
+  ["sana", "sanash"],
+  ["top", "toplam"],
+  ["top", "topib"],
+  ["yongoq", "yongoqsiz"],
+  ["shakar", "shakarsiz"],
+  ["tuxum", "tuxumsiz"],
+  ["glyuten", "glyutensiz"],
+  ["laktoza", "laktozasiz"],
+  ["asal", "asalsiz"],
+  ["sut", "sutsiz"],
+  ["salom", "salomat"],
+];
+
+function isBlockedPrefixPair(foldedTerm: string, queryToken: string): boolean {
+  for (const [termPrefix, tokenPrefix] of BLOCKED_PREFIX_PAIRS) {
+    if (foldedTerm === termPrefix && queryToken.startsWith(tokenPrefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function termMatchQuality(foldedQuery: string, queryTokens: string[], rawTerm: string): 0 | 1 | 2 | 3 {
   const foldedTerm = foldText(rawTerm);
   if (!foldedTerm) return 0;
@@ -188,6 +220,9 @@ function termMatchQuality(foldedQuery: string, queryTokens: string[], rawTerm: s
   for (const qt of queryTokens) {
     if (qt === foldedTerm) return 3;
     if (foldedTerm.length >= 4 && qt.startsWith(foldedTerm)) {
+      if (isBlockedPrefixPair(foldedTerm, qt)) continue;
+      // Avoid matching "dost" -> "dostavka" even with slight typo variants
+      if (foldedTerm === "dost" && qt.startsWith("dostav")) continue;
       if (best < 2) best = 2;
       continue;
     }
@@ -253,13 +288,14 @@ export const OCCASION_LEXICON: readonly OccasionEntry[] = [
   {
     key: "anniversary",
     label: "Yubiley / Sana",
-    weight: 9,
+    weight: 12,
     suggestCustomCake: true,
     defaultCategories: ["Tortlar", "Sovg'alar"],
     extrasHint: "oltin yozuvli tabrik otkritkasi va lenta",
     terms: [
       "yubiley",
       "yubileyniy",
+      "yubileyga",
       "anniversary",
       "godovshina",
       "godovshchina",
@@ -780,7 +816,8 @@ export const RECIPIENT_LEXICON: readonly RecipientEntry[] = [
       "sevgilim",
       "sevgilimga",
       "sevgili",
-      "qizimga",
+      "sevgan qiz",
+      "sevgan qizimga",
       "yaxshi korgan qiz",
       "yaxshi ko'rgan",
       "yoqtirgan qiz",
@@ -1069,6 +1106,8 @@ export const RECIPIENT_LEXICON: readonly RecipientEntry[] = [
       "farzandim",
       "oglim",
       "o'g'lim",
+      "qizim",
+      "qizimga",
       "qizcham",
       "qizalogim",
       "kichkina",
@@ -1737,7 +1776,7 @@ export const CATEGORY_HINTS: readonly CategoryHintEntry[] = [
 export const ATTRIBUTE_LEXICON: readonly LexiconEntry[] = [
   {
     key: "sugar_free_light",
-    label: "Kam shakar / Light",
+    label: "Kam shakar / Light / Allergensiz",
     weight: 7,
     terms: [
       "kam shakar",
@@ -1750,11 +1789,32 @@ export const ATTRIBUTE_LEXICON: readonly LexiconEntry[] = [
       "light",
       "yengil",
       "foydali",
+      "tuxumsiz",
+      "tuxum yoq",
+      "sutsiz",
+      "laktozasiz",
+      "glyutensiz",
+      "glutensiz",
+      "vegan",
+      "allergiya",
+      "yongoqsiz",
+      "yong'oqsiz",
       "sugar free",
       "no sugar",
       "low sugar",
+      "gluten free",
+      "dairy free",
+      "egg free",
+      "nut free",
       "healthy",
       "без сахара",
+      "без яиц",
+      "без глютена",
+      "без лактозы",
+      "без молока",
+      "без орехов",
+      "веган",
+      "аллергия",
       "диабетический",
       "легкий",
       "пп",
@@ -1762,6 +1822,7 @@ export const ATTRIBUTE_LEXICON: readonly LexiconEntry[] = [
       "диетический",
       "кам шакар",
       "шакарсиз",
+      "тухумсиз",
     ],
   },
   {
@@ -1839,7 +1900,6 @@ export const ATTRIBUTE_LEXICON: readonly LexiconEntry[] = [
       "qadoq",
       "upakovka",
       "lenta",
-      "otkritka",
       "tabrik",
       "sham",
       "shamlar",
@@ -1858,7 +1918,6 @@ export const ATTRIBUTE_LEXICON: readonly LexiconEntry[] = [
       "roses",
       "flowers",
       "упаковка",
-      "открытка",
       "лента",
       "свечи",
       "свеча",
@@ -1868,7 +1927,6 @@ export const ATTRIBUTE_LEXICON: readonly LexiconEntry[] = [
       "поздравление",
       "надпись",
       "қадоқ",
-      "откритка",
       "шам",
     ],
   },
@@ -1964,23 +2022,94 @@ export const INTENT_LEXICON: readonly LexiconEntry<GiftIntentCode>[] = [
     label: "Salomlashish",
     terms: [
       "salom",
+      "salomaleykum",
       "assalomu alaykum",
+      "assalomu aleykum",
       "assalom",
       "alaykum",
+      "aleykum",
+      "xayrli kun",
+      "xayrli tong",
+      "xayrli kech",
+      "hayrli kun",
+      "hayrli tong",
+      "hayrli kech",
       "qalay",
       "qalaysiz",
       "yaxshimisiz",
       "hello",
       "hi",
       "hey",
+      "good morning",
+      "good evening",
       "privet",
       "zdravstvuyte",
       "dobryy den",
+      "dobroe utro",
+      "dobryy vecher",
       "салом",
       "ассалому алайкум",
+      "хайрли кун",
       "привет",
       "здравствуйте",
       "добрый день",
+      "доброе утро",
+    ],
+  },
+  {
+    key: "about_bot",
+    label: "Maslahatchi haqida / Yordam",
+    terms: [
+      "sen kimsan",
+      "kimsan",
+      "nima qila olasan",
+      "nima qilasan",
+      "qanday ishlaysan",
+      "yordam kerak",
+      "yordam bering",
+      "yordam",
+      "help",
+      "who are you",
+      "what can you do",
+      "kto ty",
+      "chto umeesh",
+      "pomosh",
+      "pomogi",
+      "кто ты",
+      "что ты умеешь",
+      "помощь",
+      "помоги",
+      "ёрдам",
+      "кимсан",
+    ],
+  },
+  {
+    key: "faq_pricing",
+    label: "Narxlar haqida",
+    terms: [
+      "narxlari qanaqa",
+      "narxlar qanday",
+      "narxi qancha",
+      "narxlari",
+      "narx qancha",
+      "nech pul",
+      "necha pul",
+      "nechi pul",
+      "qancha turadi",
+      "eng arzoni",
+      "eng qimmati",
+      "how much",
+      "price list",
+      "prices",
+      "skolko stoit",
+      "tseny",
+      "ceny",
+      "сколько стоит",
+      "цены",
+      "прайс",
+      "нарх",
+      "неч пул",
+      "неча пул",
     ],
   },
   {
@@ -2234,15 +2363,54 @@ export const INTENT_LEXICON: readonly LexiconEntry<GiftIntentCode>[] = [
       "sham bormi",
       "raqamli sham",
       "feyerverk sham",
+      "otkritka",
       "otkritka bormi",
+      "yozib berasilarmi",
+      "yozib berasizmi",
       "tabrik yozuvi",
       "lenta bormi",
       "qoshimcha",
       "qo'shimcha",
       "extras",
       "candles",
+      "greeting card",
       "свечи есть",
+      "открытка",
       "открытка есть",
+      "откритка",
+    ],
+  },
+  {
+    key: "off_topic",
+    label: "Boshqa mavzu",
+    terms: [
+      "smm",
+      "target",
+      "marketing xizmat",
+      "sayt yasash",
+      "dasturlash",
+      "python",
+      "javascript",
+      "ob havo",
+      "ob-havo",
+      "pogoda",
+      "weather",
+      "kurs dollar",
+      "valyuta",
+      "kripto",
+      "bitcoin",
+      "futbol",
+      "yangiliklar",
+      "tarjima",
+      "rezyume",
+      "mashina sotish",
+      "kvartira",
+      "ish kerak",
+      "vakansiya",
+      "рецепт борща",
+      "курс доллара",
+      "погода",
+      "вакансия",
     ],
   },
   {
@@ -2362,7 +2530,7 @@ function parseScaledNumber(rawNum: string, unitRaw: string): number {
   if (/^(mln|million|mill|mil|m|млн)$/.test(u)) {
     return Math.round(n * 1_000_000);
   }
-  if (/^(ming|minga|minggacha|minglik|mingdan|mingcha|k|t|tis|tys|tisyach|tysyach|thousand)$/.test(u) || u.startsWith("ming") || u.startsWith("tys") || u.startsWith("tis") || u.startsWith("тыс")) {
+  if (/^(ming|minga|minggacha|minglik|mingdan|mingcha|min|minlik|mingta|k|t|tis|tys|tisyach|tysyach|thousand)$/.test(u) || u.startsWith("ming") || u.startsWith("minlik") || u.startsWith("tys") || u.startsWith("tis") || u.startsWith("тыс")) {
     return Math.round(n * 1_000);
   }
   if (/^(\$|usd|dollar|dollr|dollor|bucks|доллар)/.test(u)) {
@@ -2392,7 +2560,7 @@ export function extractBudget(rawMessage: string): ParsedBudget {
 
   // Range: "200 dan 400 minggacha", "150-300 ming", "150k - 300k", "ot 200 do 350 tys"
   const rangeRe =
-    /(?:ot|dan|between|from)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(k|ming|mln|million|tys|tis|\$)?\s*(?:-|–|—|dan|to|do|va|and)\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(ming\w*|k|mln\w*|million\w*|tys\w*|tis\w*|thousand|\$|usd|dollar\w*|so'?m\w*|som\w*)?\b/i;
+    /(?:ot|dan|between|from)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(k|ming|minlik|mln|million|tys|tis|\$)?\s*(?:-|–|—|dan|to|do|va|and)\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(ming\w*|minlik\w*|k|mln\w*|million\w*|tys\w*|tis\w*|thousand|\$|usd|dollar\w*|so'?m\w*|som\w*)?\b/i;
   const rm = folded.match(rangeRe);
   if (rm) {
     const u2 = rm[4] || rm[2] || "";
@@ -2433,7 +2601,7 @@ export function extractBudget(rawMessage: string): ParsedBudget {
 
   // Scaled numbers: "300 ming", "300k", "1.5 mln", "$25", "200 тысяч"
   const scaledRe =
-    /(?:(\$|usd)\s*(\d{1,4}(?:[.,]\d{1,2})?))|(?:(\d{1,4}(?:[.,]\d{1,2})?)\s*(ming\w*|mln\w*|million\w*|mil\b|tys\w*|tis\w*|thousand\w*|k\b|\$|usd\b|dollar\w*|baks\w*))/i;
+    /(?:(\$|usd)\s*(\d{1,4}(?:[.,]\d{1,2})?))|(?:(\d{1,4}(?:[.,]\d{1,2})?)\s*(ming\w*|minlik\w*|min\b(?!\s*(?:kut|yetkaz|ichida|vaqt|daqiqa))|mln\w*|million\w*|mil\b|tys\w*|tis\w*|thousand\w*|k\b|\$|usd\b|dollar\w*|baks\w*))/i;
   const sm = folded.match(scaledRe);
   if (sm) {
     const val = sm[2]
@@ -2445,8 +2613,8 @@ export function extractBudget(rawMessage: string): ParsedBudget {
     }
   }
 
-  // Explicit budget keyword with plain number: "budjet 300", "budget: 250", "бюджет 400"
-  const kwNumRe = /(?:budjet|byudjet|budget|narx|summa|pul|цена|бюджет)\s*[:=\-]?\s*(\d{2,4})\b/i;
+  // Explicit budget keyword with plain number: "budjet 300", "pulim 200", "budget: 250", "бюджет 400"
+  const kwNumRe = /(?:budjet|byudjet|budget|narx|summa|pul\w*|цена|бюджет)\s*[:=\-]?\s*(\d{2,4})\b/i;
   const km = folded.match(kwNumRe);
   if (km) {
     const n = Number(km[1]);
@@ -2454,6 +2622,17 @@ export function extractBudget(rawMessage: string): ParsedBudget {
       const val = n * 1000;
       const mode = detectBudgetMode(folded);
       return buildBudgetFromSingle(val, mode);
+    }
+  }
+
+  // Tashkent shorthand: "200 ga tort", "150ga sovga", "300 ga nima bor" (number between 40..3000 followed by "ga" + not age/year/kg)
+  const shortGaRe = /\b(\d{2,4})\s*ga\b(?!\s*(kirdi|toldi|chiqdi|yosh|kishi|odam|sm|cm|kg|gr|soat|kun))/i;
+  const gm = folded.match(shortGaRe);
+  if (gm) {
+    const n = Number(gm[1]);
+    if (n >= 40 && n <= 3000) {
+      const val = n * 1000;
+      return buildBudgetFromSingle(val, detectBudgetMode(folded));
     }
   }
 
@@ -2584,6 +2763,7 @@ export function extractGuestCount(rawMessage: string): GuestEstimate | null {
 export interface GiftNluAnalysis {
   budget: ParsedBudget;
   guestEstimate: GuestEstimate | null;
+  detectedAge: number | null;
   occasionKey: string;
   occasionLabel: string;
   occasionExtrasHint?: string;
@@ -2597,6 +2777,7 @@ export interface GiftNluAnalysis {
   intents: Set<GiftIntentCode>;
   suggestCustomAiCake: boolean;
   keywords: string[];
+  matchedKeywords: string[];
   hasGiftSignal: boolean;
 }
 
@@ -2692,7 +2873,22 @@ export function analyzeGiftMessage(message: string): GiftNluAnalysis {
 
   const budget = extractBudget(message);
   const guestEstimate = extractGuestCount(message);
-  const occasion = matchBestLexicon(folded, queryTokens, OCCASION_LEXICON);
+
+  // Detect age-milestone birthday statements like "singlim 18 ga kirdi", "5 yoshga to'ldi", "уже 25 лет"
+  let detectedAge: number | null = null;
+  const ageMatch = folded.match(/\b(\d{1,3})\s*(?:yosh\w*\s*(?:ga|li|lik|da|kirdi|toldi|chiqdi)?|ga\s*(?:kirdi|toldi|chiqdi|bolyapti)|let|god\w*)\b/);
+  if (ageMatch) {
+    const parsedAge = Number(ageMatch[1]);
+    if (Number.isFinite(parsedAge) && parsedAge >= 1 && parsedAge <= 110) {
+      detectedAge = parsedAge;
+    }
+  }
+
+  let occasion = matchBestLexicon(folded, queryTokens, OCCASION_LEXICON);
+  if (!occasion && detectedAge !== null) {
+    occasion = OCCASION_LEXICON.find((o) => o.key === "birthday") || null;
+  }
+
   const recipientEntry = matchBestLexicon(folded, queryTokens, RECIPIENT_LEXICON);
   const genderEntry = matchBestLexicon(folded, queryTokens, GENDER_LEXICON);
   const flavors = matchAllLexicon(folded, queryTokens, FLAVOR_LEXICON);
@@ -2701,8 +2897,34 @@ export function analyzeGiftMessage(message: string): GiftNluAnalysis {
   const matchedIntents = matchAllLexicon(folded, queryTokens, INTENT_LEXICON);
   const intents = new Set<GiftIntentCode>(matchedIntents.map((i) => i.key));
 
+  // Pure "xayr rahmat" / "rahmat" shouldn't trigger the "apology_thanks" gift occasion
+  if (
+    occasion?.key === "apology_thanks" &&
+    (intents.has("thanks") || intents.has("bye")) &&
+    !budget.targetUzs &&
+    flavors.length === 0 &&
+    categoryHints.length === 0 &&
+    !recipientEntry &&
+    !/(sovga|tort|shokolad|boks|box|guldasta|gift|подарок|шар)/.test(folded)
+  ) {
+    occasion = null;
+  }
+
+  // If user clearly asked a pricing, delivery, payment, or extras FAQ without asking for a gift, keep recipient neutral
+  const isDeliveryOrPriceFaqOnly =
+    (intents.has("faq_delivery") ||
+      intents.has("faq_payment") ||
+      intents.has("faq_pricing") ||
+      intents.has("faq_extras")) &&
+    !budget.targetUzs &&
+    flavors.length === 0 &&
+    !occasion;
+
   const recipient: GiftRecipientCode = recipientEntry?.key || "all";
-  const recipientSpecificLabel = recipientEntry?.specificLabel || "Yaqin insoningiz uchun";
+  const recipientSpecificLabel =
+    isDeliveryOrPriceFaqOnly && !recipientEntry
+      ? "Umumiy"
+      : recipientEntry?.specificLabel || "Yaqin insoningiz uchun";
   const recipientLabel = recipientEntry?.label || "Yaqin inson uchun";
 
   let gender: GiftGenderCode = genderEntry?.key || recipientEntry?.impliedGender || "all";
@@ -2716,8 +2938,24 @@ export function analyzeGiftMessage(message: string): GiftNluAnalysis {
 
   const keywords = queryTokens.filter((t) => t.length >= 3 && !STOP_WORDS.has(t) && !/^\d+$/.test(t));
 
+  // Human-readable list of detected NLU parameters so both replies & UI clearly show what was analyzed
+  const matchedKeywords: string[] = [];
+  if (budget.targetUzs > 0) matchedKeywords.push(`Budjet: ${budget.label}`);
+  if (detectedAge !== null) matchedKeywords.push(`${detectedAge} yosh`);
+  if (occasion && occasion.key !== "general_gift") matchedKeywords.push(occasion.label);
+  if (recipientEntry) matchedKeywords.push(recipientEntry.specificLabel.replace(" uchun", ""));
+  for (const fl of flavors) matchedKeywords.push(fl.label);
+  for (const attr of attributes) matchedKeywords.push(attr.label);
+  if (guestEstimate) matchedKeywords.push(`${guestEstimate.guests} kishi`);
+  for (const it of matchedIntents) {
+    if (!["greeting", "thanks", "bye", "off_topic"].includes(it.key)) {
+      matchedKeywords.push(it.label);
+    }
+  }
+
   const hasGiftSignal =
     budget.targetUzs > 0 ||
+    detectedAge !== null ||
     Boolean(occasion) ||
     Boolean(recipientEntry) ||
     Boolean(genderEntry) ||
@@ -2730,11 +2968,14 @@ export function analyzeGiftMessage(message: string): GiftNluAnalysis {
     intents.has("pricier") ||
     intents.has("more_options") ||
     intents.has("bestseller") ||
-    intents.has("discount");
+    intents.has("discount") ||
+    intents.has("custom_ai_cake") ||
+    intents.has("multi_tier");
 
   return {
     budget,
     guestEstimate,
+    detectedAge,
     occasionKey: occasion?.key || "",
     occasionLabel: occasion?.label || "Sovg'a",
     occasionExtrasHint: occasion?.extrasHint,
@@ -2748,6 +2989,7 @@ export function analyzeGiftMessage(message: string): GiftNluAnalysis {
     intents,
     suggestCustomAiCake,
     keywords,
+    matchedKeywords: Array.from(new Set(matchedKeywords)).slice(0, 8),
     hasGiftSignal,
   };
 }

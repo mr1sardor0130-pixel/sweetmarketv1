@@ -40,6 +40,7 @@ export interface GiftAssistantUnderstood {
   recipientLabel: string;
   gender: string;
   categories: string[];
+  matchedKeywords?: string[];
 }
 
 export interface GiftAssistantRecommendation {
@@ -537,7 +538,11 @@ function buildSmartReply(params: {
   isPureGreeting: boolean;
   isPureThanks: boolean;
   isPureBye: boolean;
+  isAboutBot: boolean;
+  isOffTopic: boolean;
   isFaqOnly: boolean;
+  minCatalogPrice: number;
+  maxCatalogPrice: number;
 }): { reply: string; orderGuidance: string; quickReplies: string[] } {
   const {
     analysis,
@@ -547,8 +552,40 @@ function buildSmartReply(params: {
     isPureGreeting,
     isPureThanks,
     isPureBye,
+    isAboutBot,
+    isOffTopic,
     isFaqOnly,
+    minCatalogPrice,
+    maxCatalogPrice,
   } = params;
+
+  if (isOffTopic) {
+    return {
+      reply: `Men faqat SweetMarket do'konidagi tort, shokolad, milliy shirinliklar va sovg'a to'plamlarini tanlashda yordam bera olaman. Agar sovg'a yoki bayram shirinligi kerak bo'lsa — kimga, qaysi tadbirga va qancha budjetligini yozing!`,
+      orderGuidance:
+        "Masalan: «Onamga 200 minggacha tort», «Sevgilimga shokolad» yoki «Do'stimga tug'ilgan kunga sovg'a».",
+      quickReplies: [
+        "Onam uchun 200 minggacha sovg'a",
+        "Eng ko'p sotilganlar",
+        "Narxlari qanaqa?",
+      ],
+    };
+  }
+
+  if (isAboutBot) {
+    const kb = getKnowledgeBaseStats();
+    return {
+      reply: `Men SweetMarket’ning avto Sovg'a Maslahatchisiman (${kb.totalParameters.toLocaleString("en-US")}+ kalit so'z va parametrlar asosida ishlayman). Men budjet, tadbir, kim uchunligi, ta'm (shokolad, qulupnay, pista, paxlava...), mehmonlar soni va imlo xatolarini tahlil qilib, real katalogdan eng mos 3–4 ta sovg'ani darhol topib beraman!`,
+      orderGuidance:
+        "O'zbek (lotin/kirill), rus yoki ingliz tilida yozishingiz mumkin. Masalan: «Singlim 18 ga kirdi, 250 mingga tort» yoki «300k shokolad».",
+      quickReplies: [
+        "Narxlari qanaqa?",
+        "Yetkazib berish qancha vaqt oladi?",
+        "Sevgilimga romantik sovg'a 300 ming",
+        "1 qatli maxsus AI tort yasash",
+      ],
+    };
+  }
 
   // Multi-tier polite note
   if (analysis.intents.has("multi_tier")) {
@@ -613,6 +650,23 @@ function buildSmartReply(params: {
         ],
       };
     }
+    if (analysis.intents.has("faq_pricing")) {
+      const rangeText =
+        minCatalogPrice > 0 && maxCatalogPrice > 0
+          ? `Hozirgi katalogimizda narxlar ${formatUzs(minCatalogPrice)} dan ${formatUzs(maxCatalogPrice)} gacha.`
+          : "Katalogimizda turli budjetga mos mahsulotlar mavjud.";
+      return {
+        reply: `${rangeText} Sizga har xil narx toifasidan ${recs.length} ta mashhur variantni saralab qo'ydim — aniq budjetingizni yozsangiz (masalan, «200 minggacha»), aynan shunga moslarini topib beraman:`,
+        orderGuidance:
+          "Masalan: «150 minggacha», «200-350 ming oralig'ida» yoki «eng arzon tortlar» deb yozing.",
+        quickReplies: [
+          "150 minggacha variantlar",
+          "300 minglik sovg'alar",
+          "Arzonroq variant bormi?",
+          "Chegirma bormi?",
+        ],
+      };
+    }
     if (analysis.intents.has("faq_payment")) {
       return {
         reply: `SweetMarket’da to'lovlar yagona xavfsiz TolovGo tizimi orqali qabul qilinadi: Payme, Click, Uzum Bank, Uzcard va Humo kartalari bilan bir necha soniyada to'lashingiz mumkin.`,
@@ -665,6 +719,9 @@ function buildSmartReply(params: {
 
   // Standard rich recommendation summary
   const introParts: string[] = [];
+  if (analysis.detectedAge !== null) {
+    introParts.push(`${analysis.detectedAge} yosh`);
+  }
   if (analysis.occasionKey && analysis.occasionKey !== "general_gift") {
     introParts.push(`${analysis.occasionLabel}`);
   }
@@ -712,6 +769,9 @@ function buildSmartReply(params: {
 
   if (analysis.guestEstimate) {
     reply += ` (${analysis.guestEstimate.tip})`;
+  }
+  if (analysis.attributes.some((a) => a.key === "sugar_free_light")) {
+    reply += ` Eslatma: allergiya yoki tarkib bo'yicha (tuxumsiz, shakarsiz, yong'oqsiz) buyurtmadan oldin mahsulot izohida hamkordan aniqlab olishingiz tavsiya etiladi.`;
   }
 
   const extrasHint = analysis.occasionExtrasHint || "bayram shamlari, otkritka yoki lenta";
@@ -809,13 +869,22 @@ export async function runGiftAssistantSearch(params: {
     currentAnalysis.intents.has("thanks") && !currentAnalysis.hasGiftSignal;
   const isPureBye =
     currentAnalysis.intents.has("bye") && !currentAnalysis.hasGiftSignal;
+  const isAboutBot =
+    currentAnalysis.intents.has("about_bot") && !currentAnalysis.hasGiftSignal;
+  const isOffTopic =
+    currentAnalysis.intents.has("off_topic") && !currentAnalysis.hasGiftSignal;
   const hasFaqIntent =
     currentAnalysis.intents.has("faq_delivery") ||
     currentAnalysis.intents.has("faq_payment") ||
+    currentAnalysis.intents.has("faq_pricing") ||
     currentAnalysis.intents.has("faq_order") ||
     currentAnalysis.intents.has("faq_extras") ||
     currentAnalysis.intents.has("faq_location");
   const isFaqOnly = hasFaqIntent && !currentAnalysis.hasGiftSignal;
+
+  const prices = candidateCatalog.map((p) => p.price).filter((n) => n > 0);
+  const minCatalogPrice = prices.length > 0 ? Math.min(...prices) : 0;
+  const maxCatalogPrice = prices.length > 0 ? Math.max(...prices) : 0;
 
   // 2. Score every active product
   const scored = candidateCatalog.map((prod) => {
@@ -834,7 +903,8 @@ export async function runGiftAssistantSearch(params: {
   scored.sort((a, b) => b.adjustedScore - a.adjustedScore || a.prod.price - b.prod.price);
 
   // 3. Select top 3–5 diverse recommendations (or forced multi-category combo)
-  const targetCount = Math.min(isPureBye ? 0 : 4, scored.length);
+  const hideProducts = isPureBye || isOffTopic || isAboutBot;
+  const targetCount = Math.min(hideProducts ? 0 : 4, scored.length);
   const chosen: typeof scored = [];
   const chosenIds = new Set<string>();
   const usedCatCount = new Map<string, number>();
@@ -896,6 +966,7 @@ export async function runGiftAssistantSearch(params: {
       resolvedCategories.length > 0
         ? resolvedCategories
         : Array.from(new Set(recommendations.map((r) => r.product.category))).slice(0, 3),
+    matchedKeywords: currentAnalysis.matchedKeywords,
   };
 
   const { reply, orderGuidance, quickReplies } = buildSmartReply({
@@ -906,7 +977,11 @@ export async function runGiftAssistantSearch(params: {
     isPureGreeting,
     isPureThanks,
     isPureBye,
+    isAboutBot,
+    isOffTopic,
     isFaqOnly,
+    minCatalogPrice,
+    maxCatalogPrice,
   });
 
   return {
