@@ -221,7 +221,7 @@ export default function GiftAssistantChat({
                 AI Sovg&apos;a Maslahatchisi
               </h2>
               <p className="text-[11.5px] text-amber-100/85 truncate">
-                Budjet, kategoriya va katalogdan 3–5 ta aniq tanlov
+                Tezkor avto-maslahatchi · Budjet, kategoriya va 3–4 ta aniq tanlov
               </p>
             </div>
           </div>
@@ -510,7 +510,7 @@ export default function GiftAssistantChat({
           {isLoading && (
             <div className="rounded-2xl bg-white border border-[#E6DACB] px-4 py-3.5 space-y-2 animate-pulse">
               <p className="text-[12.5px] font-semibold text-[#6E5647]">
-                Budjet tahlil qilinmoqda va SweetMarket katalogidan mos sovg&apos;alar saralanmoqda...
+                So&apos;rovingiz tahlil qilinmoqda va katalogdan eng mos sovg&apos;alar saralanmoqda...
               </p>
               <div className="h-3 bg-[#EFE5D8] rounded w-3/4" />
               <div className="h-3 bg-[#EFE5D8] rounded w-1/2" />

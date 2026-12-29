@@ -3930,8 +3930,16 @@ MUHIM QOIDALAR:
         });
       }
 
+      const hasSpamUrl = /(https?:\/\/|www\.|t\.me\/|@[a-z0-9_]{4,})/i.test(rawMessage);
+      if (hasSpamUrl) {
+        return res.status(400).json({
+          error: "Iltimos, havola yoki reklama yubormang — sovg'a haqida qisqa yozing.",
+        });
+      }
+
+      // Still reject abusive/NSFW words, while letting multi-tier questions receive a polite 1-tier suggestion
       const validation = validateConfectioneryPrompt({ customPrompt: rawMessage.slice(0, 280) });
-      if (!validation.ok) {
+      if (!validation.ok && !/qatli|qavat/i.test(validation.error)) {
         return res.status(400).json({ error: validation.error });
       }
 
@@ -3944,17 +3952,7 @@ MUHIM QOIDALAR:
           text: String(h.text).trim().slice(0, 300),
         }));
 
-      let ai: GoogleGenAI;
-      try {
-        ai = getAiClient();
-      } catch (cfgErr: any) {
-        return res.status(503).json({
-          error: cfgErr?.message || "GEMINI_API_KEY sozlanmagan. Settings > Secrets bo'limidan tekshiring.",
-        });
-      }
-
       const result = await runGiftAssistantSearch({
-        ai,
         message: rawMessage,
         history: cleanHistory,
       });
